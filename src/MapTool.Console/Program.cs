@@ -17,6 +17,7 @@ var authOnly = false;
 var watch = false;
 var moveToken = false;
 var setTokenProperty = false;
+var advanceInitiative = false;
 string host = "";
 string username = "";
 string mapId = "";
@@ -47,17 +48,20 @@ for (var i = 0; i < args.Length; i++)
         case "--watch": watch = true; break;
         case "--move-token": moveToken = true; break;
         case "--set-token-property": setTokenProperty = true; break;
+        case "--advance-initiative": advanceInitiative = true; break;
         case "--snapshot-timeout" when i + 1 < args.Length:
             valid &= int.TryParse(args[++i], out snapshotTimeoutSeconds) && snapshotTimeoutSeconds is > 0 and <= 3600;
             break;
         default: valid = false; break;
     }
 }
-if (!valid || (authOnly && watch) || (moveToken && setTokenProperty) || (moveToken && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || !hasX || !hasY)) ||
+if (!valid || (authOnly && watch) || (new[] { moveToken, setTokenProperty, advanceInitiative }.Count(mode => mode) > 1) || (advanceInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId))) ||
+    (moveToken && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || !hasX || !hasY)) ||
     (setTokenProperty && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || string.IsNullOrWhiteSpace(propertyName) || !hasPropertyValue)) ||
-    (!moveToken && !setTokenProperty && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue)) ||
     (moveToken && (!string.IsNullOrEmpty(propertyName) || hasPropertyValue)) ||
     (setTokenProperty && (hasX || hasY)) ||
+    (advanceInitiative && (!string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue)) ||
+    (!moveToken && !setTokenProperty && !advanceInitiative && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue)) ||
     string.IsNullOrWhiteSpace(host) || port is < 1 or > 65535 || string.IsNullOrWhiteSpace(username) ||
     args.Any(a => a.Any(char.IsControl)))
 {
@@ -123,6 +127,39 @@ try
             return 0;
         }
         Console.Error.WriteLine($"Property update not confirmed. Latest authoritative raw value: {(result.ServerValueExists ? $"'{result.ServerRawValue}'" : "<absent>")}.");
+        return 1;
+    }
+    if (advanceInitiative)
+    {
+        var result = await session.AdvanceInitiativeAsync(host, port, username, password, mapId,
+            (request, token) =>
+            {
+                Console.WriteLine($"Map {request.MapName} (ID: {request.MapId})");
+                Console.WriteLine($"Current: round {request.CurrentRound}, entry {request.CurrentEntry}, active token {request.CurrentTokenName ?? "<none>"}");
+                Console.WriteLine($"Proposed: round {request.ProposedRound}, entry {request.ProposedEntry}, active token {request.ProposedTokenName ?? "<none>"}");
+                return Task.FromResult(ReadConfirmation(token));
+            }, cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds));
+        if (result.NoEntries)
+        {
+            Console.WriteLine("The initiative list is empty; there is nothing to advance.");
+            return 0;
+        }
+        if (result.Cancelled)
+        {
+            Console.WriteLine("Initiative advancement cancelled. No update was sent.");
+            return 0;
+        }
+        if (result.ConcurrentChange)
+        {
+            Console.Error.WriteLine("Initiative changed while awaiting confirmation. No update was sent; review the current initiative state and retry.");
+            return 1;
+        }
+        if (result.Confirmed)
+        {
+            Console.WriteLine($"Server confirmed round {result.ServerRound}, entry {result.ServerCurrent}, active token {result.ServerTokenName ?? "<none>"}.");
+            return 0;
+        }
+        Console.Error.WriteLine($"Initiative advancement not confirmed. Latest authoritative state: round {result.ServerRound}, entry {result.ServerCurrent}, active token {result.ServerTokenName ?? "<none>"}.");
         return 1;
     }
     if (watch)
@@ -195,7 +232,7 @@ catch (Exception)
 }
 
 static void PrintUsage() => Console.Error.WriteLine(
-    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--auth-only | --watch | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
+    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--auth-only | --watch | --advance-initiative --map-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
     "Set MAPTOOL_GM_PASSWORD in the process environment or enter the GM password interactively. Snapshot mode is default; --auth-only preserves authentication mode; --watch monitors supported changes; mutation modes request confirmation then verify authoritative server state.");
 
 static string ReadPassword(CancellationToken cancellationToken)

@@ -27,14 +27,17 @@ currently supports:
 - A confirmed single token property update. It prompts before sending the
   native `setProperty` command and verifies the raw value through an
   authoritative map refresh.
+- A confirmed initiative advancement operation. It sends a native full-list
+  `UpdateInitiativeMsg` and verifies the resulting round and active entry from
+  an authoritative map refresh.
 - Authentication-only mode for handshake checks.
 
 The latest recorded validation completed a Release build with zero warnings or
-errors and passed all 48 automated tests. The owner live-validated Milestone
-4.2 by changing the Mage token's HP from `40` to `25`; the authoritative map
-refresh confirmed `25`, and the owner independently verified the change in the
-MapTool UI. Milestone 4.1 movement was also live validated. The watch cache does
-not cover every campaign message; unsupported message types are logged.
+errors and passed all 60 automated tests. Milestones 4.1 and 4.2 and
+environment-variable authentication were live validated by the owner. Milestone
+4.3.1 passed automated verification and owner live protocol validation. The
+Release build completed with zero warnings and errors. The watch cache does not
+cover every campaign message; unsupported message types are logged.
 
 ## Project direction
 
@@ -53,7 +56,7 @@ the protocol layer depend on a particular game system or agent framework.
 - `src/MapTool.Protocol` contains TCP framing, Zstandard compression,
   authentication, protobuf DTOs generated from the pinned upstream schemas,
   snapshot handling, the in-memory cache, and confirmed token movement and
-  property modification operations.
+  property modification, and initiative advancement operations.
 - `src/MapTool.Console` provides the console entry point, masked GM password
   prompt, command-line options, confirmation prompt and diagnostics.
 - `tests/MapTool.Protocol.Tests` contains focused unit and simulated-TCP tests.
@@ -218,6 +221,60 @@ token's `HP` property was changed from `40` to `25` using the native
 `setProperty` command. The authoritative map refresh confirmed `25`, and the
 owner independently verified the value in the MapTool UI.
 
+### Advance initiative
+
+`--advance-initiative --map-id <id>` prompts with the map, current round and
+active token, then the proposed round and next token. It reads an authoritative
+map state before presenting the proposal and refreshes again after confirmation.
+If the initiative list changed during confirmation, it aborts without sending
+an update. On confirmation it sends `UpdateInitiativeMsg` with a cloned full
+`InitiativeListDto`, changing only `current` and `round`, then verifies the
+authoritative list and reconciles the campaign cache.
+
+The pinned MapTool 1.18.9 [`InitiativeList`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/maptool/src/main/java/net/rptools/maptool/model/InitiativeList.java)
+and [`InitiativePanel`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/maptool/src/main/java/net/rptools/maptool/client/ui/tokenpanel/InitiativePanel.java)
+implement these native advancement rules:
+
+- An empty list is a no-op.
+- A non-empty unstarted list (negative round or current index) starts at round
+  1, entry 0.
+- Otherwise, the next entry is selected; advancing past the final entry wraps
+  to entry 0 and increments the round.
+- A single entry stays at index 0 and advances the round each time.
+- Holding flags, entry state, ordering, NPC visibility and all other list data
+  are retained; holding entries are not skipped by the Next action.
+
+The UI Next action calls `InitiativeList.nextInitiative()`, which invokes the
+`onInitiativeChangeRequest` veto callbacks and then `onInitiativeChange` commit
+callbacks when a change proceeds. A headless `UpdateInitiativeMsg` replaces the
+list directly and does not call that local advancement method, so these
+framework callbacks are not triggered by this operation. In the pinned
+[`ServerMessageHandler`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/maptool/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java)
+the update handler converts the DTO to an initiative list and assigns it to the
+zone directly.
+
+The protocol's initiative update is a full-list replacement and contains no
+revision or compare-and-swap field. The client compares authoritative snapshots
+before sending and aborts if it observes a change during confirmation, but a
+change after the last refresh can still race with the replacement. No atomic
+concurrency protection is claimed.
+
+Milestone 4.3.1 passed owner live protocol validation on map `222`
+(`22B77CB4EC7A45D09BFF5F847CCBB6B9`). Mystic at round 1, entry 2 advanced to
+Troll at round 2, entry 0; then Troll at round 2, entry 0 advanced to Mage at
+round 2, entry 1. Both operations received authoritative server confirmation,
+and all three initiative entries were retained. This records protocol
+validation only; no independent UI verification is claimed. The command used
+for the first advancement was:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --advance-initiative --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9
+```
+
+Review the displayed current and proposed entries before pressing `Y` to
+advance, or `N`, Enter or Escape to cancel. Success is reported only after the
+authoritative refresh confirms the new initiative state.
+
 ## Development roadmap
 
 1. Continue testing the native protocol library against the pinned MapTool
@@ -230,6 +287,33 @@ owner independently verified the value in the MapTool UI.
 4. Explore agent roles such as assistant GM, autonomous GM and AI-controlled
    player characters, plus optional adapters for external rules and campaign
    memory services.
+
+### Deferred backlog
+
+The following items are deferred and are not part of the current implementation.
+
+1. **Self-contained automated integration testing**
+   - Launch an isolated MapTool instance with a configurable JAR and Java
+     runtime, and load a disposable campaign fixture.
+   - Start a multiplayer server automatically with a random GM password and an
+     available local port; run real-server integration tests only when opted in.
+   - Support multiple clients and future MapTool version compatibility testing.
+   - Capture diagnostics and reliably clean up test resources.
+   - Investigate unattended startup, headless execution and application
+     settings isolation.
+   - Keep existing unit tests independent of MapTool, keep test infrastructure
+     separate from production code, and never interfere with the owner's
+     personal MapTool instance.
+   - Do not distribute MapTool binaries or personal campaigns.
+2. **Framework callback integration**
+   - Investigate supported ways to invoke framework-specific initiative
+     callbacks, accounting for direct `UpdateInitiativeMsg` operations bypassing
+     `onInitiativeChangeRequest` and `onInitiativeChange`.
+   - Keep game-specific behavior outside the generic protocol library.
+3. **PowerShell convenience wrapper**
+   - Prompt for the GM password only when needed, retain
+     `MAPTOOL_GM_PASSWORD` in the current PowerShell session, and simplify
+     repetitive console invocation arguments.
 
 These are future directions, not current capabilities. No MCP interface,
 pathfinding or game-system-specific behavior is implemented yet.
