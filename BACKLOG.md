@@ -79,6 +79,27 @@ observation work.
 
 This is exploratory observation, not a formal PF2E test suite. Keep capture game-system independent, exclude authentication and credentials, and keep raw captures and private campaign data out of Git. Review capture visibility and retention before use.
 
+### Proposed Next Integration Milestones
+
+Review sequencing after Milestone 5 closure; these are proposed priorities, not approved implementation scope.
+
+#### Persistent Interactive Headless Client
+
+- [ ] Authenticate once and accept interactive commands while continuously watching incoming events.
+- [ ] Reuse MapToolSession operations for the console and eventual MCP interface; retain one-shot commands.
+- [ ] Support explicit map/token identifiers, inspection, movement (e.g. move <token-id> 100 200), refresh, initiative operations and clean disconnect.
+- [ ] Distinguish command transmission, observed effects and authoritative verification; serialize operations where response correlation requires it.
+- [ ] Validate command sequences against a disposable campaign while the owner observes the native GUI.
+
+#### Milestone 6 Candidate — Token Macro Discovery and Execution
+
+- [ ] Extract native macroProperties from authoritative token DTOs. Live PF2E inspection already exposed macro IDs, indexes, labels, groups, command bodies, tooltips and execution flags.
+- [ ] Present available token macros without requiring GUI selection where possible; investigate whether selection is client-local.
+- [ ] Observe manual macro execution and correlate chat output and state changes.
+- [ ] Investigate where the macro interpreter executes, token context, library dependencies, dialogs and input requirements.
+- [ ] Validate one explicitly approved simple macro, then an existing PF2E attack macro; observe results and stop for human adjudication.
+- [ ] Do not assume macro discovery implies remote execution support. Defer autonomous tactics and arbitrary macro execution until the mechanism and authority boundaries are understood.
+
 ## 3. Developer Testing and Configuration
 
 **Target:** Future developer workflow improvements.
@@ -205,6 +226,13 @@ Keep framework-specific behaviour outside the generic protocol library.
 - [ ] Improve cache reconciliation and recovery.
 - [ ] Investigate reconnection and authoritative state restoration.
 - [x] Distinguish temporary movement previews from committed token positions.
+
+### Synchronization and Execution Strategy
+
+- [ ] Inspect native client source or protocol traces to determine when complete maps are requested and whether periodic reconciliation exists; live synchronization alone does not establish periodic refresh.
+- [ ] Use live events for continuity and causality, and authoritative refreshes for resulting state. Consider refresh on reconnect, significant operations, uncertainty and a justified periodic cadence.
+- [ ] Prioritize essential persistent changes; classify transient and unsupported events without requiring exhaustive incremental coverage before useful gameplay.
+- [ ] Preserve chat and relevant transient events that cannot be recovered from a snapshot. Avoid automatic retries of mutations with uncertain outcomes.
 
 ## 6. Spatial Awareness and Movement
 
@@ -348,6 +376,10 @@ Potential game-system integrations:
 
 Prefer deterministic implementations of established mechanics where practical. Use AI reasoning for decisions requiring judgement, creativity or interpretation.
 
+### Framework-First Mechanical Execution
+
+Prefer invoking existing MapTool/framework operations over duplicating their mechanics. Where available, delegate attack rolls, multiple attack penalties, action consumption, typed damage, resistance and condition processing to the existing framework. Test the integration contract and resulting state rather than reimplementing the framework's rule tests. Keep independent rules providers for interpretation, legal options and mechanics not supplied by the framework. Investigate reusable community rules MCPs before building replacements.
+
 ## 10. MCP Integration
 
 Expose reusable MapTool capabilities through an MCP server.
@@ -359,6 +391,7 @@ Expose reusable MapTool capabilities through an MCP server.
 - [ ] Initiative management.
 - [ ] Spatial queries.
 - [ ] Campaign event retrieval.
+- [ ] Token macro discovery and approved execution using the shared persistent session.
 - [ ] Encounter state inspection.
 - [ ] Clear mutation results and authoritative verification.
 - [ ] Appropriate authorization and safety controls.
@@ -381,6 +414,14 @@ Develop AI-assisted creature turns using authoritative MapTool state and game-sy
 - [ ] Support manual intervention and recovery.
 
 Initially, the human GM should remain closely involved. Increase autonomy progressively as capabilities become reliable.
+
+### Initial Supervised Combat Loop
+
+- [ ] Observe current initiative, creature state, available macros and relevant spatial information.
+- [ ] Select an action within the creature's knowledge and delegated authority.
+- [ ] Invoke an existing framework operation where supported; observe chat and refresh authoritative state.
+- [ ] Pause for human adjudication of attacks, reactions and damage as required; avoid direct HP edits that bypass typed damage handling.
+- [ ] Retain encounter-local observations (e.g. observed resistance) for intelligent tactical adaptation without granting creatures omniscient knowledge.
 
 ## 12. Adventure and Campaign Knowledge
 
@@ -411,6 +452,17 @@ MapTool remains authoritative for supported mechanical state. External storage m
 - [ ] Define ownership, synchronization and conflict handling between active MapTool state and external campaign records.
 
 Keep frequently needed active state accessible without repeatedly retrieving extensive narrative history. Avoid pre-generating full biographies for every NPC.
+
+### Separate Campaign Memory and Object Management (Exploratory)
+
+- [ ] Experiment with Hjarni-style campaign notes using a small disposable campaign; evaluate useful memory structure, compression and epistemic distinctions before designing an independent local-first campaign memory MCP/repository.
+- [ ] Consider human-editable Markdown with structured metadata, stable IDs and rebuildable indexes; do not assume a database is necessary. Distinguish established facts, NPC claims, hypotheses, secrets and retcons.
+- [ ] Support selective GM-directed memory capture, contextual reminders and recaps rather than recording every conversation. Human GM determines canon.
+- [ ] Model logical locations hierarchically, independently of visual maps; distinguish party location from the GM's inspected map.
+- [ ] Explore persistent NPC/object instances, definition versus instance, ownership versus location, parent/child relationships and object-specific lifecycle state (e.g. independently tracked planted bulbs).
+- [ ] Keep campaign memory, rules providers, MapTool MCP and Robo-GM orchestration independently accessible. Review persistence, visibility, referential integrity and checkpoint consistency before implementation.
+
+These are future exploration items, not dependencies for the initial combat assistant.
 
 ## 13. Human Supervision and Virtual GM
 
@@ -460,6 +512,7 @@ The objective is not to eliminate human involvement. It is to make GM responsibi
 ## Architectural Principles
 
 - Maintain an independent native MapTool protocol library.
+- Treat the headless client as a bridge to MapTool, not a replacement execution engine; prefer observation, existing operations and authoritative reconciliation over duplicating framework behaviour.
 - Keep MCP, game-system rules and AI orchestration separate.
 - Treat MapTool as authoritative for mechanical state it manages.
 - Verify mutations against authoritative server responses.
