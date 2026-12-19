@@ -1,0 +1,404 @@
+# MapTool MCP — Development Backlog
+
+This document captures planned enhancements, deferred work, architectural considerations and long-term project goals.
+
+Items are not commitments to implement immediately. Scope, priority and implementation details will be reviewed before development begins.
+
+## 1. Project Vision
+
+Develop an independent, headless MapTool client and MCP integration that enables AI-assisted tabletop roleplaying.
+
+The long-term objective is to allow a human GM to participate as a player while an AI GM manages encounters, NPCs, narrative and game mechanics under human supervision.
+
+### Progressive AI Delegation
+
+1. **GM Assistant:** Retrieve game state and execute explicitly requested operations.
+2. **Combat Assistant:** Recommend creature actions and tactics for human approval.
+3. **Combat Controller:** Execute creature turns and manage initiative under supervision.
+4. **Encounter GM:** Manage creature awareness, reinforcements and environmental interactions.
+5. **Virtual GM:** Run prepared adventures, encounters, NPC interactions and campaign narrative.
+
+Each stage should provide independently useful functionality.
+
+## 2. Near-Term Development
+
+### Initiative Management
+
+- [x] 4.3.3 - Initiative value editing, including fractional values (completed and owner live protocol validated).
+- [ ] 4.3.4 — Initiative sorting and manual reordering.
+- [ ] 4.3.5 — Holding state management.
+
+#### Initiative Considerations
+
+- Preserve fractional initiative values, including values such as 13.11.
+- Support GM-controlled initiative tie-breaking.
+- Preserve the active combatant when sorting.
+- Investigate skipped or duplicate turns when initiative order changes during combat.
+- Preserve intentional initiative order changes.
+- Support native duplicate initiative entries while allowing higher-level safeguards.
+- Keep initiative editing and sorting independently accessible.
+- Investigate combining related initiative operations into a single verified update.
+
+Holding, Delay and Ready mechanics should be interpreted by the game-system layer rather than the generic MapTool protocol library.
+
+## 3. Developer Testing and Configuration
+
+**Target:** After Milestone 4.3.x.
+
+### Local Development Configuration
+
+- [ ] Support an optional local `.env` configuration file.
+- [ ] Support host, port, username and GM password configuration.
+- [ ] Include a committed `.env.example` containing placeholders only.
+- [ ] Exclude `.env` and `.env.local` from Git.
+- [ ] Preserve environment variable support.
+- [ ] Preserve masked interactive password entry.
+- [ ] Ensure credentials are not exposed in logs, exceptions or command-line arguments.
+- [ ] Keep configuration loading outside the protocol library.
+
+Proposed configuration precedence:
+
+1. Explicit command-line arguments for non-secret settings.
+2. Environment variables.
+3. Local `.env` configuration.
+4. Application defaults and interactive password entry.
+
+Example configuration:
+
+```ini
+MAPTOOL_HOST=127.0.0.1
+MAPTOOL_PORT=51234
+MAPTOOL_USERNAME=MCP-GM
+MAPTOOL_GM_PASSWORD=
+```
+
+The `.env` file is intended for local development and testing. It contains plaintext credentials and must never be committed.
+
+Development and normal gaming environments may use different hosts, campaigns and credentials.
+
+### Codex-Assisted Live Testing
+
+- [ ] Investigate Codex executing the console application against a running development MapTool server.
+- [ ] Allow the owner to observe changes in the MapTool GUI.
+- [ ] Investigate interactive terminal input and owner approval capabilities.
+- [ ] Preserve explicit human authorization for campaign mutations.
+- [ ] Allow Codex to collect authoritative verification results.
+- [ ] Reduce manual copying of commands and console output.
+
+Command execution approval and campaign mutation approval are separate responsibilities.
+
+Do not assume that permission to execute the application authorizes arbitrary campaign modifications.
+
+### PowerShell Convenience Wrapper
+
+- [ ] Investigate an `Invoke-MapTool.ps1` wrapper.
+- [ ] Support session-scoped credential caching.
+- [ ] Reduce repeated connection arguments.
+- [ ] Forward operation-specific arguments to the console application.
+- [ ] Provide a way to clear or replace cached credentials.
+
+Review whether this remains necessary after local configuration support is implemented.
+
+## 4. Automated MapTool Integration Testing
+
+Develop an opt-in integration test harness that launches a disposable MapTool instance and validates the native protocol against a real server.
+
+- [ ] Support configurable MapTool JAR and Java runtime paths.
+- [ ] Investigate unattended server startup.
+- [ ] Investigate headless operation and GUI requirements.
+- [ ] Use isolated application settings and temporary directories.
+- [ ] Use a disposable synthetic campaign.
+- [ ] Generate temporary GM credentials.
+- [ ] Allocate an available server port.
+- [ ] Detect server readiness with appropriate timeouts.
+- [ ] Support multiple simultaneous clients.
+- [ ] Capture diagnostic output.
+- [ ] Clean up processes and temporary files after testing.
+- [ ] Ensure the harness cannot interfere with an existing personal MapTool instance.
+- [ ] Keep ordinary unit tests independent of the integration harness.
+
+### Compatibility Testing
+
+- [ ] Support testing against multiple MapTool versions.
+- [ ] Detect protocol compatibility regressions.
+- [ ] Investigate Windows and Linux compatibility.
+- [ ] Investigate GitHub Actions integration.
+
+Do not distribute personal campaigns, credentials or the MapTool application JAR through the repository.
+
+## 5. Protocol Reliability and Compatibility
+
+### Concurrent Modifications
+
+Current initiative mutations replace the complete initiative list.
+
+The protocol does not currently provide atomic revision or compare-and-swap protection for these operations. Authoritative refreshes detect observable changes before sending, but a residual race remains possible.
+
+- [ ] Investigate stronger concurrency protection if supported by future MapTool versions.
+- [ ] Investigate operation coordination between multiple AI clients.
+- [ ] Preserve authoritative verification and cache reconciliation.
+- [ ] Clearly report uncertain mutation outcomes following timeouts or disconnections.
+
+### Framework Callbacks
+
+Direct protocol initiative updates bypass native UI initiative callbacks.
+
+- [ ] Investigate supported methods of invoking relevant framework callbacks.
+- [ ] Investigate framework-specific integration mechanisms.
+- [ ] Identify other direct protocol operations that bypass application-level behaviour.
+- [ ] Document compatibility limitations.
+
+Keep framework-specific behaviour outside the generic protocol library.
+
+### Campaign Synchronization
+
+- [ ] Expand supported incoming campaign update messages as needed.
+- [ ] Investigate currently unsupported message types.
+- [ ] Improve cache reconciliation and recovery.
+- [ ] Investigate reconnection and authoritative state restoration.
+- [ ] Distinguish temporary movement previews from committed token positions.
+
+## 6. Spatial Awareness and Movement
+
+Develop deterministic spatial capabilities that allow AI clients to understand the map without relying on screenshots.
+
+- [ ] Grid size and distance calculations.
+- [ ] Gridless movement support.
+- [ ] Game-specific diagonal movement rules.
+- [ ] Token size and occupied footprint.
+- [ ] Movement range calculations.
+- [ ] Pathfinding.
+- [ ] Terrain and movement costs.
+- [ ] Vision-blocking topology.
+- [ ] Movement-blocking topology.
+- [ ] Walls and doors.
+- [ ] Line of sight.
+- [ ] Lighting and darkness.
+- [ ] Cover and concealment.
+- [ ] Reach and attack range.
+- [ ] Area-of-effect calculations.
+
+Keep game-specific movement rules separate from generic spatial calculations.
+
+## 7. Creature Awareness and Perception
+
+The AI GM may have complete knowledge of the map, but individual creatures should only act on information they could reasonably possess.
+
+Creature awareness must be independent of MapTool token sight settings. Enemy token sight may be disabled to prevent revealing areas to players.
+
+### Awareness Model
+
+Potential awareness states:
+
+- Unaware
+- Suspicious
+- Investigating
+- Alerted
+- Engaged
+
+These are conceptual states rather than a finalized implementation.
+
+Creatures may transition between states, skip states, retreat or return to normal activities.
+
+### Perception and Environmental Events
+
+- [ ] Passive perception or equivalent derived values.
+- [ ] Active perception and searching.
+- [ ] Hearing and sound propagation.
+- [ ] Visual detection.
+- [ ] Creature-specific senses.
+- [ ] Noise generated by combat, spells and environmental interactions.
+- [ ] Alarm bells, bugles and other deliberate warnings.
+- [ ] Effects of distance, walls and closed doors.
+- [ ] Communication between creatures.
+- [ ] Last known threat positions.
+- [ ] Creature-specific knowledge and memory.
+
+Use deterministic calculations to identify potentially affected creatures before involving the AI in behavioural decisions.
+
+### Creature Behaviour
+
+Creature responses should consider:
+
+- Intelligence and instincts.
+- Training and discipline.
+- Available abilities.
+- Current objectives.
+- Relationships with other creatures.
+- Awareness of threats.
+- Self-preservation.
+- Environmental circumstances.
+
+Awareness does not automatically imply hostility or combat participation.
+
+## 8. Dynamic Encounters and Reinforcements
+
+Allow creatures outside initiative to continue participating in the simulated world.
+
+- [ ] Detect creatures potentially affected by nearby encounters.
+- [ ] Allow creatures to investigate disturbances.
+- [ ] Allow creatures to warn allies, flee, hide or prepare defences.
+- [ ] Support planned and unexpected reinforcements.
+- [ ] Track creatures pending entry into combat.
+- [ ] Support configurable combat entry policies.
+
+### Proposed Default for Unexpected Combatants
+
+When a creature becomes aware of combat and commits to joining:
+
+1. Determine its response and initiative value.
+2. Register it as a pending combatant.
+3. Insert it into initiative at the beginning of the next round.
+4. Preserve existing combatants' intentional initiative ordering.
+
+This avoids penalizing high initiative rolls when a creature joins after its rolled position has passed.
+
+This is a proposed GM policy, not a universal tabletop rules requirement.
+
+## 9. Game-System Integration
+
+Keep the native MapTool protocol library independent of specific tabletop rulesets.
+
+Potential game-system integrations:
+
+- Pathfinder Second Edition.
+- Savage Worlds.
+- Additional systems as required.
+
+### Rules and Mechanics
+
+- [ ] Creature and character statistics.
+- [ ] Derived statistics.
+- [ ] Initiative rules.
+- [ ] Action economy.
+- [ ] Attack and damage resolution.
+- [ ] Saving throws and skill checks.
+- [ ] Conditions and status effects.
+- [ ] Movement and terrain rules.
+- [ ] Spellcasting.
+- [ ] Ability usage and resource tracking.
+- [ ] Holding, Delay and Ready mechanics.
+- [ ] Encounter difficulty evaluation.
+
+Prefer deterministic implementations of established mechanics where practical. Use AI reasoning for decisions requiring judgement, creativity or interpretation.
+
+## 10. MCP Integration
+
+Expose reusable MapTool capabilities through an MCP server.
+
+- [ ] Campaign and map discovery.
+- [ ] Token discovery and inspection.
+- [ ] Token movement.
+- [ ] Token property modifications.
+- [ ] Initiative management.
+- [ ] Spatial queries.
+- [ ] Campaign event retrieval.
+- [ ] Encounter state inspection.
+- [ ] Clear mutation results and authoritative verification.
+- [ ] Appropriate authorization and safety controls.
+
+The MCP server should consume the independent protocol library rather than contain native protocol implementation details.
+
+## 11. AI Combat Controller
+
+Develop AI-assisted creature turns using authoritative MapTool state and game-system rules.
+
+- [ ] Identify the active creature.
+- [ ] Retrieve available actions and abilities.
+- [ ] Evaluate visible and known targets.
+- [ ] Calculate legal movement options.
+- [ ] Evaluate tactical decisions based on creature intelligence and behaviour.
+- [ ] Propose actions for human approval.
+- [ ] Execute approved actions.
+- [ ] Update authoritative mechanical state.
+- [ ] Advance initiative.
+- [ ] Support manual intervention and recovery.
+
+Initially, the human GM should remain closely involved. Increase autonomy progressively as capabilities become reliable.
+
+## 12. Adventure and Campaign Knowledge
+
+Maintain narrative and adventure information independently of the native MapTool protocol.
+
+- [ ] Adventure document ingestion.
+- [ ] Structured adventure locations and encounters.
+- [ ] NPC descriptions and motivations.
+- [ ] Secrets and hidden information.
+- [ ] Quest objectives.
+- [ ] Encounter preparation.
+- [ ] Persistent campaign history.
+- [ ] NPC-specific knowledge and memories.
+- [ ] Player decisions and consequences.
+- [ ] Session summaries.
+- [ ] Investigate structured campaign memory formats, including Hjarni-style templates.
+
+MapTool remains authoritative for supported mechanical state. External storage maintains narrative and campaign information not represented directly in MapTool.
+
+## 13. Human Supervision and Virtual GM
+
+### Supervision Modes
+
+- [ ] Explicit command execution.
+- [ ] AI recommendations with individual approval.
+- [ ] Supervised automatic creature turns.
+- [ ] Supervised automatic encounters.
+- [ ] Manual correction of AI decisions.
+- [ ] Temporary human takeover.
+- [ ] Return control to the AI.
+- [ ] Pause and resume automated gameplay.
+
+### Player and GM Information Separation
+
+- [ ] Separate player-facing information from GM-only information.
+- [ ] Avoid unnecessarily revealing adventure secrets to the supervising GM when participating as a player.
+- [ ] Allow access to additional information when intervention is required.
+- [ ] Maintain appropriate visibility boundaries for AI-controlled players and NPCs.
+
+### Long-Term Gameplay
+
+Allow the human owner to prepare adventures, configure rules and guide the AI GM while participating in the game as a player.
+
+The objective is not to eliminate human involvement. It is to make GM responsibilities progressively delegable.
+
+## 14. Repository Hygiene
+
+- [ ] Review Git exclusions as new development features are introduced.
+- [ ] Exclude personal campaigns, maps, tokens and assets.
+- [ ] Exclude local configuration and credentials.
+- [ ] Exclude generated build and test artifacts.
+- [ ] Maintain upstream protocol schema provenance.
+- [ ] Document supported MapTool versions.
+- [ ] Maintain licensing and attribution.
+- [ ] Introduce release tags when appropriate.
+
+## Architectural Principles
+
+- Maintain an independent native MapTool protocol library.
+- Keep MCP, game-system rules and AI orchestration separate.
+- Treat MapTool as authoritative for mechanical state it manages.
+- Verify mutations against authoritative server responses.
+- Prefer deterministic code for calculations and established rules.
+- Use AI for judgement, tactics, narrative and interpretation.
+- Preserve human authority over gameplay and campaign decisions.
+- Develop incrementally with testable milestones.
+- Avoid unnecessary abstractions and speculative implementations.
+- Preserve compatibility with unmodified MapTool installations wherever practical.
+
+### Persistent Creature Awareness
+
+Creature awareness should be stored as persistent campaign state rather than relying on AI conversation context.
+
+Investigate using MapTool token properties as the authoritative storage for creature awareness and associated behavioural state.
+
+- Persist awareness state across sessions and campaign saves.
+- Allow awareness to be queried and modified through the MapTool protocol and MCP interface.
+- Track relevant information such as awareness source, last known threat location, current objective and pending combat participation.
+- Keep awareness independent of initiative membership and native MapTool token sight settings.
+- Allow human GMs to inspect and override creature awareness.
+- Investigate GM-only visual awareness indicators.
+- Prevent disclosure of hidden creature awareness information to players.
+- Support AI disconnection, reconnection and model changes without losing creature awareness.
+
+Use MapTool as the authoritative source for current creature awareness wherever practical. External campaign memory may retain historical events and more extensive creature knowledge.
+
+Property names, storage representation and visibility controls remain subject to architectural review.

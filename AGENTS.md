@@ -1,0 +1,122 @@
+# Repository Development Instructions
+
+## Project architecture
+
+- Maintain an independent native MapTool protocol library.
+- Preserve compatibility with unmodified MapTool installations wherever practical.
+- Keep protocol implementation, console application, MCP integration, game-system rules, and AI orchestration separate.
+- Treat MapTool as authoritative for mechanical and campaign state it manages.
+- Prefer deterministic code for established mechanics and calculations.
+- Reserve AI reasoning for judgement, tactics, narrative, and interpretation.
+- Do not introduce game-system-specific behaviour into the generic protocol library.
+
+## Development scope
+
+- Implement only the currently approved milestone.
+- Work incrementally with independently testable changes.
+- Preserve existing architecture, naming, and design decisions unless changes are approved.
+- Prefer minimal, targeted changes over broad refactoring.
+- Avoid speculative abstractions, unused infrastructure, and unnecessary defensive code.
+- Stop for owner review at the requested milestone boundary.
+- Raise significant architectural uncertainties rather than silently deciding them.
+
+## Backlog awareness and forward compatibility
+
+- Read `BACKLOG.md` when beginning a milestone or making significant architectural decisions.
+- Use the backlog to understand future capabilities, security requirements, safety controls, and deferred work.
+- Avoid design decisions that unnecessarily obstruct future capabilities.
+- Identify relevant compatibility, concurrency, authorization, and security considerations early.
+- Accommodate future requirements through simple, proportionate design decisions where appropriate.
+- Backlog entries do not authorize implementation.
+- Do not prematurely implement backlog features.
+- Explain significant conflicts between current design decisions and known future requirements.
+- Address security and safety issues affecting the current implementation rather than automatically deferring them.
+- Distinguish current requirements, architectural considerations, and deferred capabilities.
+- Do not modify `BACKLOG.md` without explicit owner authorization.
+
+## Upstream compatibility
+
+- Verify native MapTool behaviour against the pinned upstream source, protocol schemas, and application JAR.
+- Do not invent protocol semantics or assume behaviour based solely on message names.
+- Preserve native behaviour unless the owner explicitly approves a higher-level policy.
+- Document relevant upstream source references.
+- Maintain protocol schema provenance and licensing.
+- Distinguish confirmed behaviour from assumptions.
+
+## Security and safety
+
+- Preserve human authority over campaign mutations.
+- Keep command execution approval separate from authorization of campaign changes.
+- Do not bypass existing approval mechanisms.
+- Do not expose credentials in logs, command arguments, exceptions, test fixtures, or documentation.
+- Keep local credentials, configuration, and personal campaign data out of Git.
+- Do not assume UI visibility restrictions guarantee protocol-level confidentiality.
+- Consider future player-versus-GM authorization boundaries.
+- Identify significant security, privacy, concurrency, and data-loss risks early.
+- Keep security measures proportionate to the approved implementation scope.
+
+## Protocol reliability
+
+- Validate operation targets.
+- Preserve unrelated campaign state.
+- Reuse established authoritative refresh and verification mechanisms.
+- Reconcile cached state with authoritative server responses.
+- Detect observable concurrent modifications where practical.
+- Do not claim atomic concurrency protection where the native protocol does not provide it.
+- Distinguish confirmed success, confirmed failure, and uncertain outcomes.
+- Document callback bypasses, partial-update risks, and other native protocol limitations.
+
+## Testing
+
+- Add meaningful automated tests for new behaviour.
+- Cover relevant success, failure, cancellation, boundary, and preservation scenarios.
+- Maintain existing regression coverage.
+- Prefer representative protocol fixtures and confirmed upstream semantics.
+- Distinguish upstream source inspection, automated tests, live server verification, and owner UI verification.
+- Do not claim tests or live verification that were not performed.
+- Do not mutate a live campaign without explicit owner authorization.
+- Keep future automated integration testing isolated from personal MapTool instances and campaigns.
+- Report exact build and test results.
+
+## Code quality
+
+- Prefer straightforward, readable, and maintainable C#.
+- The owner is an experienced VB.NET developer developing familiarity with modern C#.
+- Avoid unnecessary abstractions and overly clever implementations.
+- Preserve established patterns where they remain appropriate.
+- Add comments where protocol behaviour or design intent is not obvious.
+- Do not add dependencies without a clear justification.
+
+## Documentation
+
+- `README.md` describes current capabilities, usage, verification, and known limitations.
+- `BACKLOG.md` contains future ideas and deferred work.
+- `AGENTS.md` defines repository development instructions.
+- Keep these responsibilities distinct.
+- Update documentation when implemented behaviour changes.
+- Do not describe proposed capabilities as implemented.
+- Do not duplicate the entire backlog into other documents.
+
+## Git workflow
+
+- Review existing Git status before making changes.
+- Preserve unrelated owner changes and untracked files.
+- Never discard or overwrite owner work.
+- Review the intended diff before staging.
+- Do not commit, push, tag, or create branches without explicit owner authorization.
+- Exclude credentials, local configuration, personal campaigns, assets, and generated artifacts.
+- Keep commits focused on logically related changes.
+
+## Owner review
+
+At milestone completion, report:
+
+- Implemented behaviour.
+- Changed files.
+- Build and test results.
+- Live verification status.
+- Known limitations and risks.
+- Assumptions and decisions made without explicit guidance.
+- Remaining work and final Git status.
+
+Stop for owner review when requested.
