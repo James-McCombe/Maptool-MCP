@@ -20,6 +20,13 @@
 - Stop for owner review at the requested milestone boundary.
 - Raise significant architectural uncertainties rather than silently deciding them.
 
+## Discovery and implementation
+
+- Reuse previously established protocol knowledge and upstream findings; avoid repeating completed investigations.
+- Combine targeted discovery with implementation when native behaviour is sufficiently understood.
+- Reserve dedicated discovery steps for unfamiliar subsystems, significant uncertainty, or high-risk changes.
+- Escalate unexpected findings to the owner when they materially affect the approved implementation.
+
 ## Backlog awareness and forward compatibility
 
 - Read `BACKLOG.md` when beginning a milestone or making significant architectural decisions.
@@ -71,6 +78,12 @@
 - Add meaningful automated tests for new behaviour.
 - Cover relevant success, failure, cancellation, boundary, and preservation scenarios.
 - Maintain existing regression coverage.
+- During individual implementation steps, run new tests and regression tests covering affected and interrelated functionality.
+- Run the complete regression suite at major child milestone boundaries, such as 4.1, 4.2, and 4.3, and at major milestone boundaries.
+- Run broader or complete regression testing when changes affect shared infrastructure or have uncertain cross-system impacts.
+- Require successful compilation and `git diff --check`.
+- Do not reduce the quality or coverage of newly implemented functionality.
+- Distinguish targeted test results from full regression results in reports.
 - Prefer representative protocol fixtures and confirmed upstream semantics.
 - Distinguish upstream source inspection, automated tests, live server verification, and owner UI verification.
 - Do not claim tests or live verification that were not performed.
