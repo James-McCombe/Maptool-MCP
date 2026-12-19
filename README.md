@@ -32,13 +32,17 @@ currently supports:
   an authoritative map refresh.
 - Confirmed initiative entry add and remove operations. They preserve the map
   token, reconcile a full initiative list, and verify the authoritative state.
+- A confirmed initiative value edit using native indexed
+  `UpdateTokenInitiativeMsg` operations. It supports fractional string values,
+  preserves entry order and active state, and verifies an authoritative refresh.
 - Authentication-only mode for handshake checks.
 
 The latest recorded validation completed a Release build with zero warnings or
-errors and passed all 70 automated tests. Milestones 4.1 through 4.3.2 and
-environment-variable authentication were live validated by the owner. The
-watch cache does not cover every campaign message; unsupported message types
-are logged.
+errors and passed all 78 automated tests. Milestones 4.1 through 4.3.2 and
+environment-variable authentication were live validated by the owner.
+Milestone 4.3.3 passes automated verification and owner live protocol validation.
+The watch cache does not cover every campaign message; unsupported message
+types are logged.
 
 ## Project direction
 
@@ -312,6 +316,53 @@ bypass the local UI add/remove path. `onInitiativeChangeRequest` and
 `onInitiativeChange` are advancement callbacks and are not invoked by these
 direct add/remove operations.
 
+To edit an existing entry's value, use
+`--set-initiative-value --map-id <id> --token-id <id> --initiative-value <value>`.
+It requires that the token exist on the map and have at least one initiative
+entry. The display includes the current and proposed value and both initiative
+lists, with token names and IDs, and requires interactive confirmation.
+
+In the pinned MapTool 1.18.9 [`InitiativeList`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java)
+source, an entry's `state` is a string carried as an optional protobuf
+`StringValue`. The [`TokenPopupMenu`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/TokenPopupMenu.java)
+Set State action trims the entered text and stores it as-is; the client applies
+Java's same `String.trim()` boundary behavior. The edit does not parse, round
+or reformat the value, and does not sort the initiative list. MapTool's
+comparator parses numeric-looking state strings as Java `Double` values while
+sorting, but this edit operation does not invoke sorting. The client therefore
+accepts the native string representation, including values such as `13.11`, `14.1`,
+`14.11` and `14.2`; it does not impose integer-only validation or numeric
+formatting. The native operation also permits empty and nonnumeric strings.
+
+Milestone 4.3.3 passed owner live protocol validation on MapTool 1.18.9. The
+snapshot showed Mage at `13.11`; the owner changed the value to `13.2` and
+restored it to `13.11`. Both mutations received authoritative server
+confirmation. Fractional values were retained without rounding or
+reformatting. Mage remained active at index 1 in round 2, and initiative order,
+unrelated values and holding flags were preserved. Token names and IDs
+displayed correctly, and both sessions disconnected cleanly. This records
+server and console verification; no independent UI verification or live
+duplicate-entry testing is claimed.
+
+The popup finds every initiative index for the selected token and sets the
+state on each occurrence. This command follows that behavior: duplicate
+entries for the token all receive the requested state, each through an indexed
+`UpdateTokenInitiativeMsg` carrying that entry's existing holding flag. There
+is no duplicate selector because the native action targets all occurrences.
+Other entries, order, holding values, round and active index are preserved.
+The pinned [`ServerMessageHandler`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java)
+applies each message to its specified entry index. TokenInitiative state
+changes do not invoke the initiative advancement callbacks
+`onInitiativeChangeRequest` or `onInitiativeChange`.
+
+The session gets fresh authoritative initiative state before prompting and
+again after confirmation, and aborts if it observes a change during the pause.
+The protocol has no compare-and-swap or revision field. It sends one native
+indexed message per matching entry, so a race can still occur after the last
+refresh, and a disconnect during a duplicate update may leave only some
+occurrences changed. Success is reported only if the complete requested list
+is confirmed by an authoritative map refresh.
+
 Milestone 4.3.2 passed owner live server validation on map `222`
 (`22B77CB4EC7A45D09BFF5F847CCBB6B9`). The owner added Elf with initiative
 value `10`; authoritative refresh confirmed the entry, holding `false`, and an
@@ -329,10 +380,9 @@ This snapshot confirms the retained token data and restored initiative state;
 no independent UI verification is claimed.
 
 The owner also reports from prior MapTool usage that fractional initiative
-values are supported, including two decimal places such as `x.11`. This is an
-owner-reported behavior and is not asserted here as a finding from the pinned
-source investigation. Fractional initiative editing remains deferred to
-Milestone 4.3.3.
+values are supported, including two decimal places such as `x.11`. The pinned
+source confirms initiative values are stored as strings and the sorting
+comparator attempts to parse numeric strings as doubles.
 
 First retrieve the campaign snapshot and identify the Elf token ID on map 222:
 
@@ -351,6 +401,26 @@ Remove that same entry (and any duplicate initiative occurrences) with:
 
 ```powershell
 dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --remove-from-initiative --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id REPLACE_WITH_ELF_TOKEN_ID_FROM_SNAPSHOT
+```
+
+### Initiative value editing
+
+To confirm Mage's current value, retrieve the snapshot:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60
+```
+
+Set Mage's value to `13.2`:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --set-initiative-value --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id E5F2BCD093844F008CCA6A2EF16FA665 --initiative-value 13.2
+```
+
+Restore Mage's value to `13.11` with:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --set-initiative-value --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id E5F2BCD093844F008CCA6A2EF16FA665 --initiative-value 13.11
 ```
 
 ## Development roadmap
@@ -400,8 +470,6 @@ pathfinding or game-system-specific behavior is implemented yet.
 
 These initiative capabilities are deferred and are not implemented:
 
-- **4.3.3: Initiative value editing**, including native fractional initiative
-  support.
 - **4.3.4: Initiative sorting and manual reordering.**
 - **4.3.5: Holding state management.**
 

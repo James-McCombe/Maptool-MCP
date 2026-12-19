@@ -30,6 +30,15 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
         => ChangeInitiativeEntryAsync(host, port, username, password, mapId, tokenId,
             InitiativeEntryOperation.Remove, null, confirm, cancellationToken, snapshotTimeout, verificationTimeout);
 
+    /// <summary>Sets the initiative state string for every occurrence of a token without sorting the list.</summary>
+    public Task<InitiativeEntryChangeResult> SetInitiativeValueAsync(string host, int port, string username,
+        string password, string mapId, string tokenId, string initiativeValue,
+        Func<InitiativeEntryChangeConfirmation, CancellationToken, Task<bool>> confirm,
+        CancellationToken cancellationToken = default, TimeSpan? snapshotTimeout = null,
+        TimeSpan? verificationTimeout = null)
+        => ChangeInitiativeEntryAsync(host, port, username, password, mapId, tokenId,
+            InitiativeEntryOperation.SetValue, initiativeValue, confirm, cancellationToken, snapshotTimeout, verificationTimeout);
+
     private async Task<InitiativeEntryChangeResult> ChangeInitiativeEntryAsync(string host, int port, string username,
         string password, string mapId, string tokenId, InitiativeEntryOperation operation, string? initiativeValue,
         Func<InitiativeEntryChangeConfirmation, CancellationToken, Task<bool>> confirm,
@@ -40,6 +49,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
         ArgumentNullException.ThrowIfNull(password);
         ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
         ArgumentException.ThrowIfNullOrWhiteSpace(tokenId);
+        if (operation == InitiativeEntryOperation.SetValue) ArgumentNullException.ThrowIfNull(initiativeValue);
         ArgumentNullException.ThrowIfNull(confirm);
         if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
         var verifyFor = verificationTimeout ?? TimeSpan.FromSeconds(10);
@@ -83,20 +93,34 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             latestZone = await RefreshZoneAsync(zone.Id);
             if (latestZone.Initiative is null || !InitiativeEntryManagement.Equivalent(baseline, latestZone.Initiative))
             {
-                diagnostic?.Invoke("Initiative state changed while awaiting confirmation; no replacement was sent.");
+                diagnostic?.Invoke("Initiative state changed while awaiting confirmation; no update was sent.");
                 return new InitiativeEntryChangeResult(cache, request, false, false, false, false, true);
             }
 
             expected = Apply(latestZone.Initiative);
             if (InitiativeEntryManagement.Equivalent(latestZone.Initiative, expected))
             {
-                diagnostic?.Invoke("The requested initiative removal has no effect because the token is not listed; authoritative state already matches.");
+                diagnostic?.Invoke("The requested initiative change has no effect; authoritative state already matches.");
                 return new InitiativeEntryChangeResult(cache, request, true, false, false, true, false);
             }
 
-            await frames.WriteAsync(InitiativeEntryManagement.Create(expected).ToByteArray(), deadline.Token);
-            commandSent = true;
-            diagnostic?.Invoke($"UpdateInitiativeMsg sent for {operation} of token {token.Id} on map {zone.Id}; requesting authoritative verification.");
+            if (operation == InitiativeEntryOperation.SetValue)
+            {
+                var updates = InitiativeEntryManagement.CreateValueUpdates(zone.Id, token.Id, latestZone.Initiative, initiativeValue!);
+                foreach (var update in updates)
+                {
+                    await frames.WriteAsync(update.ToByteArray(), deadline.Token);
+                    commandSent = true;
+                }
+                var suffix = updates.Count == 1 ? "entry" : "entries";
+                diagnostic?.Invoke($"UpdateTokenInitiativeMsg sent for {updates.Count} matching initiative {suffix} of token {token.Id} on map {zone.Id}; requesting authoritative verification.");
+            }
+            else
+            {
+                await frames.WriteAsync(InitiativeEntryManagement.Create(expected).ToByteArray(), deadline.Token);
+                commandSent = true;
+                diagnostic?.Invoke($"UpdateInitiativeMsg sent for {operation} of token {token.Id} on map {zone.Id}; requesting authoritative verification.");
+            }
             while (true)
             {
                 latestZone = await RefreshZoneAsync(zone.Id);
@@ -113,6 +137,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             {
                 InitiativeEntryOperation.Add => InitiativeEntryManagement.Add(source, token.Id, initiativeValue),
                 InitiativeEntryOperation.Remove => InitiativeEntryManagement.Remove(source, token.Id),
+                InitiativeEntryOperation.SetValue => InitiativeEntryManagement.SetValue(source, token.Id, initiativeValue!),
                 _ => throw new ArgumentOutOfRangeException(nameof(operation))
             };
 

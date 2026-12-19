@@ -20,6 +20,7 @@ var setTokenProperty = false;
 var advanceInitiative = false;
 var addToInitiative = false;
 var removeFromInitiative = false;
+var setInitiativeValue = false;
 string host = "";
 string username = "";
 string mapId = "";
@@ -56,24 +57,26 @@ for (var i = 0; i < args.Length; i++)
         case "--advance-initiative": advanceInitiative = true; break;
         case "--add-to-initiative": addToInitiative = true; break;
         case "--remove-from-initiative": removeFromInitiative = true; break;
+        case "--set-initiative-value": setInitiativeValue = true; break;
         case "--snapshot-timeout" when i + 1 < args.Length:
             valid &= int.TryParse(args[++i], out snapshotTimeoutSeconds) && snapshotTimeoutSeconds is > 0 and <= 3600;
             break;
         default: valid = false; break;
     }
 }
-if (!valid || (authOnly && watch) || (new[] { moveToken, setTokenProperty, advanceInitiative, addToInitiative, removeFromInitiative }.Count(mode => mode) > 1) ||
+if (!valid || (authOnly && watch) || (new[] { moveToken, setTokenProperty, advanceInitiative, addToInitiative, removeFromInitiative, setInitiativeValue }.Count(mode => mode) > 1) ||
     (advanceInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId))) ||
     (addToInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || !hasInitiativeValue)) ||
     (removeFromInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || hasInitiativeValue)) ||
+    (setInitiativeValue && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || !hasInitiativeValue)) ||
     (moveToken && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || !hasX || !hasY)) ||
     (setTokenProperty && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || string.IsNullOrWhiteSpace(propertyName) || !hasPropertyValue)) ||
     (moveToken && (!string.IsNullOrEmpty(propertyName) || hasPropertyValue)) ||
     (setTokenProperty && (hasX || hasY)) ||
-    ((moveToken || setTokenProperty) && hasInitiativeValue) ||
+    ((moveToken || setTokenProperty || advanceInitiative || removeFromInitiative) && hasInitiativeValue) ||
     (advanceInitiative && (!string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
-    ((addToInitiative || removeFromInitiative) && (hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue)) ||
-    (!moveToken && !setTokenProperty && !advanceInitiative && !addToInitiative && !removeFromInitiative && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
+    ((addToInitiative || removeFromInitiative || setInitiativeValue) && (hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue)) ||
+    (!moveToken && !setTokenProperty && !advanceInitiative && !addToInitiative && !removeFromInitiative && !setInitiativeValue && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
     string.IsNullOrWhiteSpace(host) || port is < 1 or > 65535 || string.IsNullOrWhiteSpace(username) ||
     args.Any(a => a.Any(char.IsControl)))
 {
@@ -163,7 +166,7 @@ try
         }
         if (result.ConcurrentChange)
         {
-            Console.Error.WriteLine("Initiative changed while awaiting confirmation. No update was sent; review the current initiative state and retry.");
+            Console.Error.WriteLine("Initiative changed while awaiting confirmation. No mutation was sent; review the current initiative state and retry.");
             return 1;
         }
         if (result.Confirmed)
@@ -174,11 +177,17 @@ try
         Console.Error.WriteLine($"Initiative advancement not confirmed. Latest authoritative state: round {result.ServerRound}, entry {result.ServerCurrent}, active token {result.ServerTokenName ?? "<none>"}.");
         return 1;
     }
-    if (addToInitiative || removeFromInitiative)
+    if (addToInitiative || removeFromInitiative || setInitiativeValue)
     {
-        var operation = addToInitiative ? InitiativeEntryOperation.Add : InitiativeEntryOperation.Remove;
         var result = addToInitiative
             ? await session.AddTokenToInitiativeAsync(host, port, username, password, mapId, tokenId, initiativeValue,
+                (request, token) =>
+                {
+                    PrintInitiativeChange(request);
+                    return Task.FromResult(ReadConfirmation(token));
+                }, cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds))
+            : setInitiativeValue
+            ? await session.SetInitiativeValueAsync(host, port, username, password, mapId, tokenId, initiativeValue,
                 (request, token) =>
                 {
                     PrintInitiativeChange(request);
@@ -203,10 +212,12 @@ try
         if (result.Confirmed)
         {
             Console.WriteLine(result.NoChange
-                ? "Authoritative initiative state already reflects the requested removal; no update was needed."
+                ? "Authoritative initiative state already reflects the requested operation; no update was needed."
                 : addToInitiative
                     ? $"Server confirmed {result.Request.TokenName} was added to initiative."
-                    : $"Server confirmed {result.Request.TokenName} was removed from initiative.");
+                    : setInitiativeValue
+                        ? $"Server confirmed {result.Request.TokenName} initiative value was set to '{result.Request.ProposedState.Tokens.First(entry => string.Equals(entry.TokenId, tokenId, StringComparison.OrdinalIgnoreCase)).State}'."
+                        : $"Server confirmed {result.Request.TokenName} was removed from initiative.");
             return 0;
         }
         Console.Error.WriteLine("Initiative entry change was not confirmed by authoritative server state.");
@@ -282,7 +293,7 @@ catch (Exception)
 }
 
 static void PrintUsage() => Console.Error.WriteLine(
-    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--auth-only | --watch | --advance-initiative --map-id <id> | --add-to-initiative --map-id <id> --token-id <id> --initiative-value <value> | --remove-from-initiative --map-id <id> --token-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
+    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--auth-only | --watch | --advance-initiative --map-id <id> | --add-to-initiative --map-id <id> --token-id <id> --initiative-value <value> | --set-initiative-value --map-id <id> --token-id <id> --initiative-value <value> | --remove-from-initiative --map-id <id> --token-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
     "Set MAPTOOL_GM_PASSWORD in the process environment or enter the GM password interactively. Snapshot mode is default; --auth-only preserves authentication mode; --watch monitors supported changes; mutation modes request confirmation then verify authoritative server state.");
 
 static string ReadPassword(CancellationToken cancellationToken)
@@ -347,7 +358,18 @@ static void PrintInitiativeChange(InitiativeEntryChangeConfirmation request)
     else
         Console.WriteLine("Active entry or round changes: no");
     if (request.Operation == InitiativeEntryOperation.Add)
-        Console.WriteLine($"Initiative value to add: {(request.InitiativeValue is null ? "<unset>" : $"<{request.InitiativeValue.Trim()}>")}");
+    {
+        var addedValue = request.ProposedState.Tokens.LastOrDefault(entry => string.Equals(entry.TokenId, request.TokenId, StringComparison.OrdinalIgnoreCase))?.State;
+        Console.WriteLine($"Initiative value to add: {(addedValue is null ? "<unset>" : $"<{addedValue}>")}");
+    }
+    else if (request.Operation == InitiativeEntryOperation.SetValue)
+    {
+        var currentValues = request.CurrentState.Tokens.Where(entry => string.Equals(entry.TokenId, request.TokenId, StringComparison.OrdinalIgnoreCase)).ToArray();
+        Console.WriteLine($"Existing initiative value(s): {string.Join(", ", currentValues.Select(entry => entry.State is null ? "<unset>" : $"<{entry.State}>"))}");
+        var proposedValue = request.ProposedState.Tokens.First(entry => string.Equals(entry.TokenId, request.TokenId, StringComparison.OrdinalIgnoreCase)).State;
+        Console.WriteLine($"Proposed initiative value: <{proposedValue}>");
+        Console.WriteLine($"Matching duplicate entries will all receive the new value: {currentValues.Length}");
+    }
 }
 
 static void PrintInitiativeState(string label, InitiativeListDto state, string? activeTokenName, IReadOnlyDictionary<string, string> tokenNames)
