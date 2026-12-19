@@ -8,6 +8,7 @@
     <PackageReference Include="MSTest.TestAdapter" Version="4.5.3" />
     <PackageReference Include="MSTest.TestFramework" Version="4.5.3" />
     <ProjectReference Include="../../src/MapTool.Protocol/MapTool.Protocol.csproj" />
+    <ProjectReference Include="../../src/MapTool.Console/MapTool.Console.csproj" />
     <None Update="Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
     <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
   </ItemGroup>

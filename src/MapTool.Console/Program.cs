@@ -5,6 +5,7 @@ using MapTool.Protocol;
 using Maptool;
 using MapTool.Protocol.Authentication;
 using MapTool.Protocol.Snapshots;
+using MapTool.ConsoleApp;
 
 if (args.Length == 1 && args[0] is "--help" or "-h")
 {
@@ -63,7 +64,8 @@ if (!valid || (authOnly && watch) || (moveToken && setTokenProperty) || (moveTok
     PrintUsage();
     return 2;
 }
-if (Console.IsInputRedirected)
+var environmentPassword = Environment.GetEnvironmentVariable("MAPTOOL_GM_PASSWORD");
+if (string.IsNullOrEmpty(environmentPassword) && Console.IsInputRedirected)
 {
     Console.Error.WriteLine("An interactive terminal is required for masked password input.");
     return 2;
@@ -73,7 +75,7 @@ using var cancelled = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancelled.Cancel(); };
 try
 {
-    var password = ReadPassword(cancelled.Token);
+    var password = PasswordResolver.Resolve(environmentPassword, () => ReadPassword(cancelled.Token));
     var session = new MapToolSession(message => Console.Error.WriteLine($"[{DateTimeOffset.Now:HH:mm:ss}] {message}"));
     if (moveToken)
     {
@@ -194,7 +196,7 @@ catch (Exception)
 
 static void PrintUsage() => Console.Error.WriteLine(
     "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--auth-only | --watch | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
-    "The GM password is requested interactively. Snapshot mode is default; --auth-only preserves authentication mode; --watch monitors supported changes; mutation modes request confirmation then verify authoritative server state.");
+    "Set MAPTOOL_GM_PASSWORD in the process environment or enter the GM password interactively. Snapshot mode is default; --auth-only preserves authentication mode; --watch monitors supported changes; mutation modes request confirmation then verify authoritative server state.");
 
 static string ReadPassword(CancellationToken cancellationToken)
 {

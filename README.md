@@ -103,9 +103,34 @@ use gRPC. NuGet packages are restored to the ignored `.packages/` directory.
 
 ## Console examples
 
-All commands prompt for the GM password without exposing it as a command-line
-argument. Replace the sample host, port and username with values for the local
-server.
+All commands use `MAPTOOL_GM_PASSWORD` from the current process environment
+when it is non-empty. Otherwise, they prompt for the GM password without
+exposing it as a command-line argument. Replace the sample host, port and
+username with values for the local server.
+
+To enter the password without putting it in command history, set the variable
+interactively for the current PowerShell session, run a console command in that
+same session, then remove the variable:
+
+```powershell
+$securePassword = Read-Host 'MapTool GM password' -AsSecureString
+$MAPTOOL_GM_PASSWORD = [System.Net.NetworkCredential]::new('', $securePassword).Password
+$env:MAPTOOL_GM_PASSWORD = $MAPTOOL_GM_PASSWORD
+Remove-Variable MAPTOOL_GM_PASSWORD, securePassword
+
+# Run any MapTool console mode here, for example:
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --auth-only
+
+Remove-Item Env:MAPTOOL_GM_PASSWORD
+```
+
+The environment value is read by the console process and is not written to
+project files or configuration. Removing it at the end clears it from the
+current PowerShell session. Close any child console process before cleanup.
+
+Environment-variable authentication has been live validated by the owner
+against MapTool 1.18.9: the console authenticated as GM without prompting,
+retrieved the campaign snapshot, and disconnected cleanly.
 
 Authenticate and retrieve the initial snapshot:
 
