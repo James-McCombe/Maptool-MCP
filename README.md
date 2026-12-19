@@ -24,13 +24,17 @@ currently supports:
 - A confirmed absolute token movement operation. It prompts before sending a
   move and verifies the resulting coordinates through an authoritative map
   refresh.
+- A confirmed single token property update. It prompts before sending the
+  native `setProperty` command and verifies the raw value through an
+  authoritative map refresh.
 - Authentication-only mode for handshake checks.
 
 The latest recorded validation completed a Release build with zero warnings or
-errors and passed all 41 automated tests. The owner also confirmed all completed
-milestones against a live MapTool 1.18.9 server. The watch cache does not cover
-every campaign message; unsupported message types are logged. Only the movement
-operation above currently changes campaign state.
+errors and passed all 48 automated tests. The owner live-validated Milestone
+4.2 by changing the Mage token's HP from `40` to `25`; the authoritative map
+refresh confirmed `25`, and the owner independently verified the change in the
+MapTool UI. Milestone 4.1 movement was also live validated. The watch cache does
+not cover every campaign message; unsupported message types are logged.
 
 ## Project direction
 
@@ -48,8 +52,8 @@ the protocol layer depend on a particular game system or agent framework.
 
 - `src/MapTool.Protocol` contains TCP framing, Zstandard compression,
   authentication, protobuf DTOs generated from the pinned upstream schemas,
-  snapshot handling, the in-memory cache, and the confirmed token movement
-  operation.
+  snapshot handling, the in-memory cache, and confirmed token movement and
+  property modification operations.
 - `src/MapTool.Console` provides the console entry point, masked GM password
   prompt, command-line options, confirmation prompt and diagnostics.
 - `tests/MapTool.Protocol.Tests` contains focused unit and simulated-TCP tests.
@@ -75,7 +79,7 @@ Other versions are not claimed compatible until verified. The schemas in
 - A running MapTool 1.18.9 server reachable over TCP.
 - Standard role-password authentication for GM login. Easy Connect is not
   supported by this client.
-- An interactive terminal for the masked password prompt and movement
+- An interactive terminal for the masked password prompt and mutation
   confirmation.
 
 The standalone MapTool application is not a build or runtime dependency of this
@@ -129,7 +133,6 @@ dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuratio
 
 Movement success is reported only after a targeted server map refresh shows the
 requested coordinates. A sent message alone is not considered confirmation.
-The current command-line client does not implement other campaign mutations.
 See the [Milestone 4.1 live test procedure](#token-movement-live-test) below for
 the validated sample IDs and target coordinates.
 
@@ -163,6 +166,32 @@ movement uses `UpdateTokenPropertyMsg` with `setXY`; MapTool's GUI drag
 completion can also send a full `PutTokenMsg`. `SetTokenLocationMsg` carries a
 screen location for the special `Table` client, which converts it to map
 coordinates before sending a token update.
+
+### Set one token property
+
+Milestone 4.2 adds a game-system-agnostic operation for setting one raw string
+property on an existing token. It sends MapTool 1.18.9's native
+`UpdateTokenPropertyMsg` with `setProperty`, then requests a targeted map
+refresh and reports success only when the returned token contains the exact
+requested value. Other token properties are preserved. The owner must confirm
+the displayed current and requested raw values before the command is sent; an
+absent property is shown as `<absent>`, while an empty string is shown as `<>`.
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --set-token-property --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id E5F2BCD093844F008CCA6A2EF16FA665 --property-name HP --property-value 25
+```
+
+Check that the displayed token is Mage, the current raw value is `40`, and the
+requested value is `25`. Press `Y` to apply it, or `N`, Enter or Escape to
+cancel. MapTool treats the property name as a string key and this client treats
+the value as an uninterpreted string.
+
+### Token property live validation
+
+Milestone 4.2 passed owner live validation against MapTool 1.18.9. The Mage
+token's `HP` property was changed from `40` to `25` using the native
+`setProperty` command. The authoritative map refresh confirmed `25`, and the
+owner independently verified the value in the MapTool UI.
 
 ## Development roadmap
 

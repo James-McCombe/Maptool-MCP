@@ -15,15 +15,19 @@ var snapshotTimeoutSeconds = 30;
 var authOnly = false;
 var watch = false;
 var moveToken = false;
+var setTokenProperty = false;
 string host = "";
 string username = "";
 string mapId = "";
 string tokenId = "";
+string propertyName = "";
+string propertyValue = "";
 var port = 0;
 var x = 0;
 var y = 0;
 var hasX = false;
 var hasY = false;
+var hasPropertyValue = false;
 var valid = true;
 for (var i = 0; i < args.Length; i++)
 {
@@ -34,19 +38,25 @@ for (var i = 0; i < args.Length; i++)
         case "--username" when i + 1 < args.Length: username = args[++i]; break;
         case "--map-id" when i + 1 < args.Length: mapId = args[++i]; break;
         case "--token-id" when i + 1 < args.Length: tokenId = args[++i]; break;
+        case "--property-name" when i + 1 < args.Length: propertyName = args[++i]; break;
+        case "--property-value" when i + 1 < args.Length: hasPropertyValue = true; propertyValue = args[++i]; break;
         case "--x" when i + 1 < args.Length: hasX = int.TryParse(args[++i], out x); valid &= hasX; break;
         case "--y" when i + 1 < args.Length: hasY = int.TryParse(args[++i], out y); valid &= hasY; break;
         case "--auth-only": authOnly = true; break;
         case "--watch": watch = true; break;
         case "--move-token": moveToken = true; break;
+        case "--set-token-property": setTokenProperty = true; break;
         case "--snapshot-timeout" when i + 1 < args.Length:
             valid &= int.TryParse(args[++i], out snapshotTimeoutSeconds) && snapshotTimeoutSeconds is > 0 and <= 3600;
             break;
         default: valid = false; break;
     }
 }
-if (!valid || (authOnly && watch) || (moveToken && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || !hasX || !hasY)) ||
-    (!moveToken && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY)) ||
+if (!valid || (authOnly && watch) || (moveToken && setTokenProperty) || (moveToken && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || !hasX || !hasY)) ||
+    (setTokenProperty && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || string.IsNullOrWhiteSpace(propertyName) || !hasPropertyValue)) ||
+    (!moveToken && !setTokenProperty && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue)) ||
+    (moveToken && (!string.IsNullOrEmpty(propertyName) || hasPropertyValue)) ||
+    (setTokenProperty && (hasX || hasY)) ||
     string.IsNullOrWhiteSpace(host) || port is < 1 or > 65535 || string.IsNullOrWhiteSpace(username) ||
     args.Any(a => a.Any(char.IsControl)))
 {
@@ -86,6 +96,31 @@ try
             return 0;
         }
         Console.Error.WriteLine($"Move not confirmed. Latest authoritative server coordinates: X={result.ServerX?.ToString() ?? "unknown"}, Y={result.ServerY?.ToString() ?? "unknown"}.");
+        return 1;
+    }
+    if (setTokenProperty)
+    {
+        var result = await session.SetTokenPropertyAsync(host, port, username, password, mapId, tokenId,
+            propertyName, propertyValue,
+            (request, token) =>
+            {
+                Console.WriteLine($"Map {request.MapId}; token {request.TokenName} ({request.TokenId})");
+                Console.WriteLine($"Property: {request.PropertyName}");
+                Console.WriteLine($"Current raw value: {(request.CurrentValueExists ? $"<{request.CurrentRawValue}>" : "<absent>")}");
+                Console.WriteLine($"Requested raw value: <{request.RequestedRawValue}>");
+                return Task.FromResult(ReadConfirmation(token));
+            }, cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds));
+        if (result.Cancelled)
+        {
+            Console.WriteLine("Property update cancelled. No modification command was sent.");
+            return 0;
+        }
+        if (result.Confirmed)
+        {
+            Console.WriteLine($"Server confirmed token {result.Request.TokenName} property '{result.Request.PropertyName}' = '{result.ServerRawValue}'.");
+            return 0;
+        }
+        Console.Error.WriteLine($"Property update not confirmed. Latest authoritative raw value: {(result.ServerValueExists ? $"'{result.ServerRawValue}'" : "<absent>")}.");
         return 1;
     }
     if (watch)
@@ -158,8 +193,8 @@ catch (Exception)
 }
 
 static void PrintUsage() => Console.Error.WriteLine(
-    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--auth-only | --watch | --move-token --map-id <id> --token-id <id> --x <int> --y <int>]\n" +
-    "The GM password is requested interactively. Snapshot mode is default; --auth-only preserves Milestone 1; --watch monitors supported changes; --move-token requests confirmation then verifies the server state.");
+    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--auth-only | --watch | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
+    "The GM password is requested interactively. Snapshot mode is default; --auth-only preserves authentication mode; --watch monitors supported changes; mutation modes request confirmation then verify authoritative server state.");
 
 static string ReadPassword(CancellationToken cancellationToken)
 {
@@ -192,7 +227,7 @@ static string ReadPassword(CancellationToken cancellationToken)
 
 static bool ReadConfirmation(CancellationToken cancellationToken)
 {
-    Console.Write("Send this move to MapTool? [y/N] ");
+    Console.Write("Send this change to MapTool? [y/N] ");
     while (true)
     {
         cancellationToken.ThrowIfCancellationRequested();

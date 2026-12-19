@@ -12,6 +12,125 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
 {
     public const string SupportedVersion = "1.18.9";
 
+    /// <summary>Sets one raw token property and confirms it from an authoritative map refresh.</summary>
+    public async Task<TokenPropertyResult> SetTokenPropertyAsync(string host, int port, string username, string password,
+        string mapId, string tokenId, string propertyName, string propertyValue,
+        Func<TokenPropertyConfirmation, CancellationToken, Task<bool>> confirm,
+        CancellationToken cancellationToken = default, TimeSpan? snapshotTimeout = null,
+        TimeSpan? verificationTimeout = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentNullException.ThrowIfNull(password);
+        ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tokenId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(propertyName);
+        ArgumentNullException.ThrowIfNull(propertyValue);
+        ArgumentNullException.ThrowIfNull(confirm);
+        if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+        var verifyFor = verificationTimeout ?? TimeSpan.FromSeconds(10);
+        if (verifyFor <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(verificationTimeout));
+
+        diagnostic?.Invoke("Preparing an ephemeral client identity.");
+        var fingerprint = ClientIdentity.CreateEphemeralFingerprint();
+        using var client = new TcpClient { NoDelay = true };
+        var commandSent = false;
+        CampaignStateCache? cache = null;
+        TokenPropertyConfirmation? request = null;
+        ZoneDto? latestZone = null;
+        try
+        {
+            diagnostic?.Invoke("Opening the TCP connection.");
+            await client.ConnectAsync(host, port, cancellationToken);
+            diagnostic?.Invoke("TCP connected.");
+            var campaign = await AuthenticateAsync(client.GetStream(), username, password, fingerprint,
+                cancellationToken, receiveSnapshot: true, snapshotTimeout);
+            if (campaign is null) throw new InvalidDataException("No campaign snapshot was returned.");
+            cache = new CampaignStateCache(campaign);
+            var zone = cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase));
+            if (zone is null) throw new InvalidOperationException($"Map ID '{mapId}' was not present in the campaign snapshot.");
+            var token = zone.Tokens.FirstOrDefault(t => string.Equals(t.Id, tokenId, StringComparison.OrdinalIgnoreCase));
+            if (token is null) throw new InvalidOperationException($"Token ID '{tokenId}' was not present on map '{zone.Id}'.");
+            var exists = token.Properties.TryGetValue(propertyName, out var currentValue);
+            request = new TokenPropertyConfirmation(zone.Id, token.Id, token.Name, propertyName,
+                exists, currentValue, propertyValue);
+            diagnostic?.Invoke($"Validated map {zone.Id} and token {token.Id} ({token.Name}); property '{propertyName}' {(exists ? "exists" : "is absent")}.");
+            if (!await confirm(request, cancellationToken))
+            {
+                diagnostic?.Invoke("Property update cancelled by owner; no campaign command was sent.");
+                return new TokenPropertyResult(cache, request, false, true, false, exists, currentValue);
+            }
+
+            var frames = new MapToolFrameStream(client.GetStream());
+            await frames.WriteAsync(TokenPropertyCommand.Create(zone.Id, token.Id, propertyName, propertyValue).ToByteArray(), cancellationToken);
+            commandSent = true;
+            diagnostic?.Invoke($"setProperty command sent for map {zone.Id}, token {token.Id}; requesting authoritative map state.");
+            using var verifyDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            verifyDeadline.CancelAfter(verifyFor);
+            while (true)
+            {
+                await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = zone.Id } }.ToByteArray(), verifyDeadline.Token);
+                diagnostic?.Invoke($"Requested authoritative map refresh for {zone.Id}.");
+                while (true)
+                {
+                    var message = await CampaignSnapshotReader.ReadMessageAsync(frames, verifyDeadline.Token);
+                    if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg &&
+                        string.Equals(message.PutZoneMsg.Zone.Id, zone.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        latestZone = message.PutZoneMsg.Zone;
+                        cache.Apply(message);
+                        var serverToken = latestZone.Tokens.FirstOrDefault(t => string.Equals(t.Id, token.Id, StringComparison.OrdinalIgnoreCase));
+                        if (serverToken is not null && serverToken.Properties.TryGetValue(propertyName, out var serverValue) &&
+                            string.Equals(serverValue, propertyValue, StringComparison.Ordinal))
+                        {
+                            diagnostic?.Invoke($"Authoritative map refresh confirms property '{propertyName}' for token {token.Id}.");
+                            return new TokenPropertyResult(cache, request, true, false, true, true, serverValue);
+                        }
+                        diagnostic?.Invoke("Authoritative map refresh does not yet contain the requested property value; retrying verification.");
+                        break;
+                    }
+                    var change = cache.Apply(message);
+                    if (change is not null) diagnostic?.Invoke(change);
+                    else diagnostic?.Invoke($"Ignoring {message.MessageTypeCase} while awaiting authoritative map refresh.");
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(200), verifyDeadline.Token);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) when (commandSent)
+        {
+            if (latestZone is not null && cache is not null && request is not null)
+            {
+                var serverToken = latestZone.Tokens.FirstOrDefault(t => string.Equals(t.Id, request.TokenId, StringComparison.OrdinalIgnoreCase));
+                string? value = null;
+                var exists = serverToken is not null && serverToken.Properties.TryGetValue(request.PropertyName, out value);
+                diagnostic?.Invoke("Verification deadline expired; the most recent authoritative map state does not confirm the requested property.");
+                return new TokenPropertyResult(cache, request, false, false, true, exists, exists ? value : null);
+            }
+            throw new TimeoutException("Timed out waiting for the authoritative map refresh after the token property command.");
+        }
+        catch (EndOfStreamException e) when (commandSent)
+        {
+            throw new MapToolConnectionLostException("The server disconnected before the token property could be verified; the campaign cache may be stale.", e);
+        }
+        catch (IOException e) when (commandSent)
+        {
+            throw new MapToolConnectionLostException("The connection was lost before the token property could be verified; the campaign cache may be stale.", e);
+        }
+        catch (SocketException e) when (commandSent)
+        {
+            throw new MapToolConnectionLostException("The connection was lost before the token property could be verified; the campaign cache may be stale.", e);
+        }
+        finally
+        {
+            try { client.Client.Shutdown(SocketShutdown.Both); }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+            client.Dispose();
+            diagnostic?.Invoke("TCP connection closed.");
+        }
+    }
+
     /// <summary>Moves an existing token and confirms the server's resulting map through GetZone/PutZone.</summary>
     public async Task<TokenMoveResult> MoveTokenAsync(string host, int port, string username, string password,
         string mapId, string tokenId, int x, int y,

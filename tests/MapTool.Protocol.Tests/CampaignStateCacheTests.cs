@@ -21,6 +21,32 @@ public sealed class CampaignStateCacheTests
     }
 
     [TestMethod]
+    public void PropertyCommandUsesSetPropertyWithRawStringNameAndValue()
+    {
+        var message = TokenPropertyCommand.Create("map-a", "token-a", "custom key", "[x] ; Ω\n");
+        Assert.AreEqual(Message.MessageTypeOneofCase.UpdateTokenPropertyMsg, message.MessageTypeCase);
+        Assert.AreEqual("map-a", message.UpdateTokenPropertyMsg.ZoneGuid);
+        Assert.AreEqual("token-a", message.UpdateTokenPropertyMsg.TokenGuid);
+        Assert.AreEqual(TokenUpdateDto.SetProperty, message.UpdateTokenPropertyMsg.Property);
+        Assert.AreEqual(2, message.UpdateTokenPropertyMsg.Values.Count);
+        Assert.AreEqual("custom key", message.UpdateTokenPropertyMsg.Values[0].StringValue);
+        Assert.AreEqual("[x] ; Ω\n", message.UpdateTokenPropertyMsg.Values[1].StringValue);
+    }
+
+    [TestMethod]
+    public void CacheSetPropertyCreatesMissingPropertyAndPreservesOtherProperties()
+    {
+        var cache = new CampaignStateCache(CreateCampaign());
+        var token = cache.Campaign.Zones[0].Tokens[0];
+        cache.Apply(TokenPropertyCommand.Create("map-a", "token-a", "AC", ""));
+        cache.Apply(TokenPropertyCommand.Create("map-a", "token-a", "New Property", "value"));
+        Assert.AreEqual("", token.Properties["AC"]);
+        Assert.AreEqual("value", token.Properties["New Property"]);
+        Assert.AreEqual("17", token.Properties["HP"]);
+        Assert.AreEqual(3, token.Properties.Count);
+    }
+
+    [TestMethod]
     public void InitialCacheRetainsSnapshotAndUnrelatedState()
     {
         var source = CreateCampaign();
