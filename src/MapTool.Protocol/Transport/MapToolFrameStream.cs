@@ -10,6 +10,9 @@ public sealed class MapToolFrameStream
     private readonly Stream stream;
     private readonly MapToolMessageLimits limits;
 
+    internal int LastCompressedBytes { get; private set; }
+    internal int LastDecompressedBytes { get; private set; }
+
     public MapToolFrameStream(Stream stream) : this(stream, new MapToolMessageLimits()) { }
 
     // Preserve callers that explicitly use a single limit for both sizes.
@@ -55,6 +58,9 @@ public sealed class MapToolFrameStream
         var compressed = new byte[length];
         await stream.ReadExactlyAsync(compressed, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        return ZstandardCodec.Decompress(compressed, limits.DecompressedBytes);
+        var payload = ZstandardCodec.Decompress(compressed, limits.DecompressedBytes);
+        LastCompressedBytes = length;
+        LastDecompressedBytes = payload.Length;
+        return payload;
     }
 }

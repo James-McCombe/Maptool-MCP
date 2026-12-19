@@ -49,6 +49,17 @@ Holding, Delay and Ready mechanics should be interpreted by the game-system laye
 
 **Target:** Before choosing further outbound combat operations.
 
+- [x] Milestone 5.2a - Authoritative token inspection using one map refresh per
+  batch of token IDs. Owner accepted manual live validation; two PF2E tokens
+  retrieved using one request (8 ms, 31,321 compressed bytes and 227,787
+  decompressed bytes), with clean disconnection. All 274 automated tests passed.
+- [x] Milestone 5.2 - Essential battlefield synchronization, native condition,
+  property and position semantics, movement preview recognition, and detailed
+  unsupported operation diagnostics. All 280 automated tests passed, with
+  zero Release build warnings or errors and a clean diff check.
+- [ ] Milestone 5.3 - Pending owner-approved scope.
+- [ ] Milestone 5.4 - Pending owner-approved scope.
+
 - [ ] Investigate native chat channel semantics before adding channel filtering or duplicate-message suppression. Manual PF2E observation received identical combat cards and damage announcements on channels 8 and 2. Preserve both until channel meaning is confirmed.
 - [ ] Improve watch diagnostics for large property values and assignments where the displayed value did not change.
 - [ ] Improve lifecycle management for agent-driven watch processes, including bounded execution and verified cleanup.
@@ -181,12 +192,19 @@ Keep framework-specific behaviour outside the generic protocol library.
 
 ### Campaign Synchronization
 
+- Use a hybrid model: continuously synchronize essential battlefield fields and
+  refresh complete authoritative maps for detailed token inspection before
+  gameplay decisions. Batch inspection requests by containing map.
 - [ ] Support persistent bidirectional MapTool sessions that authenticate once and maintain a connection across multiple commands. Combine continuous incoming-message processing with outbound operations, maintain synchronized campaign state, and coordinate mutation execution with authoritative verification. Handle disconnection, stale state and uncertain outcomes while retaining the existing one-shot console commands.
-- [ ] Expand supported incoming campaign update messages as needed.
-- [ ] Investigate currently unsupported message types.
+- [ ] Expand incoming campaign updates as needed. Comprehensive incremental
+  token operation coverage is deferred; footprint, topology, asset-dependent,
+  lighting attachment, macro and presentation updates can use authoritative
+  retrieval until further support is justified.
+- [ ] Investigate remaining unsupported message types when relevant to approved
+  capabilities.
 - [ ] Improve cache reconciliation and recovery.
 - [ ] Investigate reconnection and authoritative state restoration.
-- [ ] Distinguish temporary movement previews from committed token positions.
+- [x] Distinguish temporary movement previews from committed token positions.
 
 ## 6. Spatial Awareness and Movement
 

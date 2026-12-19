@@ -18,6 +18,8 @@ The client targets unmodified MapTool **1.18.9** and currently supports:
   assigned the GM role.
 - Initial campaign snapshot retrieval and display of campaign, map, token,
   property and initiative data.
+- Read-only inspection of one or more tokens on the same map using one
+  authoritative map refresh, with complete native token DTOs.
 - Continuous watch mode for a documented subset of token, map and initiative
   updates, with a live in-memory cache and MapTool heartbeat traffic.
 - Incoming chat content in watch mode, with sender, channel and optional
@@ -278,6 +280,56 @@ map refresh.
 
 ## Synchronization scope
 
+### Authoritative token inspection
+
+Use the read-only inspection command with a map ID and one or more repeated
+`--token-id` arguments:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --inspect-tokens --map-id <map-id> --token-id <first-token-id> --token-id <second-token-id>
+```
+
+Replace the placeholder IDs with IDs obtained from a campaign snapshot.
+The operation authenticates, reads the initial campaign and issues exactly one
+`GetZoneMsg` for the selected map. The response is a complete `PutZoneMsg`,
+which replaces that map in the operation's cache. Intervening supported
+updates are applied in arrival order. The operation then extracts the requested
+tokens, closes the connection and displays their native protobuf fields as
+readable JSON, including raw properties, states, coordinates, classification
+and optional attributes. Missing maps or token IDs produce a nonzero exit
+code, with any found tokens still displayed. Duplicate token IDs are collapsed.
+The protocol API `MapToolSession.InspectTokensAsync` returns the complete DTOs,
+the refreshed map, the reconciled cache and missing token IDs.
+
+MapTool 1.18.9 has no individual-token request. Batching tokens on the same map
+saves redundant map transfers. Its
+[server retrieval handler](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java#L811)
+returns the full zone to the requesting connection. A same-map broadcast can
+be indistinguishable from the response because the protocol has no request
+identifier. Inspection accepts the first matching map replacement after the
+request. This provides an authoritative observation with no atomicity or
+guaranteed request-response correlation. Subsequent changes can make the data
+stale. Stored properties may contain unevaluated expressions, and asset
+references do not include image bytes. A GM inspection can also contain hidden
+information. Apply game-specific perception and authorization separately.
+
+The snapshot timeout also bounds the map refresh by default, and the existing
+transport size limits apply. Diagnostics report compressed and decompressed
+response sizes (excluding the frame header) and retrieval time without
+printing the raw response. Each standalone inspection reauthenticates.
+
+Live PF2E validation inspected two NPC tokens on the same map using one
+request. The matching response was 31,321 bytes compressed and 227,787 bytes
+decompressed, with an observed retrieval time of 8 ms. Authentication,
+inspection and TCP closure succeeded, and the process exited with code 0.
+Only token summary lines were retained from the live console output.
+The owner accepted Milestone 5.2a and confirmed manual live inspection.
+Milestone 5.2a passed nine focused inspection cases and all 274 automated
+regression tests. The Release solution build completed with zero warnings
+or errors.
+
+### Watch cache
+
 Watch mode applies token create/edit/remove, selected token property/state and
 position updates, map create/rename/remove, and initiative-list/entry updates.
 It sends MapTool's 20-second heartbeat and processes messages in arrival order.
@@ -292,6 +344,59 @@ movement uses `UpdateTokenPropertyMsg` with `setXY`; MapTool's GUI drag
 completion can also send a full `PutTokenMsg`. `SetTokenLocationMsg` carries a
 screen location for the special `Table` client, which converts it to map
 coordinates before sending a token update.
+
+Milestone 5.2 uses hybrid synchronization: the watch cache maintains essential
+battlefield information, and authoritative inspection provides complete current
+token DTOs before gameplay decisions. Movement preview messages are recognized
+as transient information and leave committed coordinates untouched. Subsequent
+token replacements also reconcile movement reversions.
+
+The following native token operations are supported (33 of the 56 defined in
+MapTool 1.18.9):
+
+| Category | Operations |
+| --- | --- |
+| Properties and conditions | `setProperty`, `resetProperty`, `setState`, `setAllStates`, `setPropertyType` |
+| Identity and classification | `setName`, `setPC`, `setNPC` |
+| Position, layer and shape | `setX`, `setY`, `setXY`, `setLayer`, `setLayerShape`, `setShape`, `setSnapToGrid`, `setSnapToGridAndXY` |
+| Scale and facing | `setSnapToScale`, `setScaleX`, `setScaleY`, `setScaleXY`, `setFacing`, `removeFacing` |
+| Ownership | `clearAllOwners`, `setOwnedByAll`, `addOwner` |
+| Visibility and sight | `setVisible`, `setVisibleOnlyToOwner`, `setIsAlwaysVisible`, `setHasSight`, `setSightType` |
+| Terrain | `setTerrainModifier`, `setTerrainModifierOperation`, `setTerrainModifiersIgnored` |
+
+The cache removes Boolean-false state entries, applies bulk state updates to
+campaign-defined Boolean states (including absent states), and preserves
+unrelated numeric or Boolean health bar entries. Custom property names match
+case-insensitively and assignments retain the latest key spelling. Coordinate
+updates record prior coordinates even for repeated assignments. Native side
+effects such as PC sight, scale snapping, ownership modes, facing normalization
+and the terrain NONE override are preserved. Campaign property definition and
+map visibility updates are also applied.
+
+Unsupported persistent token operations and malformed supported arguments
+produce warnings with enum name, numeric ID, map ID, token ID and argument
+types. Argument values are omitted from these warnings. Malformed compound
+updates are rejected before any field is changed. Unknown operations retain
+their numeric identifier. Other unsupported message types continue to produce
+the general cache warning.
+
+Deferred operations include footprint, mask topology, image and portrait
+assets, layout, Z-order, flips, labels, GM and speech names, notes, opacity,
+halo colour, macro edits, and attached light source changes. Full map/token
+replacements and authoritative inspection can refresh these stored attributes.
+The cache does not calculate perception, pathfinding or framework mechanics.
+See the pinned
+[Token.updateProperty implementation](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java#L2707)
+for the native operation semantics.
+
+Persistent bidirectional sessions and further synchronization coverage remain
+deferred. Milestones 5.3 and 5.4 remain pending.
+
+Milestone 5.2 completed 28 focused inspection, cache and watch tests and the
+full 280-test regression suite. The Release build completed with zero warnings
+or errors and `git diff --check` passed. The cache changes were validated using
+synthetic protocol fixtures; live verification remains the accepted 5.2a
+read-only inspection.
 
 ### Set one token property
 

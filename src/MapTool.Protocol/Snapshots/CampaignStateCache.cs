@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 using Maptool;
+using ValueKind = Maptool.TokenPropertyValueDto.ValueTypeOneofCase;
 
 namespace MapTool.Protocol.Snapshots;
 
@@ -9,8 +10,11 @@ public sealed class CampaignStateCache(CampaignDto campaign)
     public CampaignDto Campaign { get; } = campaign ?? throw new ArgumentNullException(nameof(campaign));
 
     /// <returns>A state-change description, or null for unsupported/non-state messages.</returns>
-    public string? Apply(Message message)
+    public string? Apply(Message message) => Apply(message, out _);
+
+    public string? Apply(Message message, out bool warning)
     {
+        warning = false;
         ArgumentNullException.ThrowIfNull(message);
         switch (message.MessageTypeCase)
         {
@@ -54,7 +58,32 @@ public sealed class CampaignStateCache(CampaignDto campaign)
                 return string.Join(" ", update.TokenGuid.Select(id => RemoveToken(update.ZoneGuid, id)));
             }
             case Message.MessageTypeOneofCase.UpdateTokenPropertyMsg:
-                return ApplyTokenUpdate(message.UpdateTokenPropertyMsg);
+                return ApplyTokenUpdate(message.UpdateTokenPropertyMsg, out warning);
+            case Message.MessageTypeOneofCase.StartTokenMoveMsg:
+            case Message.MessageTypeOneofCase.UpdateTokenMoveMsg:
+            case Message.MessageTypeOneofCase.ToggleTokenMoveWaypointMsg:
+            case Message.MessageTypeOneofCase.StopTokenMoveMsg:
+                return $"Transient movement preview: {message.MessageTypeCase}.";
+            case Message.MessageTypeOneofCase.UpdateCampaignMsg:
+                if (message.UpdateCampaignMsg.Properties is null)
+                {
+                    warning = true;
+                    return "Malformed UpdateCampaignMsg: campaign properties missing.";
+                }
+                Campaign.Properties = message.UpdateCampaignMsg.Properties;
+                return "Campaign property definitions replaced.";
+            case Message.MessageTypeOneofCase.SetZoneVisibilityMsg:
+            {
+                var update = message.SetZoneVisibilityMsg;
+                var zone = FindZone(update.ZoneGuid);
+                if (zone is null)
+                {
+                    warning = true;
+                    return $"Map {update.ZoneGuid}: visibility update ignored because map is not cached.";
+                }
+                zone.IsVisible = update.IsVisible;
+                return $"Map {zone.Id}: visibility set to {zone.IsVisible}.";
+            }
             case Message.MessageTypeOneofCase.UpdateInitiativeMsg:
                 return ApplyInitiative(message.UpdateInitiativeMsg);
             case Message.MessageTypeOneofCase.UpdateTokenInitiativeMsg:
@@ -94,68 +123,193 @@ public sealed class CampaignStateCache(CampaignDto campaign)
         return $"Map {mapId}, token {tokenId}: removed '{token.Name}'.";
     }
 
-    private string? ApplyTokenUpdate(UpdateTokenPropertyMsg message)
+    private string ApplyTokenUpdate(UpdateTokenPropertyMsg message, out bool warning)
     {
+        var values = message.Values;
+        var context = $"Map {message.ZoneGuid}, token {message.TokenGuid}";
+        var operation = $"{Enum.GetName(message.Property) ?? "Unknown"} ({(int)message.Property})";
+        var argumentTypes = string.Join(", ", values.Select(value => value.ValueTypeCase));
+        bool Matches(params ValueKind[] kinds) =>
+            values.Count == kinds.Length && values.Select(value => value.ValueTypeCase).SequenceEqual(kinds);
+        bool StateValue(int index) =>
+            values[index].ValueTypeCase == ValueKind.BoolValue ||
+            (values[index].ValueTypeCase == ValueKind.DoubleValue && double.IsFinite(values[index].DoubleValue));
+
+        // Validate the complete argument list before applying any part of a compound operation.
+        bool? valid = message.Property switch
+        {
+            TokenUpdateDto.SetProperty => Matches(ValueKind.StringValue, ValueKind.StringValue),
+            TokenUpdateDto.ResetProperty or TokenUpdateDto.SetName or TokenUpdateDto.SetPropertyType or
+                TokenUpdateDto.AddOwner or TokenUpdateDto.SetSightType => Matches(ValueKind.StringValue),
+            TokenUpdateDto.SetState => values.Count == 2 && values[0].ValueTypeCase == ValueKind.StringValue && StateValue(1),
+            TokenUpdateDto.SetAllStates => values.Count == 1 && StateValue(0),
+            TokenUpdateDto.SetX or TokenUpdateDto.SetY or TokenUpdateDto.SetFacing => Matches(ValueKind.IntValue),
+            TokenUpdateDto.SetXy => Matches(ValueKind.IntValue, ValueKind.IntValue),
+            TokenUpdateDto.SetSnapToGridAndXy => Matches(ValueKind.BoolValue, ValueKind.IntValue, ValueKind.IntValue),
+            TokenUpdateDto.SetPc or TokenUpdateDto.SetNpc or TokenUpdateDto.ClearAllOwners or
+                TokenUpdateDto.RemoveFacing => Matches(),
+            TokenUpdateDto.SetSnapToGrid or TokenUpdateDto.SetSnapToScale or TokenUpdateDto.SetOwnedByAll or
+                TokenUpdateDto.SetVisible or TokenUpdateDto.SetVisibleOnlyToOwner or TokenUpdateDto.SetIsAlwaysVisible or
+                TokenUpdateDto.SetHasSight => Matches(ValueKind.BoolValue),
+            TokenUpdateDto.SetLayer => Matches(ValueKind.StringValue) && IsLayer(values[0].StringValue),
+            TokenUpdateDto.SetShape => Matches(ValueKind.StringValue) && IsShape(values[0].StringValue),
+            TokenUpdateDto.SetLayerShape => Matches(ValueKind.StringValue, ValueKind.StringValue) &&
+                IsLayer(values[0].StringValue) && IsShape(values[1].StringValue),
+            TokenUpdateDto.SetScaleX or TokenUpdateDto.SetScaleY or TokenUpdateDto.SetTerrainModifier =>
+                Matches(ValueKind.DoubleValue) && double.IsFinite(values[0].DoubleValue),
+            TokenUpdateDto.SetScaleXy => Matches(ValueKind.DoubleValue, ValueKind.DoubleValue) &&
+                values.All(value => double.IsFinite(value.DoubleValue)),
+            TokenUpdateDto.SetTerrainModifierOperation => Matches(ValueKind.StringValue) && IsTerrainOperation(values[0].StringValue),
+            TokenUpdateDto.SetTerrainModifiersIgnored => Matches(ValueKind.StringValues) &&
+                values[0].StringValues.Values.All(IsTerrainOperation),
+            _ => null
+        };
+        warning = true;
+        if (valid is null)
+            return $"{context}: unsupported persistent token operation {operation}, argument types [{argumentTypes}]; cached attributes may be stale.";
+        if (!valid.Value)
+            return $"{context}: malformed token operation {operation}, argument types [{argumentTypes}]; update ignored, cached attributes may be stale.";
+
         var zone = FindZone(message.ZoneGuid);
         var token = zone?.Tokens.FirstOrDefault(item => item.Id == message.TokenGuid);
         if (zone is null || token is null)
-            return $"Map {message.ZoneGuid}, token {message.TokenGuid}: {message.Property} update ignored because the target is not cached.";
+            return $"{context}: {operation} update ignored because the target is not cached.";
+        if (message.Property == TokenUpdateDto.SetAllStates && Campaign.Properties is null)
+            return $"{context}: {operation} ignored because campaign state definitions are unavailable.";
 
-        var values = message.Values;
-        string? before;
-        string? after;
+        warning = false;
         switch (message.Property)
         {
-            case TokenUpdateDto.SetProperty when values.Count >= 2:
+            case TokenUpdateDto.SetProperty:
+            case TokenUpdateDto.ResetProperty:
             {
                 var key = values[0].StringValue;
-                before = token.Properties.GetValueOrDefault(key, "<absent>");
-                after = values[1].StringValue;
+                var matchingKeys = token.Properties.Keys.Where(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase)).ToArray();
+                var before = matchingKeys.Length == 0 ? "<absent>" : token.Properties[matchingKeys[0]];
+                foreach (var existing in matchingKeys) token.Properties.Remove(existing);
+                if (message.Property == TokenUpdateDto.ResetProperty)
+                    return $"{context}, property {key}: '{before}' -> <absent>.";
+                var after = values[1].StringValue;
+                // Native CaseInsensitiveHashMap replaces the raw key spelling on assignment.
                 token.Properties[key] = after;
-                return $"Map {zone.Id}, token {token.Id}, property {key}: '{before}' -> '{after}'.";
+                return $"{context}, property {key}: '{before}' -> '{after}'.";
             }
-            case TokenUpdateDto.ResetProperty when values.Count >= 1:
+            case TokenUpdateDto.SetState:
             {
                 var key = values[0].StringValue;
-                before = token.Properties.GetValueOrDefault(key, "<absent>");
-                token.Properties.Remove(key);
-                return $"Map {zone.Id}, token {token.Id}, property {key}: '{before}' -> <absent>.";
+                var before = token.State.TryGetValue(key, out var oldState) ? StateText(oldState) : "<absent>";
+                AssignState(token, key, values[1]);
+                var after = token.State.TryGetValue(key, out var newState) ? StateText(newState) : "<absent>";
+                return $"{context}, state {key}: '{before}' -> '{after}'.";
             }
-            case TokenUpdateDto.SetState when values.Count >= 2:
+            case TokenUpdateDto.SetAllStates:
+                // The native operation visits campaign-defined Boolean overlays, including absent states.
+                foreach (var state in Campaign.Properties.TokenStates)
+                    if (state.Common is not null) AssignState(token, state.Common.Name, values[0]);
+                break;
+            case TokenUpdateDto.SetX:
+                token.LastX = token.X;
+                token.X = values[0].IntValue;
+                return PositionLog(zone, token, token.LastX.ToString(), token.X.ToString(), "X");
+            case TokenUpdateDto.SetY:
+                token.LastY = token.Y;
+                token.Y = values[0].IntValue;
+                return PositionLog(zone, token, token.LastY.ToString(), token.Y.ToString(), "Y");
+            case TokenUpdateDto.SetXy:
+            case TokenUpdateDto.SetSnapToGridAndXy:
             {
-                var key = values[0].StringValue;
-                before = token.State.TryGetValue(key, out var oldState) ? StateText(oldState) : "<absent>";
-                var newState = ToTokenState(values[1]);
-                token.State[key] = newState;
-                return $"Map {zone.Id}, token {token.Id}, state {key}: '{before}' -> '{StateText(newState)}'.";
+                var offset = 0;
+                if (message.Property == TokenUpdateDto.SetSnapToGridAndXy)
+                {
+                    token.SnapToGrid = values[0].BoolValue;
+                    offset = 1;
+                }
+                token.LastX = token.X;
+                token.LastY = token.Y;
+                token.X = values[offset].IntValue;
+                token.Y = values[offset + 1].IntValue;
+                return $"{context}: {operation}, position ({token.LastX},{token.LastY}) -> ({token.X},{token.Y}).";
             }
-            case TokenUpdateDto.SetAllStates when values.Count >= 1:
-            {
-                before = string.Join(", ", token.State.Select(pair => $"{pair.Key}={StateText(pair.Value)}"));
-                var newState = ToTokenState(values[0]);
-                foreach (var key in token.State.Keys.ToArray()) token.State[key] = newState.Clone();
-                after = string.Join(", ", token.State.Select(pair => $"{pair.Key}={StateText(pair.Value)}"));
-                return $"Map {zone.Id}, token {token.Id}: all states '{before}' -> '{after}'.";
-            }
-            case TokenUpdateDto.SetX when values.Count >= 1:
-                before = token.X.ToString(); token.X = values[0].IntValue;
-                return PositionLog(zone, token, before, token.X.ToString(), "X");
-            case TokenUpdateDto.SetY when values.Count >= 1:
-                before = token.Y.ToString(); token.Y = values[0].IntValue;
-                return PositionLog(zone, token, before, token.Y.ToString(), "Y");
-            case TokenUpdateDto.SetXy when values.Count >= 2:
-                before = $"({token.X},{token.Y})"; token.X = values[0].IntValue; token.Y = values[1].IntValue;
-                after = $"({token.X},{token.Y})";
-                return $"Map {zone.Id}, token {token.Id}: position {before} -> {after}.";
-            case TokenUpdateDto.SetLayer when values.Count >= 1:
-                before = token.Layer; token.Layer = values[0].StringValue;
-                return $"Map {zone.Id}, token {token.Id}: layer '{before}' -> '{token.Layer}'.";
-            case TokenUpdateDto.SetName when values.Count >= 1:
-                before = token.Name; token.Name = values[0].StringValue;
-                return $"Map {zone.Id}, token {token.Id}: name '{before}' -> '{token.Name}'.";
-            default:
-                return null;
+            case TokenUpdateDto.SetLayer:
+                var previousLayer = token.Layer;
+                token.Layer = values[0].StringValue;
+                return $"{context}: layer '{previousLayer}' -> '{token.Layer}'.";
+            case TokenUpdateDto.SetName:
+                var previousName = token.Name;
+                token.Name = values[0].StringValue;
+                return $"{context}: name '{previousName}' -> '{token.Name}'.";
+            case TokenUpdateDto.SetPropertyType: token.PropertyType = values[0].StringValue; break;
+            case TokenUpdateDto.SetPc:
+                token.TokenType = "PC";
+                token.HasSight = true;
+                break;
+            case TokenUpdateDto.SetNpc: token.TokenType = "NPC"; break;
+            case TokenUpdateDto.SetLayerShape:
+                token.Layer = values[0].StringValue;
+                token.TokenShape = values[1].StringValue;
+                break;
+            case TokenUpdateDto.SetShape: token.TokenShape = values[0].StringValue; break;
+            case TokenUpdateDto.SetSnapToGrid: token.SnapToGrid = values[0].BoolValue; break;
+            case TokenUpdateDto.SetSnapToScale: token.SnapToScale = values[0].BoolValue; break;
+            case TokenUpdateDto.SetScaleX:
+                token.SnapToScale = false;
+                token.ScaleX = values[0].DoubleValue;
+                break;
+            case TokenUpdateDto.SetScaleY:
+                token.SnapToScale = false;
+                token.ScaleY = values[0].DoubleValue;
+                break;
+            case TokenUpdateDto.SetScaleXy:
+                token.SnapToScale = false;
+                token.ScaleX = values[0].DoubleValue;
+                token.ScaleY = values[1].DoubleValue;
+                break;
+            case TokenUpdateDto.SetFacing:
+                var facing = values[0].IntValue % 360;
+                token.Facing = facing > 180 ? facing - 360 : facing < -179 ? facing + 360 : facing;
+                break;
+            case TokenUpdateDto.RemoveFacing: token.Facing = null; break;
+            case TokenUpdateDto.ClearAllOwners: token.OwnerList.Clear(); break;
+            case TokenUpdateDto.SetOwnedByAll:
+                token.OwnerType = values[0].BoolValue ? 1 : 0;
+                if (values[0].BoolValue) token.OwnerList.Clear();
+                break;
+            case TokenUpdateDto.AddOwner:
+                token.OwnerType = 0;
+                if (!token.OwnerList.Contains(values[0].StringValue)) token.OwnerList.Add(values[0].StringValue);
+                break;
+            case TokenUpdateDto.SetVisible: token.IsVisible = values[0].BoolValue; break;
+            case TokenUpdateDto.SetVisibleOnlyToOwner: token.VisibleOnlyToOwner = values[0].BoolValue; break;
+            case TokenUpdateDto.SetIsAlwaysVisible: token.IsAlwaysVisible = values[0].BoolValue; break;
+            case TokenUpdateDto.SetHasSight: token.HasSight = values[0].BoolValue; break;
+            case TokenUpdateDto.SetSightType: token.SightType = values[0].StringValue; break;
+            case TokenUpdateDto.SetTerrainModifier: token.TerrainModifier = values[0].DoubleValue; break;
+            case TokenUpdateDto.SetTerrainModifierOperation:
+                token.TerrainModifierOperation = Enum.Parse<TerrainModifierOperationDto>(values[0].StringValue, true);
+                break;
+            case TokenUpdateDto.SetTerrainModifiersIgnored:
+                token.TerrainModifiersIgnored.Clear();
+                // Native NONE supersedes all other ignored terrain operations.
+                if (values[0].StringValues.Values.Contains("NONE"))
+                    token.TerrainModifiersIgnored.Add(TerrainModifierOperationDto.None);
+                else
+                    token.TerrainModifiersIgnored.Add(values[0].StringValues.Values
+                        .Select(value => Enum.Parse<TerrainModifierOperationDto>(value, true)).Distinct());
+                break;
         }
+        return $"{context}: {operation} applied.";
+    }
+
+    private static bool IsLayer(string value) => value is "TOKEN" or "GM" or "OBJECT" or "BACKGROUND";
+    private static bool IsShape(string value) => value is "TOP_DOWN" or "CIRCLE" or "SQUARE" or "FIGURE";
+    private static bool IsTerrainOperation(string value) => value is "NONE" or "MULTIPLY" or "ADD" or "BLOCK" or "FREE";
+
+    private static void AssignState(TokenDto token, string key, TokenPropertyValueDto value)
+    {
+        if (value.ValueTypeCase == ValueKind.BoolValue && !value.BoolValue)
+            token.State.Remove(key);
+        else
+            token.State[key] = ToTokenState(value);
     }
 
     private string? ApplyInitiative(UpdateInitiativeMsg message)

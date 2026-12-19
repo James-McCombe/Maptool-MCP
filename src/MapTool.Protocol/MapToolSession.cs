@@ -22,6 +22,89 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
 
     public event Action? Authenticated;
 
+    /// <summary>Reads one map and extracts requested tokens. Native responses have no correlation ID.</summary>
+    public async Task<TokenInspectionResult> InspectTokensAsync(string host, int port, string username, string password,
+        string mapId, IEnumerable<string> tokenIds, CancellationToken cancellationToken = default,
+        TimeSpan? snapshotTimeout = null, TimeSpan? refreshTimeout = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentNullException.ThrowIfNull(password);
+        ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
+        ArgumentNullException.ThrowIfNull(tokenIds);
+        if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+        var ids = tokenIds.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (ids.Length == 0 || ids.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("At least one nonempty token ID is required.", nameof(tokenIds));
+        var timeout = refreshTimeout ?? snapshotTimeout ?? TimeSpan.FromSeconds(30);
+        if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(refreshTimeout));
+
+        diagnostic?.Invoke("Preparing an ephemeral client identity.");
+        var fingerprint = ClientIdentity.CreateEphemeralFingerprint();
+        using var client = new TcpClient { NoDelay = true };
+        try
+        {
+            diagnostic?.Invoke("Opening the TCP connection.");
+            await client.ConnectAsync(host, port, cancellationToken);
+            diagnostic?.Invoke("TCP connected.");
+            var stream = client.GetStream();
+            var campaign = await AuthenticateAsync(stream, username, password, fingerprint,
+                cancellationToken, receiveSnapshot: true, snapshotTimeout);
+            if (campaign is null) throw new InvalidDataException("No campaign snapshot was returned.");
+            var cache = new CampaignStateCache(campaign);
+            var map = campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase));
+            if (map is null) return new TokenInspectionResult(cache, null, [], ids);
+
+            var frames = new MapToolFrameStream(stream, messageLimits);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(timeout);
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = map.Id } }.ToByteArray(), deadline.Token);
+                diagnostic?.Invoke("GetZoneMsg sent for token inspection.");
+                while (true)
+                {
+                    var message = await CampaignSnapshotReader.ReadMessageAsync(frames, deadline.Token);
+                    if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg && message.PutZoneMsg.Zone is null)
+                        throw new InvalidDataException("Authoritative map refresh returned a PutZoneMsg without a zone.");
+                    // Apply intervening updates in arrival order. Avoid printing unrelated token data.
+                    cache.Apply(message);
+                    if (message.MessageTypeCase == Message.MessageTypeOneofCase.RemoveZoneMsg &&
+                        string.Equals(message.RemoveZoneMsg.ZoneGuid, map.Id, StringComparison.OrdinalIgnoreCase))
+                        return new TokenInspectionResult(cache, null, [], ids);
+                    if (message.MessageTypeCase != Message.MessageTypeOneofCase.PutZoneMsg ||
+                        !string.Equals(message.PutZoneMsg.Zone.Id, map.Id, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var refreshed = message.PutZoneMsg.Zone;
+                    diagnostic?.Invoke($"Matching PutZoneMsg received: compressed {frames.LastCompressedBytes} bytes, decompressed {frames.LastDecompressedBytes} bytes, elapsed {elapsed.Elapsed.TotalMilliseconds:F0} ms.");
+                    var found = new List<TokenDto>();
+                    var missing = new List<string>();
+                    foreach (var id in ids)
+                    {
+                        var token = refreshed.Tokens.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase));
+                        if (token is null) missing.Add(id);
+                        else found.Add(token);
+                    }
+                    return new TokenInspectionResult(cache, refreshed, found, missing);
+                }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Timed out waiting for a matching map response after {timeout}.");
+            }
+        }
+        finally
+        {
+            try { client.Client.Shutdown(SocketShutdown.Both); }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+            client.Dispose();
+            diagnostic?.Invoke("TCP connection closed.");
+        }
+    }
+
     private static bool HasMapToken(ZoneDto zone, string tokenId)
         => zone.Tokens.Any(token => string.Equals(token.Id, tokenId, StringComparison.OrdinalIgnoreCase));
 
@@ -1116,9 +1199,11 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                         else onChatMessage(chat);
                         break;
                     default:
-                        var change = cache.Apply(message);
+                        var change = cache.Apply(message, out var warning);
                         if (change is null)
                             onUnhandled($"Unhandled {message.MessageTypeCase}; campaign cache may be incomplete for this operation.");
+                        else if (warning)
+                            onUnhandled(change);
                         else
                             onStateChange(change);
                         break;

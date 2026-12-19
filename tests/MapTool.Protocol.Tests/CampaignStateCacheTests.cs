@@ -8,6 +8,196 @@ namespace MapTool.Protocol.Tests;
 public sealed class CampaignStateCacheTests
 {
     [TestMethod]
+    public void ConditionsAndHealthBarsUseNativeStateSemantics()
+    {
+        var cache = new CampaignStateCache(CreateCampaign());
+        var map = cache.Campaign.Zones[0];
+        var token = map.Tokens[0];
+        var initiative = map.Initiative.Clone();
+        var properties = new CampaignPropertiesDto();
+        properties.TokenStates.Add(new BooleanTokenOverlayDto { Common = new TokenOverlayDto { Name = "Dead" } });
+        properties.TokenStates.Add(new BooleanTokenOverlayDto { Common = new TokenOverlayDto { Name = "Prone" } });
+        cache.Apply(new Message { UpdateCampaignMsg = new UpdateCampaignMsg { Properties = properties } });
+        Apply(cache, TokenUpdateDto.SetState, Str("HP bar"), Num(0.5));
+        Apply(cache, TokenUpdateDto.SetState, Str("Dead"), Bool(true));
+        Apply(cache, TokenUpdateDto.SetAllStates, Bool(true));
+        Assert.IsTrue(token.State["Dead"].BoolValue);
+        Assert.IsTrue(token.State["Prone"].BoolValue);
+        Assert.AreEqual(0.5, token.State["HP bar"].DoubleValue);
+        Apply(cache, TokenUpdateDto.SetAllStates, Num(0.25));
+        Assert.AreEqual(0.25, token.State["Dead"].DoubleValue);
+        Assert.AreEqual(0.25, token.State["Prone"].DoubleValue);
+        Assert.AreEqual(0.5, token.State["HP bar"].DoubleValue);
+        Apply(cache, TokenUpdateDto.SetAllStates, Bool(false));
+        Assert.IsFalse(token.State.ContainsKey("Dead"));
+        Assert.IsFalse(token.State.ContainsKey("Prone"));
+        Assert.AreEqual(0.5, token.State["HP bar"].DoubleValue);
+        Apply(cache, TokenUpdateDto.SetState, Str("HP bar"), Bool(false));
+        Assert.IsFalse(token.State.ContainsKey("HP bar"));
+        Apply(cache, TokenUpdateDto.SetState, Str("HP bar"), Bool(true));
+        Assert.IsTrue(token.State["HP bar"].BoolValue);
+        Apply(cache, TokenUpdateDto.SetState, Str("Dead"), Bool(true));
+        Apply(cache, TokenUpdateDto.SetState, Str("Dead"), Bool(false));
+        Assert.IsFalse(token.State.ContainsKey("Dead"));
+        Assert.AreEqual(initiative, map.Initiative);
+        Assert.AreEqual("17", token.Properties["HP"]);
+    }
+
+    [TestMethod]
+    public void PropertyNamesMatchIgnoringCaseAndKeepLatestNativeSpelling()
+    {
+        var cache = new CampaignStateCache(CreateCampaign());
+        var token = cache.Campaign.Zones[0].Tokens[0];
+        Apply(cache, TokenUpdateDto.SetProperty, Str("hp"), Str("10"));
+        Assert.AreEqual(2, token.Properties.Count);
+        Assert.AreEqual("10", token.Properties["hp"]);
+        Assert.IsFalse(token.Properties.ContainsKey("HP"));
+        Apply(cache, TokenUpdateDto.ResetProperty, Str("Hp"));
+        Assert.AreEqual(1, token.Properties.Count);
+        Assert.AreEqual("42", token.Properties["AC"]);
+    }
+
+    [TestMethod]
+    public void PositionUpdatesPreservePreviousCoordinatesAndPreviewsDoNotMoveTokens()
+    {
+        var cache = new CampaignStateCache(CreateCampaign());
+        var map = cache.Campaign.Zones[0];
+        var token = map.Tokens[0];
+        var baseline = token.Clone();
+        Apply(cache, TokenUpdateDto.SetX, Int(200));
+        Assert.AreEqual(123, token.LastX);
+        Assert.AreEqual(baseline.LastY, token.LastY);
+        Apply(cache, TokenUpdateDto.SetY, Int(300));
+        Assert.AreEqual(456, token.LastY);
+        Apply(cache, TokenUpdateDto.SetXy, Int(200), Int(400));
+        Assert.AreEqual(200, token.LastX);
+        Assert.AreEqual(300, token.LastY);
+        Apply(cache, TokenUpdateDto.SetSnapToGridAndXy, Bool(true), Int(500), Int(600));
+        Assert.IsTrue(token.SnapToGrid);
+        Assert.AreEqual(200, token.LastX);
+        Assert.AreEqual(400, token.LastY);
+        Assert.AreEqual(500, token.X);
+        Assert.AreEqual(600, token.Y);
+        var beforePreviews = cache.Campaign.Clone();
+        Message[] previews =
+        [
+            new() { StartTokenMoveMsg = new StartTokenMoveMsg { ZoneGuid = map.Id, KeyTokenId = token.Id } },
+            new() { UpdateTokenMoveMsg = new UpdateTokenMoveMsg { ZoneGuid = map.Id, KeyTokenId = token.Id, Point = new IntPointDto { X = 999, Y = 999 } } },
+            new() { ToggleTokenMoveWaypointMsg = new ToggleTokenMoveWaypointMsg { ZoneGuid = map.Id, KeyTokenId = token.Id } },
+            new() { StopTokenMoveMsg = new StopTokenMoveMsg { ZoneGuid = map.Id, KeyTokenId = token.Id } }
+        ];
+        foreach (var preview in previews)
+        {
+            StringAssert.Contains(cache.Apply(preview, out var warning), "Transient");
+            Assert.IsFalse(warning);
+            Assert.AreEqual(beforePreviews, cache.Campaign);
+        }
+        cache.Apply(new Message { PutTokenMsg = new PutTokenMsg { ZoneGuid = map.Id, Token = baseline } });
+        Assert.AreEqual(baseline, map.Tokens[0]);
+        Assert.AreEqual(beforePreviews.Zones[0].Initiative, map.Initiative);
+    }
+
+    [TestMethod]
+    public void EssentialTokenUpdatesPreserveAllUnrelatedData()
+    {
+        var cache = new CampaignStateCache(CreateCampaign());
+        var expected = cache.Campaign.Clone();
+        var token = expected.Zones[0].Tokens[0];
+        void Check(TokenUpdateDto operation, Action mutateExpected, params TokenPropertyValueDto[] values)
+        {
+            mutateExpected();
+            Apply(cache, operation, values);
+            Assert.AreEqual(expected, cache.Campaign, operation.ToString());
+        }
+        Check(TokenUpdateDto.SetPropertyType, () => token.PropertyType = "Creature", Str("Creature"));
+        Check(TokenUpdateDto.SetPc, () => { token.TokenType = "PC"; token.HasSight = true; });
+        Check(TokenUpdateDto.SetNpc, () => token.TokenType = "NPC");
+        Check(TokenUpdateDto.SetName, () => token.Name = "New name", Str("New name"));
+        Check(TokenUpdateDto.SetLayer, () => token.Layer = "GM", Str("GM"));
+        Check(TokenUpdateDto.SetShape, () => token.TokenShape = "CIRCLE", Str("CIRCLE"));
+        Check(TokenUpdateDto.SetLayerShape, () => { token.Layer = "TOKEN"; token.TokenShape = "SQUARE"; }, Str("TOKEN"), Str("SQUARE"));
+        Check(TokenUpdateDto.SetSnapToGrid, () => token.SnapToGrid = true, Bool(true));
+        Check(TokenUpdateDto.SetSnapToScale, () => token.SnapToScale = true, Bool(true));
+        Check(TokenUpdateDto.SetScaleX, () => { token.SnapToScale = false; token.ScaleX = 1.5; }, Num(1.5));
+        Check(TokenUpdateDto.SetSnapToScale, () => token.SnapToScale = true, Bool(true));
+        Check(TokenUpdateDto.SetScaleY, () => { token.SnapToScale = false; token.ScaleY = 2.5; }, Num(2.5));
+        Check(TokenUpdateDto.SetSnapToScale, () => token.SnapToScale = true, Bool(true));
+        Check(TokenUpdateDto.SetScaleXy, () => { token.SnapToScale = false; token.ScaleX = 2; token.ScaleY = 3; }, Num(2), Num(3));
+        Check(TokenUpdateDto.SetFacing, () => token.Facing = 180, Int(-180));
+        Check(TokenUpdateDto.SetFacing, () => token.Facing = -179, Int(181));
+        Check(TokenUpdateDto.RemoveFacing, () => token.Facing = null);
+        Check(TokenUpdateDto.SetOwnedByAll, () => token.OwnerType = 1, Bool(true));
+        Check(TokenUpdateDto.ClearAllOwners, () => token.OwnerList.Clear());
+        Check(TokenUpdateDto.AddOwner, () => { token.OwnerType = 0; token.OwnerList.Add("Player"); }, Str("Player"));
+        Check(TokenUpdateDto.AddOwner, () => { }, Str("Player"));
+        Check(TokenUpdateDto.SetOwnedByAll, () => { token.OwnerType = 1; token.OwnerList.Clear(); }, Bool(true));
+        Check(TokenUpdateDto.SetOwnedByAll, () => token.OwnerType = 0, Bool(false));
+        Check(TokenUpdateDto.AddOwner, () => token.OwnerList.Add("Other"), Str("Other"));
+        Check(TokenUpdateDto.ClearAllOwners, () => token.OwnerList.Clear());
+        Check(TokenUpdateDto.SetVisible, () => token.IsVisible = true, Bool(true));
+        Check(TokenUpdateDto.SetVisibleOnlyToOwner, () => token.VisibleOnlyToOwner = true, Bool(true));
+        Check(TokenUpdateDto.SetIsAlwaysVisible, () => token.IsAlwaysVisible = true, Bool(true));
+        Check(TokenUpdateDto.SetHasSight, () => token.HasSight = false, Bool(false));
+        Check(TokenUpdateDto.SetSightType, () => token.SightType = "Darkvision", Str("Darkvision"));
+        Check(TokenUpdateDto.SetTerrainModifier, () => token.TerrainModifier = 2, Num(2));
+        Check(TokenUpdateDto.SetTerrainModifierOperation, () => token.TerrainModifierOperation = TerrainModifierOperationDto.Multiply, Str("MULTIPLY"));
+        Check(TokenUpdateDto.SetTerrainModifiersIgnored, () => token.TerrainModifiersIgnored.Add(TerrainModifierOperationDto.Block),
+            new TokenPropertyValueDto { StringValues = new StringListDto { Values = { "BLOCK", "BLOCK" } } });
+        Check(TokenUpdateDto.SetTerrainModifiersIgnored, () => { token.TerrainModifiersIgnored.Clear(); token.TerrainModifiersIgnored.Add(TerrainModifierOperationDto.None); },
+            new TokenPropertyValueDto { StringValues = new StringListDto { Values = { "ADD", "NONE" } } });
+        cache.Apply(new Message { SetZoneVisibilityMsg = new SetZoneVisibilityMsg { ZoneGuid = "map-a", IsVisible = true } });
+        expected.Zones[0].IsVisible = true;
+        Assert.AreEqual(expected, cache.Campaign);
+    }
+
+    [TestMethod]
+    public void MalformedAndUnsupportedUpdatesWarnWithoutChangingCacheOrExposingArguments()
+    {
+        var cache = new CampaignStateCache(CreateCampaign());
+        var before = cache.Campaign.Clone();
+        var cases = new[]
+        {
+            Property("token-a", TokenUpdateDto.SetLayerShape, Str("GM"), Str("private-value")),
+            Property("token-a", TokenUpdateDto.SetXy, Int(999), Str("private-value")),
+            Property("token-a", TokenUpdateDto.SetSnapToGridAndXy, Bool(true), Int(999)),
+            Property("token-a", TokenUpdateDto.SetScaleXy, Num(2), Num(double.NaN)),
+            Property("token-a", TokenUpdateDto.SetState, Str("Dead"), Int(1)),
+            Property("token-a", TokenUpdateDto.SetProperty, Str("HP"), Int(99)),
+            Property("token-a", TokenUpdateDto.SetAllStates, Bool(true)),
+            Property("token-a", TokenUpdateDto.SetTerrainModifiersIgnored, new TokenPropertyValueDto { StringValues = new StringListDto { Values = { "BLOCK", "private-value" } } }),
+            Property("token-a", TokenUpdateDto.SetImageAsset, Str("private-value"), Str("private-value")),
+            Property("token-a", (TokenUpdateDto)999, Str("private-value"))
+        };
+        foreach (var update in cases)
+        {
+            var diagnostic = cache.Apply(new Message { UpdateTokenPropertyMsg = update }, out var warning);
+            Assert.IsTrue(warning, update.Property.ToString());
+            StringAssert.Contains(diagnostic, "map-a");
+            StringAssert.Contains(diagnostic, "token-a");
+            StringAssert.Contains(diagnostic, ((int)update.Property).ToString());
+            Assert.IsFalse(diagnostic.Contains("private-value"));
+            Assert.AreEqual(before, cache.Campaign);
+        }
+        var unsupported = cache.Apply(new Message { UpdateTokenPropertyMsg = cases[^2] }, out _);
+        StringAssert.Contains(unsupported, "SetImageAsset");
+        StringAssert.Contains(unsupported, "StringValue");
+        StringAssert.Contains(unsupported, "cached attributes may be stale");
+        StringAssert.Contains(cache.Apply(new Message { UpdateTokenPropertyMsg = cases[^1] }, out _), "Unknown (999)");
+    }
+
+    private static void Apply(CampaignStateCache cache, TokenUpdateDto operation, params TokenPropertyValueDto[] values)
+    {
+        var diagnostic = cache.Apply(new Message { UpdateTokenPropertyMsg = Property("token-a", operation, values) }, out var warning);
+        Assert.IsNotNull(diagnostic);
+        Assert.IsFalse(warning, diagnostic);
+    }
+
+    private static TokenPropertyValueDto Str(string value) => new() { StringValue = value };
+    private static TokenPropertyValueDto Bool(bool value) => new() { BoolValue = value };
+    private static TokenPropertyValueDto Int(int value) => new() { IntValue = value };
+    private static TokenPropertyValueDto Num(double value) => new() { DoubleValue = value };
+
+    [TestMethod]
     public void MovementCommandUsesPersistentSetXyTokenUpdate()
     {
         var message = TokenMovementCommand.Create("map-a", "token-a", 600, 500);
