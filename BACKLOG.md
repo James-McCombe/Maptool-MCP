@@ -25,7 +25,8 @@ Each stage should provide independently useful functionality.
 ### Initiative Management
 
 - [x] 4.3.3 - Initiative value editing, including fractional values (completed and owner live protocol validated).
-- [ ] 4.3.4 — Initiative sorting and manual reordering.
+- [x] 4.3.4a - Initiative sorting (implemented and owner live protocol validated).
+- [ ] 4.3.4b - Manual initiative reordering.
 - [ ] 4.3.5 — Holding state management.
 
 #### Initiative Considerations
@@ -130,7 +131,7 @@ Do not distribute personal campaigns, credentials or the MapTool application JAR
 
 ### Concurrent Modifications
 
-Current initiative mutations replace the complete initiative list.
+Initiative entry/list operations such as sorting replace the complete initiative list with `UpdateInitiativeMsg`; initiative value editing uses indexed `UpdateTokenInitiativeMsg` updates.
 
 The protocol does not currently provide atomic revision or compare-and-swap protection for these operations. Authoritative refreshes detect observable changes before sending, but a residual race remains possible.
 

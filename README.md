@@ -403,6 +403,55 @@ Remove that same entry (and any duplicate initiative occurrences) with:
 dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --remove-from-initiative --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id REPLACE_WITH_ELF_TOKEN_ID_FROM_SNAPSHOT
 ```
 
+### Sort initiative
+
+Sort initiative explicitly, independently from editing initiative values:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --sort-initiative --map-id <map-id>
+```
+
+MapTool's default sort is descending. To request ascending order, add
+`--sort-direction ascending`; `descending` is also accepted. The console shows
+the current and proposed entries, token names and IDs, initiative state,
+holding flag, active entry and round, and requires confirmation. An already
+sorted list is reported without sending a mutation.
+
+The operation follows MapTool 1.18.9 `InitiativeList.sort(boolean)`: numeric
+strings compare as Java `double` values, other strings compare ordinally, and
+null states sort below strings. Numeric/string category order follows the
+native comparator. Equal values retain their original order. Original state
+strings, duplicate entries, holding flags, round and the active entry are
+preserved. Sorting does not edit initiative values or use the campaign's
+reverse-sort preference. Editing a value remains a separate operation and
+does not sort automatically.
+
+The parser trims Java `String.trim()` boundary characters (U+0000 through
+U+0020). It accepts `f`, `F`, `d` and `D` suffixes on validated decimal
+numeric literals; hexadecimal suffixes are handled by the local hexadecimal
+parser. Invalid text such as `NaNf` remains a string. This does not claim full
+Java `Double.valueOf` equivalence: the hexadecimal parser accumulates its
+significand in `double`, so extreme significands may round differently, and
+hex exponents outside the `Int32` range remain strings. Exact decimal parsing
+rounding parity has not been exhaustively verified.
+
+The operation replaces the full list with `UpdateInitiativeMsg`, then verifies
+the result through an authoritative map refresh. The protocol has no revision
+or compare-and-swap field: a concurrent change after the final refresh can
+still race with the replacement. Direct protocol updates also bypass the local
+UI initiative callbacks.
+
+Milestone 4.3.4a passed owner live protocol validation against MapTool 1.18.9.
+Ascending and descending sorting both succeeded. Two already-sorted requests
+were recognized without sending an update. Fractional initiative `13.11` was
+preserved, as were entry count, holding flags and round. Mystic remained the
+active entry when ascending sorting moved it from index 2 to index 0. The
+server authoritatively verified every mutation. This records protocol
+validation; no separate UI verification is claimed. Manual reordering remains
+pending as Milestone 4.3.4b.
+
+The behavior is based on the pinned [`InitiativeList.sort(boolean)` source](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java).
+
 ### Initiative value editing
 
 To confirm Mage's current value, retrieve the snapshot:
@@ -468,9 +517,10 @@ pathfinding or game-system-specific behavior is implemented yet.
 
 ### Proposed initiative roadmap refinement
 
-These initiative capabilities are deferred and are not implemented:
+Manual initiative reordering remains deferred and is not implemented:
 
-- **4.3.4: Initiative sorting and manual reordering.**
+- **4.3.4a: Initiative sorting** is implemented and owner live protocol validated.
+- **4.3.4b: Manual initiative reordering** remains pending.
 - **4.3.5: Holding state management.**
 
 Future design should consider fractional initiative values for GM-controlled

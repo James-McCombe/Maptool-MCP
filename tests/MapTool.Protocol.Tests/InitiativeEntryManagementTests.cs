@@ -186,6 +186,140 @@ public sealed class InitiativeEntryManagementTests
         Assert.Throws<ArgumentNullException>(() => InitiativeEntryManagement.SetValue(List(0, 1, "mage"), "mage", null!));
     }
 
+    [TestMethod]
+    public void SortMatchesNativeNumericStringNullAndStableOrdering()
+    {
+        var source = List(3, 8, "first", "null", "empty", "last", "fraction", "equal");
+        source.Tokens.Add(new TokenInitiativeDto { TokenId = "duplicate" });
+        source.Tokens.Add(new TokenInitiativeDto { TokenId = "duplicate" });
+        source.Tokens.Add(new TokenInitiativeDto { TokenId = "duplicate" });
+        source.HideNpc = true;
+        source.Tokens[0].State = "13.11";
+        source.Tokens[0].Holding = true;
+        source.Tokens[1].State = null;
+        source.Tokens[2].State = "";
+        source.Tokens[3].State = "13.2";
+        source.Tokens[4].State = "13.2";
+        source.Tokens[5].State = "14.11";
+        source.Tokens[5].Holding = true;
+        source.Tokens[6].State = "13.11";
+        source.Tokens[7].State = "13.2";
+        source.Tokens[8].State = "13.2";
+        source.Tokens.Add(new TokenInitiativeDto { TokenId = "duplicate" });
+        source.Tokens[9].State = "13.2";
+
+        var result = InitiativeSorting.Sort(source);
+
+        Assert.AreEqual(source.Tokens.Count, result.Tokens.Count);
+        Assert.AreEqual("14.11", result.Tokens[0].State);
+        Assert.IsTrue(Array.FindIndex(result.Tokens.ToArray(), entry => entry.State == "") < Array.FindIndex(result.Tokens.ToArray(), entry => entry.State is null));
+        Assert.AreEqual(8, result.Round);
+        Assert.IsTrue(result.HideNpc);
+        Assert.IsTrue(result.Tokens[0].Holding);
+        Assert.IsTrue(result.Tokens.Any(entry => entry.Holding && entry.State == "14.11"));
+        Assert.AreEqual("14.11", result.Tokens[0].State);
+    }
+
+    [TestMethod]
+    public void SortSupportsBothDirectionsJavaFloatingPointAndOrdinalStrings()
+    {
+        var source = List(0, 2, "thirteen-eleven", "thirteen-two", "one", "two", "infinity", "nan", "negative-zero", "positive-zero", "word-a", "word-B");
+        source.Tokens.Add(new TokenInitiativeDto { TokenId = "hex" });
+        source.Tokens.Add(new TokenInitiativeDto { TokenId = "hex" });
+        var states = new string?[] { "13.11", "13.2", "14.1", "14.11", "14.2", "Infinity", "NaN", "-0.0", "+0.0", "word-a", "word-B", "0x1.ap2" };
+        for (var i = 0; i < states.Length; i++) source.Tokens[i].State = states[i];
+        var descending = InitiativeSorting.Sort(source);
+        Assert.AreEqual(source.Tokens.Count, descending.Tokens.Count);
+        Assert.AreEqual("NaN", descending.Tokens[0].State);
+        Assert.IsTrue(Array.FindIndex(descending.Tokens.ToArray(), entry => entry.State == "Infinity") < Array.FindIndex(descending.Tokens.ToArray(), entry => entry.State == "14.2"));
+        var ascending = InitiativeSorting.Sort(source, InitiativeSortDirection.Ascending);
+        Assert.AreEqual(source.Tokens[source.Current].TokenId, ascending.Tokens[ascending.Current].TokenId);
+        Assert.AreEqual("NaN", ascending.Tokens[^1].State);
+        Assert.AreEqual("word-B", ascending.Tokens[0].State);
+    }
+
+    [TestMethod]
+    public void SortHandlesJavaNumericEdgesSuffixesAndStableDuplicateEntries()
+    {
+        var source = List(0, 3, "negative", "negative-zero", "positive-zero", "positive", "decimal-f", "decimal-d",
+            "hex-f", "hex-d", "duplicate", "duplicate", "negative-infinity", "signed-nan", "signed-nan", "invalid-exponent", "invalid-special", "trimmed");
+        var states = new[] { "-2", "-0.0", "+0.0", "+2", "1.5f", "1.25D", "0x1.8p0F", "0X1.4p0d",
+            "1.5", "1.25", "-Infinity", "+NaN", "-NaN", "1e+", "NaNf", "\u0000\u001F1.0\u001C" };
+        for (var i = 0; i < states.Length; i++) source.Tokens[i].State = states[i];
+
+        var sorted = InitiativeSorting.Sort(source);
+        var ids = sorted.Tokens.Select(entry => entry.TokenId).ToArray();
+        int IndexOf(string id, int occurrence)
+        {
+            var seen = 0;
+            for (var i = 0; i < ids.Length; i++)
+                if (ids[i] == id && ++seen == occurrence) return i;
+            return -1;
+        }
+
+        Assert.AreEqual("+NaN", sorted.Tokens[0].State);
+        Assert.AreEqual("-NaN", sorted.Tokens[1].State);
+        Assert.IsTrue(IndexOf("positive", 1) < IndexOf("decimal-f", 1));
+        Assert.IsTrue(IndexOf("decimal-f", 1) < IndexOf("hex-f", 1));
+        Assert.IsTrue(IndexOf("hex-f", 1) < IndexOf("duplicate", 1));
+        Assert.IsTrue(IndexOf("duplicate", 1) < IndexOf("decimal-d", 1));
+        Assert.IsTrue(IndexOf("decimal-d", 1) < IndexOf("hex-d", 1));
+        Assert.IsTrue(IndexOf("hex-d", 1) < IndexOf("duplicate", 2));
+        Assert.IsTrue(IndexOf("duplicate", 2) < IndexOf("negative-zero", 1));
+        Assert.IsTrue(IndexOf("positive-zero", 1) < IndexOf("negative-zero", 1));
+        Assert.IsTrue(IndexOf("negative", 1) < IndexOf("negative-infinity", 1));
+        Assert.IsTrue(IndexOf("trimmed", 1) < IndexOf("invalid-special", 1));
+        Assert.IsTrue(IndexOf("invalid-special", 1) < IndexOf("invalid-exponent", 1));
+
+        Assert.AreEqual("1.5f", sorted.Tokens[IndexOf("decimal-f", 1)].State);
+        Assert.AreEqual("0x1.8p0F", sorted.Tokens[IndexOf("hex-f", 1)].State);
+        Assert.AreEqual("\u0000\u001F1.0\u001C", sorted.Tokens[IndexOf("trimmed", 1)].State);
+        Assert.AreEqual(source.Tokens.Count, sorted.Tokens.Count);
+        Assert.AreEqual(3, sorted.Round);
+
+        foreach (var suffixedNumber in new[] { "1.0f", "1.0F", "1.0d", "1.0D", "0x1.0p0f", "0x1.0p0F", "0x1.0p0d", "0x1.0p0D" })
+        {
+            var pair = List(-1, -1, "suffixed", "two");
+            pair.Tokens[0].State = suffixedNumber;
+            pair.Tokens[1].State = "2";
+            var pairSorted = InitiativeSorting.Sort(pair);
+            Assert.AreEqual("two", pairSorted.Tokens[0].TokenId, $"'{suffixedNumber}' must parse as numeric.");
+        }
+    }
+
+    [TestMethod]
+    public void SortPreservesActiveDuplicateOccurrenceAndUnstartedState()
+    {
+        var source = List(1, 6, "dup", "middle", "dup");
+        source.Tokens[0].State = "1";
+        source.Tokens[1].State = "3";
+        source.Tokens[2].State = "2";
+        source.Tokens[1].Holding = true;
+        var result = InitiativeSorting.Sort(source);
+        Assert.AreEqual("middle", result.Tokens[result.Current].TokenId);
+        Assert.AreEqual(0, result.Current);
+        Assert.IsTrue(result.Tokens[0].Holding);
+        Assert.AreEqual(6, result.Round);
+        var unstarted = InitiativeSorting.Sort(List(-1, -1, "a", "b"));
+        Assert.AreEqual(-1, unstarted.Current);
+        Assert.AreEqual(-1, unstarted.Round);
+    }
+
+    [TestMethod]
+    public void SortRecognizesAlreadySortedOrderAsEquivalentAndKeepsOriginalStrings()
+    {
+        var source = List(1, 1, "a", "b", "c");
+        source.Current = -1;
+        source.Tokens[0].State = "14.2";
+        source.Tokens[1].State = "13.2";
+        source.Tokens[2].State = "13.11";
+        var result = InitiativeSorting.Sort(source);
+        Assert.IsTrue(InitiativeAdvancement.Equivalent(source, result));
+        Assert.AreEqual("14.2", result.Tokens[0].State);
+        Assert.AreEqual("13.2", result.Tokens[1].State);
+        Assert.AreEqual("13.11", result.Tokens[2].State);
+    }
+
     private static InitiativeListDto List(int current, int round, params string[] tokenIds)
     {
         var list = new InitiativeListDto { ZoneId = "map-a", Current = current, Round = round, HideNpc = true };

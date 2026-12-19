@@ -757,6 +757,91 @@ public sealed class CampaignSnapshotTests
     }
 
     [TestMethod]
+    public async Task SortInitiativeAsyncSendsFullListAndVerifiesActiveEntryAndCache()
+    {
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign();
+            var list = campaign.Zones[0].Initiative;
+            list.Current = 1; list.Round = 4;
+            list.Tokens[0].State = "13.11"; list.Tokens[1].State = "14.2";
+            list.Tokens[1].Holding = true;
+            await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            var update = Message.Parser.ParseFrom(await frames.ReadAsync(token));
+            Assert.AreEqual(Message.MessageTypeOneofCase.UpdateInitiativeMsg, update.MessageTypeCase);
+            var proposed = update.UpdateInitiativeMsg.List;
+            CollectionAssert.AreEqual(new[] { "token-a", "token-b" }, proposed.Tokens.Select(entry => entry.TokenId).ToArray());
+            Assert.AreEqual(0, proposed.Current); Assert.AreEqual(4, proposed.Round); Assert.IsTrue(proposed.Tokens[0].Holding); Assert.IsFalse(proposed.Tokens[1].Holding);
+            campaign.Zones[0].Initiative = proposed;
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            var buffer = new byte[1]; while (await stream.ReadAsync(buffer, token) > 0) { }
+        }, async port =>
+        {
+            var result = await new MapToolSession().SortInitiativeAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", InitiativeSortDirection.Descending,
+                (request, _) =>
+                {
+                    Assert.AreEqual("Rogue", request.CurrentActiveTokenName);
+                    Assert.AreEqual("Rogue", request.ProposedActiveTokenName);
+                    Assert.AreEqual(4, request.ProposedState.Round);
+                    return Task.FromResult(true);
+                }, verificationTimeout: TimeSpan.FromSeconds(2));
+            Assert.IsTrue(result.Confirmed); Assert.IsTrue(result.CommandSent);
+            Assert.AreEqual("token-a", result.Cache.Campaign.Zones[0].Initiative.Tokens[result.Cache.Campaign.Zones[0].Initiative.Current].TokenId);
+        });
+    }
+
+    [TestMethod]
+    public async Task SortInitiativeAsyncNoOpCancellationAndConcurrentChangeDoNotSendUpdate()
+    {
+        await WithServerAsync(async (frames, _, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign(); campaign.Zones[0].Initiative.Tokens[0].State = "2"; campaign.Zones[0].Initiative.Tokens[1].State = "1";
+            await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            for (var i = 0; i < 1; i++)
+            {
+                await frames.ReadAsync(token);
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            }
+            try { await CampaignSnapshotReader.ReadMessageAsync(frames, token); Assert.Fail("No-op must not send a mutation."); } catch (EndOfStreamException) { }
+        }, async port =>
+        {
+            var called = false;
+            var result = await new MapToolSession().SortInitiativeAsync("127.0.0.1", port, "MCP-GM", AuthenticationTests.Fixtures.Vectors[0].Password,
+                "map-a", InitiativeSortDirection.Descending, (_, _) => { called = true; return Task.FromResult(true); });
+            Assert.IsTrue(result.NoChange); Assert.IsFalse(result.CommandSent); Assert.IsFalse(called);
+        });
+
+        await WithServerAsync(async (frames, _, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign();
+            campaign.Zones[0].Initiative.Tokens[0].State = "1";
+            campaign.Zones[0].Initiative.Tokens[1].State = "2";
+            await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            for (var i = 0; i < 2; i++)
+            {
+                await frames.ReadAsync(token);
+                if (i == 1) campaign.Zones[0].Initiative.Tokens[0].State = "intervening";
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            }
+            try { await CampaignSnapshotReader.ReadMessageAsync(frames, token); Assert.Fail("Concurrent update must abort mutation."); } catch (EndOfStreamException) { }
+        }, async port =>
+        {
+            var result = await new MapToolSession().SortInitiativeAsync("127.0.0.1", port, "MCP-GM", AuthenticationTests.Fixtures.Vectors[0].Password,
+                "map-a", InitiativeSortDirection.Descending, (_, _) => Task.FromResult(true));
+            Assert.IsTrue(result.ConcurrentChange); Assert.IsFalse(result.CommandSent);
+        });
+    }
+
+    [TestMethod]
     public async Task SetInitiativeValueAsyncUpdatesNonActiveEntryAndSupportsFractionalStrings()
     {
         var values = new[] { "10", "13.11", "14.1", "14.11", "14.2" };

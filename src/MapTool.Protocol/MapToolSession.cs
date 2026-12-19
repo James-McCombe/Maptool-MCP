@@ -12,6 +12,108 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
 {
     public const string SupportedVersion = "1.18.9";
 
+    /// <summary>Sorts initiative using MapTool 1.18.9 ordering and verifies the authoritative list.</summary>
+    public async Task<InitiativeSortResult> SortInitiativeAsync(string host, int port, string username, string password,
+        string mapId, InitiativeSortDirection direction,
+        Func<InitiativeSortConfirmation, CancellationToken, Task<bool>> confirm,
+        CancellationToken cancellationToken = default, TimeSpan? snapshotTimeout = null,
+        TimeSpan? verificationTimeout = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentNullException.ThrowIfNull(password);
+        ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
+        ArgumentNullException.ThrowIfNull(confirm);
+        if (!Enum.IsDefined(direction)) throw new ArgumentOutOfRangeException(nameof(direction));
+        if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+        var verifyFor = verificationTimeout ?? TimeSpan.FromSeconds(10);
+        if (verifyFor <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(verificationTimeout));
+        var fingerprint = ClientIdentity.CreateEphemeralFingerprint();
+        using var client = new TcpClient { NoDelay = true };
+        var commandSent = false;
+        CampaignStateCache? cache = null;
+        InitiativeListDto? expected = null;
+        InitiativeSortConfirmation? request = null;
+        ZoneDto? latestZone = null;
+        try
+        {
+            await client.ConnectAsync(host, port, cancellationToken);
+            var stream = client.GetStream();
+            var campaign = await AuthenticateAsync(stream, username, password, fingerprint,
+                cancellationToken, receiveSnapshot: true, snapshotTimeout);
+            if (campaign is null) throw new InvalidDataException("No campaign snapshot was returned.");
+            cache = new CampaignStateCache(campaign);
+            var zone = cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase));
+            if (zone is null) throw new InvalidOperationException($"Map ID '{mapId}' was not present in the campaign snapshot.");
+            if (zone.Initiative is null) throw new InvalidOperationException($"Map '{zone.Name}' has no initiative list in the campaign snapshot.");
+            var frames = new MapToolFrameStream(stream);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(verifyFor);
+            latestZone = await RefreshZoneAsync(zone.Id);
+            if (latestZone.Initiative is null) throw new InvalidOperationException($"Map '{zone.Name}' has no authoritative initiative list.");
+            var baseline = latestZone.Initiative.Clone();
+            var proposed = InitiativeSorting.Sort(baseline, direction);
+            request = CreateRequest(latestZone, baseline, proposed);
+            if (InitiativeEntryManagement.Equivalent(baseline, proposed))
+                return new InitiativeSortResult(cache, request, true, false, false, true, false);
+            if (!await confirm(request, cancellationToken))
+                return new InitiativeSortResult(cache, request, false, true, false, false, false);
+
+            latestZone = await RefreshZoneAsync(zone.Id);
+            if (latestZone.Initiative is null || !InitiativeEntryManagement.Equivalent(baseline, latestZone.Initiative))
+                return new InitiativeSortResult(cache, request, false, false, false, false, true);
+
+            expected = InitiativeSorting.Sort(latestZone.Initiative, direction);
+            if (InitiativeEntryManagement.Equivalent(latestZone.Initiative, expected))
+                return new InitiativeSortResult(cache, request, true, false, false, true, false);
+            await frames.WriteAsync(InitiativeEntryManagement.Create(expected).ToByteArray(), deadline.Token);
+            commandSent = true;
+            while (true)
+            {
+                latestZone = await RefreshZoneAsync(zone.Id);
+                if (latestZone.Initiative is not null && InitiativeEntryManagement.Equivalent(expected, latestZone.Initiative))
+                    return new InitiativeSortResult(cache, request, true, false, true, false, false);
+                await Task.Delay(TimeSpan.FromMilliseconds(200), deadline.Token);
+            }
+
+            InitiativeSortConfirmation CreateRequest(ZoneDto sourceZone, InitiativeListDto current, InitiativeListDto next)
+            {
+                string? ActiveName(InitiativeListDto state) => state.Current < 0 || state.Current >= state.Tokens.Count ? null :
+                    sourceZone.Tokens.FirstOrDefault(t => string.Equals(t.Id, state.Tokens[state.Current].TokenId, StringComparison.OrdinalIgnoreCase))?.Name ?? state.Tokens[state.Current].TokenId;
+                return new InitiativeSortConfirmation(sourceZone.Id, sourceZone.Name, direction,
+                    current.Clone(), next.Clone(), ActiveName(current), ActiveName(next), sourceZone.Tokens.Select(t => t.Clone()).ToArray());
+            }
+
+            async Task<ZoneDto> RefreshZoneAsync(string id)
+            {
+                await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = id } }.ToByteArray(), deadline.Token);
+                while (true)
+                {
+                    var message = await CampaignSnapshotReader.ReadMessageAsync(frames, deadline.Token);
+                    if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg && string.Equals(message.PutZoneMsg.Zone.Id, id, StringComparison.OrdinalIgnoreCase))
+                    { cache.Apply(message); return message.PutZoneMsg.Zone; }
+                    var change = cache.Apply(message); if (change is not null) diagnostic?.Invoke(change);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) when (commandSent && cache is not null && request is not null)
+        { return new InitiativeSortResult(cache, request, false, false, true, false, false); }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        { throw new TimeoutException($"Timed out waiting for authoritative initiative state after {verifyFor}."); }
+        catch (EndOfStreamException e) when (commandSent)
+        { throw new MapToolConnectionLostException("The server disconnected before initiative sorting could be verified; the campaign cache may be stale.", e); }
+        catch (IOException e) when (commandSent)
+        { throw new MapToolConnectionLostException("The connection was lost before initiative sorting could be verified; the campaign cache may be stale.", e); }
+        catch (SocketException e) when (commandSent)
+        { throw new MapToolConnectionLostException("The connection was lost before initiative sorting could be verified; the campaign cache may be stale.", e); }
+        finally
+        {
+            try { client.Client.Shutdown(SocketShutdown.Both); } catch (SocketException) { } catch (ObjectDisposedException) { }
+            client.Dispose();
+        }
+    }
+
     /// <summary>Adds an existing map token to the initiative list using MapTool 1.18.9 semantics.</summary>
     public Task<InitiativeEntryChangeResult> AddTokenToInitiativeAsync(string host, int port, string username,
         string password, string mapId, string tokenId, string? initiativeValue,
