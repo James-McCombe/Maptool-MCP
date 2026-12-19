@@ -130,25 +130,31 @@ when it is non-empty. Otherwise, they prompt for the GM password without
 exposing it as a command-line argument. Replace the sample host, port and
 username with values for the local server.
 
-To enter the password without putting it in command history, set the variable
-interactively for the current PowerShell session, run a console command in that
-same session, then remove the variable:
+### Set the GM password for a PowerShell session
+
+From PowerShell 7 (`pwsh`), run the helper from the repository root. It prompts
+for the password without echoing it and sets `MAPTOOL_GM_PASSWORD` only in that
+PowerShell process:
 
 ```powershell
-$securePassword = Read-Host 'MapTool GM password' -AsSecureString
-$MAPTOOL_GM_PASSWORD = [System.Net.NetworkCredential]::new('', $securePassword).Password
-$env:MAPTOOL_GM_PASSWORD = $MAPTOOL_GM_PASSWORD
-Remove-Variable MAPTOOL_GM_PASSWORD, securePassword
+.\Set-MapToolPassword.ps1
 
-# Run any MapTool console mode here, for example:
+# Run the console application in the same PowerShell session:
 dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --auth-only
 
-Remove-Item Env:MAPTOOL_GM_PASSWORD
+# Or launch VS Code from this session:
+code .
+
+# Clear the variable from this PowerShell session when finished:
+Remove-Item Env:MAPTOOL_GM_PASSWORD -ErrorAction SilentlyContinue
 ```
 
-The environment value is read by the console process and is not written to
-project files or configuration. Removing it at the end clears it from the
-current PowerShell session. Close any child console process before cleanup.
+Child processes inherit the environment when they start, so a console app or
+VS Code launched from this session can read the variable. Launch a new VS Code
+process from this session if an existing one was started earlier. Environment
+variables are not encrypted secret storage. Clearing the variable here affects
+future child processes; it does not erase copies already inherited by running
+child processes, which should be closed when finished.
 
 Environment-variable authentication has been live validated by the owner
 against MapTool 1.18.9: the console authenticated as GM without prompting,
