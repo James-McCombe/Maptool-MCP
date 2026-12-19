@@ -103,6 +103,9 @@
 - Stop on unexpected state, failure or an uncertain mutation outcome. Do not automatically retry an uncertain mutation or perform unapproved restoration. Reconcile authoritative state before proposing recovery.
 - Distinguish live protocol verification from owner GUI observation.
 - Do not save or overwrite campaign files without explicit authorization.
+- Bound agent-driven live watch runs with an explicit observation window.
+- Use a distinct test username for agent-driven watch sessions so they can be identified separately from owner sessions.
+- Verify that each agent-launched watch process exited and that TCP disconnection completed before reporting cleanup.
 
 ## Code quality
 

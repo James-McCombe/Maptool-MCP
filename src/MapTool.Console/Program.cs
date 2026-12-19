@@ -345,7 +345,8 @@ try
             },
             change => Console.WriteLine($"[{DateTimeOffset.Now:HH:mm:ss}] {change}"),
             warning => Console.Error.WriteLine($"[{DateTimeOffset.Now:HH:mm:ss}] WARNING: {warning}"),
-            cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds));
+            cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds),
+            chat => Console.WriteLine(ChatConsoleFormatter.Format(chat)));
         Console.WriteLine("Watch stopped. Connection closed.");
         return 0;
     }

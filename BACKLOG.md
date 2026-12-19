@@ -49,6 +49,10 @@ Holding, Delay and Ready mechanics should be interpreted by the game-system laye
 
 **Target:** Before choosing further outbound combat operations.
 
+- [ ] Investigate native chat channel semantics before adding channel filtering or duplicate-message suppression. Manual PF2E observation received identical combat cards and damage announcements on channels 8 and 2. Preserve both until channel meaning is confirmed.
+- [ ] Improve watch diagnostics for large property values and assignments where the displayed value did not change.
+- [ ] Improve lifecycle management for agent-driven watch processes, including bounded execution and verified cleanup.
+
 - [ ] Extend read-only watch diagnostics as needed to observe incoming message types, timestamps, sequence and decoded payloads, including unsupported messages.
 - [ ] Connect as a GM to a small disposable PF2E framework campaign and observe one or two rounds of ordinary human-run combat.
 - [ ] Correlate observed messages with actions such as attacks, damage, movement, conditions and initiative changes; record initial and final state where useful.

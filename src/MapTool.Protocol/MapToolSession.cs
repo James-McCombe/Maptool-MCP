@@ -1029,7 +1029,8 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
     public async Task WatchCampaignAsync(string host, int port, string username, string password,
         Action<CampaignStateCache> onInitialized, Action<string> onStateChange,
         Action<string> onUnhandled, CancellationToken cancellationToken = default,
-        TimeSpan? snapshotTimeout = null)
+        TimeSpan? snapshotTimeout = null,
+        Action<MapTool.Protocol.Chat.IncomingChatMessage>? onChatMessage = null)
     {
         ArgumentNullException.ThrowIfNull(onInitialized);
         ArgumentNullException.ThrowIfNull(onStateChange);
@@ -1056,7 +1057,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             var cache = new CampaignStateCache(campaign);
             cacheInitialized = true;
             onInitialized(cache);
-            await WatchMessagesAsync(stream, username, cache, onStateChange, onUnhandled, cancellationToken);
+            await WatchMessagesAsync(stream, username, cache, onStateChange, onUnhandled, cancellationToken, onChatMessage);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1085,7 +1086,8 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
     }
 
     private async Task WatchMessagesAsync(Stream stream, string username, CampaignStateCache cache,
-        Action<string> onStateChange, Action<string> onUnhandled, CancellationToken cancellationToken)
+        Action<string> onStateChange, Action<string> onUnhandled, CancellationToken cancellationToken,
+        Action<MapTool.Protocol.Chat.IncomingChatMessage>? onChatMessage)
     {
         var frames = new MapToolFrameStream(stream, messageLimits);
         using var heartbeat = new PeriodicTimer(TimeSpan.FromSeconds(20));
@@ -1109,7 +1111,9 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                         diagnostic?.Invoke($"Player disconnected: {message.PlayerDisconnectedMsg.Player.Name}.");
                         break;
                     case Message.MessageTypeOneofCase.MessageMsg:
-                        diagnostic?.Invoke("Chat message received.");
+                        var chat = MapTool.Protocol.Chat.IncomingChatMessage.Decode(message.MessageMsg.Message);
+                        if (onChatMessage is null) diagnostic?.Invoke("Chat message received.");
+                        else onChatMessage(chat);
                         break;
                     default:
                         var change = cache.Apply(message);

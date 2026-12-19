@@ -20,6 +20,8 @@ The client targets unmodified MapTool **1.18.9** and currently supports:
   property and initiative data.
 - Continuous watch mode for a documented subset of token, map and initiative
   updates, with a live in-memory cache and MapTool heartbeat traffic.
+- Incoming chat content in watch mode, with sender, channel and optional
+  recipient metadata plus an inert readable text view of HTML messages.
 - A confirmed absolute token movement operation. It prompts before sending a
   move and verifies the resulting coordinates through an authoritative map
   refresh.
@@ -57,6 +59,30 @@ The final live regression logged a transient initiative round transition from
 correct; the cause of the intermediate transition remains unverified.
 The watch cache does not cover every campaign message; unsupported message
 types are logged.
+
+Watch mode receives MapTool `MessageMsg` values containing `TextMessageDto`
+metadata and the original message string. It preserves that string unchanged
+in the protocol event and displays a plain-text rendering in the console.
+Available metadata includes numeric channel, source, optional target and
+transforms. HTML presentation is reduced to text with entity decoding and
+line breaks for common headings, paragraphs, lists, rows and cells. Images and
+script/style contents are omitted. HTML, JavaScript and external resources are
+never executed or retrieved. This small extractor is not a browser or a full
+HTML parser, so unusual nesting and CSS layouts may not render exactly like
+MapTool. Plain-text content is retained as written. Watch mode remains limited
+to the supported incoming message subset.
+
+Milestone 5.1 passed four focused chat tests and the complete 265-test
+regression suite. The Release build completed with zero warnings or errors and
+`git diff --check` passed. In owner-observed live PF2E watch validation, HTML
+combat cards rendered readable text with sender and numeric channel metadata.
+Attack names, traits, dice calculations, damage types and additional effects
+were preserved. Damage announcements were correlated with observed HP changes.
+Identical combat cards and damage announcements arrived on channels 8 and 2.
+Both are preserved. Native channel semantics need investigation before any
+filtering or deduplication. The owner ended the manual watch with Ctrl+C and
+confirmed TCP disconnection. Agent-driven watch process cleanup requires a
+bounded run and verified process exit and disconnect.
 
 ## Project direction
 
