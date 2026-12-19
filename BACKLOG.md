@@ -42,6 +42,19 @@ Each stage should provide independently useful functionality.
 
 Holding, Delay and Ready mechanics should be interpreted by the game-system layer rather than the generic MapTool protocol library.
 
+### Combat Protocol Observation
+
+**Target:** After initiative management (4.3.x), before choosing further outbound combat operations.
+
+- [ ] Extend read-only watch diagnostics as needed to observe incoming message types, timestamps, sequence and decoded payloads, including unsupported messages.
+- [ ] Connect as a GM to a small disposable PF2E framework campaign and observe one or two rounds of ordinary human-run combat.
+- [ ] Correlate observed messages with actions such as attacks, damage, movement, conditions and initiative changes; record initial and final state where useful.
+- [ ] Identify already supported, partially supported, unsupported and unobserved effects.
+- [ ] Investigate whether existing framework macros can be invoked or only their effects observed.
+- [ ] Choose subsequent development priorities from the actual trace rather than a predetermined combat operation list.
+
+This is exploratory observation, not a formal PF2E test suite. Keep capture game-system independent, exclude authentication and credentials, and keep raw captures and private campaign data out of Git. Review capture visibility and retention before use.
+
 ## 3. Developer Testing and Configuration
 
 **Target:** After Milestone 4.3.x.
@@ -99,6 +112,8 @@ Do not assume that permission to execute the application authorizes arbitrary ca
 - [ ] Provide a way to clear or replace cached credentials.
 
 Review whether this remains necessary after local configuration support is implemented.
+
+The owner currently uses a local `Set-MapToolPassword.ps1` helper to populate the session environment variable through masked input. Review whether to retain or publish a credential-free helper separately.
 
 ## 4. Automated MapTool Integration Testing
 
@@ -232,6 +247,14 @@ Creature responses should consider:
 
 Awareness does not automatically imply hostility or combat participation.
 
+### Individual and Faction Knowledge
+
+- [ ] Distinguish GM world knowledge, individual observations and shared faction knowledge.
+- [ ] Track territory, relationships, morale, objectives and communication between creatures.
+- [ ] Propagate information only through plausible observation or communication; a fleeing scout must actually reach allies to report.
+- [ ] Allow intelligent creatures to adapt tactics, retreat, warn allies or prepare defences using existing resources and terrain.
+- [ ] Verify that hidden token properties are not exposed through player-client protocol data; UI visibility alone is not a confidentiality boundary.
+
 ## 8. Dynamic Encounters and Reinforcements
 
 Allow creatures outside initiative to continue participating in the simulated world.
@@ -255,6 +278,16 @@ When a creature becomes aware of combat and commits to joining:
 This avoids penalizing high initiative rolls when a creature joins after its rolled position has passed.
 
 This is a proposed GM policy, not a universal tabletop rules requirement.
+
+### Time-Based World Simulation
+
+- [ ] Advance off-screen creature activities by explicit in-game elapsed time during rests, searches and other party activities.
+- [ ] Persist objectives, pending actions and elapsed time independently of AI conversation context.
+- [ ] Interrupt advancement when a player-facing event requires adjudication; do not interrupt merely because an undetected creature observes or waits.
+- [ ] Preserve unfinished activities and resume from the actual simulated time.
+- [ ] Constrain reinforcements and preparations by established populations, travel time, resources, faction knowledge and terrain rather than spawning opposition arbitrarily.
+
+Prefer event-driven simulation and deterministic eligibility checks over continuous real-time AI processing.
 
 ## 9. Game-System Integration
 
@@ -335,6 +368,18 @@ Maintain narrative and adventure information independently of the native MapTool
 
 MapTool remains authoritative for supported mechanical state. External storage maintains narrative and campaign information not represented directly in MapTool.
 
+### Progressive NPC Development and Persistence
+
+- [ ] Develop initially generic NPCs only as player interaction makes additional detail useful.
+- [ ] Persist established names, motivations, attitudes, relationships, favourability, knowledge, promises and other narrative facts as campaign canon.
+- [ ] Distinguish temporary attitude from longer-term relationships; exact representation remains open.
+- [ ] Retrieve NPC-specific knowledge without granting access to unrelated GM secrets.
+- [ ] Investigate stable campaign NPC identifiers independent of MapTool token instance IDs.
+- [ ] Persist relevant active token properties to external campaign storage when NPCs leave the active scene and rehydrate them when they return.
+- [ ] Define ownership, synchronization and conflict handling between active MapTool state and external campaign records.
+
+Keep frequently needed active state accessible without repeatedly retrieving extensive narrative history. Avoid pre-generating full biographies for every NPC.
+
 ## 13. Human Supervision and Virtual GM
 
 ### Supervision Modes
@@ -347,6 +392,14 @@ MapTool remains authoritative for supported mechanical state. External storage m
 - [ ] Temporary human takeover.
 - [ ] Return control to the AI.
 - [ ] Pause and resume automated gameplay.
+
+### Selective Delegation
+
+- [ ] Delegate an individual creature, group, faction or encounter without surrendering control of the entire game.
+- [ ] Assign persistent objectives (for example, a surviving patrol member returning to its encampment).
+- [ ] Allow delegated creatures to adapt within their knowledge, legal capabilities and assigned authority.
+- [ ] Report objective completion, failure or events requiring human intervention.
+- [ ] Allow the GM to revoke delegation, change objectives or take over at any time.
 
 ### Player and GM Information Separation
 
@@ -383,6 +436,8 @@ The objective is not to eliminate human involvement. It is to make GM responsibi
 - Preserve human authority over gameplay and campaign decisions.
 - Develop incrementally with testable milestones.
 - Avoid unnecessary abstractions and speculative implementations.
+- Apply proportional discovery and related-function testing during incremental work, with full regression testing at major milestone boundaries as defined in AGENTS.md.
+- Keep MapTool, rules and campaign knowledge capabilities independently accessible; persist durable state outside AI conversation context.
 - Preserve compatibility with unmodified MapTool installations wherever practical.
 
 ### Persistent Creature Awareness
