@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MapTool.Protocol/MapTool.Protocol.csproj" />
+    <Project Path="src/MapTool.Console/MapTool.Console.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MapTool.Protocol.Tests/MapTool.Protocol.Tests.csproj" />
+  </Folder>
+</Solution>

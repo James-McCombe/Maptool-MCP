@@ -1,0 +1,41 @@
+# MapTool 1.18.9 protocol provenance
+
+- Official repository: https://github.com/RPTools/maptool
+- Pinned commit: `0016acbddd8958a588caa0c8faaee862420251e9`
+- Commit source root: https://github.com/RPTools/maptool/tree/0016acbddd8958a588caa0c8faaee862420251e9
+- Retrieved: 2026-12-18, directly from official GitHub HTTPS endpoints.
+- Upstream source path for the seven schemas: `src/main/proto/`.
+- `proto/*.proto` are unmodified byte-for-byte copies. Their SHA-256 hashes are
+  recorded in `schema-sha256.json`.
+- Every schema was also compared byte-for-byte against the supplied
+  `MapTool-1.18.9.jar`; all seven matched.
+- Supplied JAR SHA-256:
+  `23cad5dc002750980adb3398a77a5f3f71a4fea4e6533e102d87c3a7cd1d12f9`.
+- `LICENSE` is an unmodified copy of the root upstream GNU Affero GPL v3 license.
+  Inspected upstream Java headers specify version 3 or, at the recipient's option,
+  any later version. This implementation is licensed AGPL-3.0-or-later.
+
+Copyright belongs to the RPTools.net development team and the respective upstream
+contributors. Preserve this notice and the upstream license with these files.
+The schemas have no separate per-file license headers in this pinned revision;
+they are retained under the repository license rather than presumed permissive.
+
+The original C# implementation and standalone Java test fixture generator derive
+protocol behavior from these upstream sources at the pinned commit:
+
+- `clientserver/src/main/java/net/rptools/clientserver/simple/connection/AbstractConnection.java`:
+  Zstandard compression, four-byte big-endian framing.
+- `src/main/java/net/rptools/maptool/server/ClientHandshake.java`:
+  initial identity message, challenge iteration, response and success processing.
+- `src/main/java/net/rptools/maptool/server/HandshakeChallenge.java`:
+  challenge plaintext structure and Java string reversal behavior.
+- `src/main/java/net/rptools/maptool/util/cipher/CipherUtil.java`:
+  password derivation, AES-GCM parameters, public-key encoding and fingerprint.
+- `src/main/java/net/rptools/lib/MD5Key.java`: lowercase hexadecimal fingerprint.
+- `src/main/java/net/rptools/maptool/server/ServerHandshake.java` and
+  `src/main/java/net/rptools/maptool/model/player/DefaultPlayerDatabase.java`:
+  standard role-password authentication and server-assigned GM role.
+
+Generated C# protobuf classes are build artifacts under `obj/`; the vendored
+upstream schemas remain the source of truth. No MapTool Java source files or
+executables are required or loaded by the console client.

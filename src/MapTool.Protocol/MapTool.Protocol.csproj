@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Google.Protobuf" Version="3.37.1" />
+    <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="All" />
+    <PackageReference Include="ZstdSharp.Port" Version="0.9.1" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <Protobuf Include="../../third_party/maptool/1.18.9/proto/*.proto"
+              ProtoRoot="../../third_party/maptool/1.18.9/proto" GrpcServices="None" />
+    <InternalsVisibleTo Include="MapTool.Protocol.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,46 @@
+# Build and test outputs
+**/bin/
+**/obj/
+TestResults/
+artifacts/
+*.coverage
+
+# Local SDK/NuGet caches
+.packages/
+.dotnet/
+
+# IDE state
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.sln.docstates
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+secrets/
+*.local.json
+*.local.*
+local.settings.json
+*.pfx
+*.p12
+*.pem
+*.key
+
+# Local binaries, campaigns and personal assets
+*.jar
+*.cmpgn
+*.mtasset
+campaigns/
+personal-assets/
+campaign-assets/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+*.bak
+*~

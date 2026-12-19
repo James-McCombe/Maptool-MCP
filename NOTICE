@@ -1,0 +1,18 @@
+MapTool Headless GM Authentication Client
+
+This project is licensed under GNU AGPL version 3 or later. See LICENSE.
+
+Protocol definitions and protocol behavior derive from RPTools MapTool 1.18.9,
+copyright the RPTools.net development team and respective contributors.
+Pinned revision: 0016acbddd8958a588caa0c8faaee862420251e9.
+See third_party/maptool/1.18.9/provenance.md and its accompanying LICENSE.
+This is an independent interoperability client, not an official RPTools release.
+
+NuGet dependencies retain their respective licenses and copyright notices:
+Google.Protobuf (BSD-3-Clause), Grpc.Tools (Apache-2.0; build only),
+ZstdSharp.Port (MIT), BouncyCastle.Cryptography (MIT-based; see package notices),
+Microsoft.NET.Test.Sdk, MSTest.TestAdapter and MSTest.TestFramework (MIT; tests).
+Exact dependency versions and resolved transitive dependencies are recorded in
+the project files and packages.lock.json files. Package license material remains
+in the restored NuGet packages. Preserve applicable dependency notices when
+distributing binaries, along with the corresponding project source and license.

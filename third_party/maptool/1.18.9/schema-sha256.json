@@ -1,0 +1,9 @@
+{
+  "data_transfer_objects.proto": "ff957f53327fb6a0a11d923cd5e9a980ead85daab2aa1e01c5b7778775b5f340",
+  "drawing_dto.proto": "fa087b1831a3eaca4c28a838a5d420ea518d1b83ce5ab75a41496ec9611fc03b",
+  "gamedata.proto": "bde249eaddc2014b23ce6bf184b70a5595cf2bf1b55e8fdfb5a7ec6396f7ef05",
+  "handshake.proto": "0d187669656efe0890b37e71860576d32b835ca75a1ba1f3ce00cb336344436d",
+  "library.proto": "8f228836c5150bc5f0e3246b98037b6df701bc70d3eb39b5b3474a706cb6fada",
+  "message.proto": "75c1d9f185e839fd94f7050e16ea00140db4e219468be63458e4c5c3847580d0",
+  "message_types.proto": "3dae74ab136eb14e801ec4badd633f231d5cad3f51ffaaa29a0c4bb01409ce24"
+}

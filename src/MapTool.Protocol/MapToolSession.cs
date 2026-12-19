@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+using System.Net.Sockets;
+using Google.Protobuf;
+using Maptool;
+using MapTool.Protocol.Authentication;
+using MapTool.Protocol.Transport;
+using MapTool.Protocol.Snapshots;
+
+namespace MapTool.Protocol;
+
+public sealed class MapToolSession(Action<string>? diagnostic = null)
+{
+    public const string SupportedVersion = "1.18.9";
+
+    /// <summary>Moves an existing token and confirms the server's resulting map through GetZone/PutZone.</summary>
+    public async Task<TokenMoveResult> MoveTokenAsync(string host, int port, string username, string password,
+        string mapId, string tokenId, int x, int y,
+        Func<TokenMoveConfirmation, CancellationToken, Task<bool>> confirm,
+        CancellationToken cancellationToken = default, TimeSpan? snapshotTimeout = null,
+        TimeSpan? verificationTimeout = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentNullException.ThrowIfNull(password);
+        ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tokenId);
+        ArgumentNullException.ThrowIfNull(confirm);
+        if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+        var verifyFor = verificationTimeout ?? TimeSpan.FromSeconds(10);
+        if (verifyFor <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(verificationTimeout));
+
+        diagnostic?.Invoke("Preparing an ephemeral client identity.");
+        var fingerprint = ClientIdentity.CreateEphemeralFingerprint();
+        using var client = new TcpClient { NoDelay = true };
+        var commandSent = false;
+        CampaignStateCache? movementCache = null;
+        TokenMoveConfirmation? movementRequest = null;
+        ZoneDto? latestZone = null;
+        try
+        {
+            diagnostic?.Invoke("Opening the TCP connection.");
+            await client.ConnectAsync(host, port, cancellationToken);
+            diagnostic?.Invoke("TCP connected.");
+            var stream = client.GetStream();
+            var campaign = await AuthenticateAsync(stream, username, password, fingerprint,
+                cancellationToken, receiveSnapshot: true, snapshotTimeout);
+            if (campaign is null) throw new InvalidDataException("No campaign snapshot was returned.");
+
+            var cache = new CampaignStateCache(campaign);
+            movementCache = cache;
+            var zone = cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase));
+            if (zone is null) throw new InvalidOperationException($"Map ID '{mapId}' was not present in the campaign snapshot.");
+            var token = zone.Tokens.FirstOrDefault(t => string.Equals(t.Id, tokenId, StringComparison.OrdinalIgnoreCase));
+            if (token is null) throw new InvalidOperationException($"Token ID '{tokenId}' was not present on map '{zone.Id}'.");
+
+            var request = new TokenMoveConfirmation(zone.Id, token.Id, token.Name, token.X, token.Y, x, y);
+            movementRequest = request;
+            diagnostic?.Invoke($"Validated map {zone.Id} and token {token.Id} ({token.Name}) at ({token.X},{token.Y}).");
+            if (!await confirm(request, cancellationToken))
+            {
+                diagnostic?.Invoke("Move cancelled by owner; no campaign command was sent.");
+                return new TokenMoveResult(cache, request, token.X, token.Y, false, true, false);
+            }
+
+            var frames = new MapToolFrameStream(stream);
+            await frames.WriteAsync(TokenMovementCommand.Create(zone.Id, token.Id, x, y).ToByteArray(), cancellationToken);
+            commandSent = true;
+            diagnostic?.Invoke($"Persistent setXY command sent for map {zone.Id}, token {token.Id}, target ({x},{y}); requesting authoritative map state.");
+
+            using var verifyDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            verifyDeadline.CancelAfter(verifyFor);
+            while (true)
+            {
+                await frames.WriteAsync(new Message
+                {
+                    GetZoneMsg = new GetZoneMsg { ZoneGuid = zone.Id }
+                }.ToByteArray(), verifyDeadline.Token);
+                diagnostic?.Invoke($"Requested authoritative map refresh for {zone.Id}.");
+
+                while (true)
+                {
+                    var message = await CampaignSnapshotReader.ReadMessageAsync(frames, verifyDeadline.Token);
+                    if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg &&
+                        string.Equals(message.PutZoneMsg.Zone.Id, zone.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        latestZone = message.PutZoneMsg.Zone;
+                        cache.Apply(message);
+                        var serverToken = latestZone.Tokens.FirstOrDefault(t => string.Equals(t.Id, token.Id, StringComparison.OrdinalIgnoreCase));
+                        if (serverToken is not null && serverToken.X == x && serverToken.Y == y)
+                        {
+                            diagnostic?.Invoke($"Authoritative map refresh confirms token {token.Id} at ({x},{y}).");
+                            return new TokenMoveResult(cache, request, serverToken.X, serverToken.Y, true, false, true);
+                        }
+                        diagnostic?.Invoke(serverToken is null
+                            ? $"Authoritative map refresh did not contain token {token.Id}; retrying verification."
+                            : $"Server still reports token {token.Id} at ({serverToken.X},{serverToken.Y}); retrying verification.");
+                        break;
+                    }
+
+                    var change = cache.Apply(message);
+                    if (change is not null) diagnostic?.Invoke(change);
+                    else diagnostic?.Invoke($"Ignoring {message.MessageTypeCase} while awaiting authoritative map refresh.");
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(200), verifyDeadline.Token);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (commandSent)
+        {
+            // A map response containing old coordinates is an authoritative, unconfirmed result.
+            // No response at all is instead a verification timeout.
+            if (latestZone is not null && movementCache is not null && movementRequest is not null)
+            {
+                var lastToken = latestZone.Tokens.FirstOrDefault(t => string.Equals(t.Id, movementRequest.TokenId, StringComparison.OrdinalIgnoreCase));
+                diagnostic?.Invoke("Verification deadline expired; the most recent authoritative map state does not confirm the requested coordinates.");
+                return new TokenMoveResult(movementCache, movementRequest, lastToken?.X, lastToken?.Y, false, false, true);
+            }
+            throw new TimeoutException("Timed out waiting for the authoritative map refresh after the token move command.");
+        }
+        catch (EndOfStreamException e) when (commandSent)
+        {
+            throw new MapToolConnectionLostException("The server disconnected before movement could be verified; the campaign cache may be stale.", e);
+        }
+        catch (IOException e) when (commandSent)
+        {
+            throw new MapToolConnectionLostException("The connection was lost before movement could be verified; the campaign cache may be stale.", e);
+        }
+        catch (SocketException e) when (commandSent)
+        {
+            throw new MapToolConnectionLostException("The connection was lost before movement could be verified; the campaign cache may be stale.", e);
+        }
+        finally
+        {
+            try { client.Client.Shutdown(SocketShutdown.Both); }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+            client.Dispose();
+            diagnostic?.Invoke("TCP connection closed.");
+        }
+    }
+
+    /// <summary>Authenticates and monitors the initial campaign until cancellation or connection loss.</summary>
+    public async Task WatchCampaignAsync(string host, int port, string username, string password,
+        Action<CampaignStateCache> onInitialized, Action<string> onStateChange,
+        Action<string> onUnhandled, CancellationToken cancellationToken = default,
+        TimeSpan? snapshotTimeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(onInitialized);
+        ArgumentNullException.ThrowIfNull(onStateChange);
+        ArgumentNullException.ThrowIfNull(onUnhandled);
+        ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentNullException.ThrowIfNull(password);
+        if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+
+        diagnostic?.Invoke("Preparing an ephemeral client identity.");
+        var fingerprint = ClientIdentity.CreateEphemeralFingerprint();
+        using var client = new TcpClient { NoDelay = true };
+        var cacheInitialized = false;
+        try
+        {
+            diagnostic?.Invoke("Opening the TCP connection.");
+            await client.ConnectAsync(host, port, cancellationToken);
+            diagnostic?.Invoke("TCP connected.");
+            var stream = client.GetStream();
+            var campaign = await AuthenticateAsync(stream, username, password, fingerprint,
+                cancellationToken, receiveSnapshot: true, snapshotTimeout);
+            if (campaign is null) throw new InvalidDataException("No campaign snapshot was returned.");
+
+            var cache = new CampaignStateCache(campaign);
+            cacheInitialized = true;
+            onInitialized(cache);
+            await WatchMessagesAsync(stream, username, cache, onStateChange, onUnhandled, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            diagnostic?.Invoke("Watch cancelled; closing the TCP connection.");
+        }
+        catch (EndOfStreamException e) when (cacheInitialized)
+        {
+            throw new MapToolConnectionLostException("The server closed the connection; the campaign cache is no longer current.", e);
+        }
+        catch (IOException e) when (cacheInitialized)
+        {
+            throw new MapToolConnectionLostException("The connection was lost; the campaign cache is no longer current.", e);
+        }
+        catch (SocketException e) when (cacheInitialized)
+        {
+            throw new MapToolConnectionLostException("The connection was lost; the campaign cache is no longer current.", e);
+        }
+        finally
+        {
+            try { client.Client.Shutdown(SocketShutdown.Both); }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+            client.Dispose();
+            diagnostic?.Invoke("TCP connection closed.");
+        }
+    }
+
+    private async Task WatchMessagesAsync(Stream stream, string username, CampaignStateCache cache,
+        Action<string> onStateChange, Action<string> onUnhandled, CancellationToken cancellationToken)
+    {
+        var frames = new MapToolFrameStream(stream);
+        using var heartbeat = new PeriodicTimer(TimeSpan.FromSeconds(20));
+        var receive = CampaignSnapshotReader.ReadMessageAsync(frames, cancellationToken);
+        var tick = heartbeat.WaitForNextTickAsync(cancellationToken).AsTask();
+        diagnostic?.Invoke("Campaign watch active; sending MapTool keepalive every 20 seconds.");
+        while (true)
+        {
+            if (await Task.WhenAny(receive, tick) == receive)
+            {
+                var message = await receive;
+                switch (message.MessageTypeCase)
+                {
+                    case Message.MessageTypeOneofCase.HeartbeatMsg:
+                        diagnostic?.Invoke("Heartbeat received.");
+                        break;
+                    case Message.MessageTypeOneofCase.PlayerConnectedMsg:
+                        diagnostic?.Invoke($"Player connected: {message.PlayerConnectedMsg.Player.Name}.");
+                        break;
+                    case Message.MessageTypeOneofCase.PlayerDisconnectedMsg:
+                        diagnostic?.Invoke($"Player disconnected: {message.PlayerDisconnectedMsg.Player.Name}.");
+                        break;
+                    case Message.MessageTypeOneofCase.MessageMsg:
+                        diagnostic?.Invoke("Chat message received.");
+                        break;
+                    default:
+                        var change = cache.Apply(message);
+                        if (change is null)
+                            onUnhandled($"Unhandled {message.MessageTypeCase}; campaign cache may be incomplete for this operation.");
+                        else
+                            onStateChange(change);
+                        break;
+                }
+                receive = CampaignSnapshotReader.ReadMessageAsync(frames, cancellationToken);
+            }
+            else
+            {
+                if (!await tick) return;
+                await frames.WriteAsync(new Message
+                {
+                    HeartbeatMsg = new HeartbeatMsg { Data = username }
+                }.ToByteArray(), cancellationToken);
+                diagnostic?.Invoke("Heartbeat sent.");
+                tick = heartbeat.WaitForNextTickAsync(cancellationToken).AsTask();
+            }
+        }
+    }
+
+    /// <summary>Authenticates as GM, receives the initial snapshot, then closes the connection.</summary>
+    public async Task<CampaignDto?> AuthenticateGmAsync(string host, int port, string username, string password,
+        CancellationToken cancellationToken = default, bool receiveSnapshot = true,
+        TimeSpan? snapshotTimeout = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentNullException.ThrowIfNull(password);
+        if (port is < 1 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(port));
+
+        diagnostic?.Invoke("Preparing an ephemeral client identity.");
+        var fingerprint = ClientIdentity.CreateEphemeralFingerprint();
+        using var client = new TcpClient { NoDelay = true };
+        try
+        {
+            diagnostic?.Invoke("Opening the TCP connection.");
+            await client.ConnectAsync(host, port, cancellationToken);
+            diagnostic?.Invoke("TCP connected.");
+            var campaign = await AuthenticateAsync(client.GetStream(), username, password, fingerprint,
+                cancellationToken, receiveSnapshot, snapshotTimeout);
+            if (campaign is not null) return campaign;
+            return null;
+        }
+        finally
+        {
+            // No application-level disconnect message exists. Shut down the socket, then release it.
+            // A failed connection may never have reached the connected state.
+            try { client.Client.Shutdown(SocketShutdown.Both); }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+            client.Dispose();
+            diagnostic?.Invoke("TCP connection closed.");
+        }
+    }
+
+    internal async Task<CampaignDto?> AuthenticateAsync(Stream stream, string username, string password,
+        string fingerprint, CancellationToken cancellationToken, bool receiveSnapshot = true,
+        TimeSpan? snapshotTimeout = null)
+    {
+        var frames = new MapToolFrameStream(stream);
+        using var authenticationDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        authenticationDeadline.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+        await SendAsync(new HandshakeMsg
+        {
+            ClientInitMsg = new ClientInitMsg
+            {
+                PlayerName = username,
+                Version = SupportedVersion,
+                PublicKeyMd5 = fingerprint
+            }
+        });
+        diagnostic?.Invoke("ClientInitMsg sent; awaiting the authentication method.");
+
+        var method = await ReceiveAsync();
+        if (method.MessageTypeCase != HandshakeMsg.MessageTypeOneofCase.UseAuthTypeMsg)
+            throw UnexpectedMessage();
+        diagnostic?.Invoke("Authentication-method message received.");
+        var response = PasswordChallenge.CreateResponse(username, password, method.UseAuthTypeMsg);
+        await SendAsync(new HandshakeMsg { ClientAuthMessage = response });
+        diagnostic?.Invoke("ClientAuthMsg sent; awaiting the server's authentication result.");
+
+        var result = await ReceiveAsync();
+        if (result.MessageTypeCase != HandshakeMsg.MessageTypeOneofCase.ConnectionSuccessfulMsg)
+            throw UnexpectedMessage();
+        if (result.ConnectionSuccessfulMsg.RoleDto != RoleDto.Gm)
+            throw new MapToolAuthenticationException("The server authenticated this client without the GM role.");
+        diagnostic?.Invoke("Server confirmed authentication and assigned the GM role.");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("Timed out waiting for the MapTool authentication handshake after 30 seconds.");
+        }
+        if (!receiveSnapshot) return null;
+
+        var timeout = snapshotTimeout ?? TimeSpan.FromSeconds(30);
+        if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(snapshotTimeout));
+        using var snapshotDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        snapshotDeadline.CancelAfter(timeout);
+        var snapshotFrames = new MapToolFrameStream(stream);
+        var reader = new CampaignSnapshotReader(snapshotFrames, diagnostic);
+        try
+        {
+            var campaign = await reader.ReceiveAsync(snapshotDeadline.Token);
+            diagnostic?.Invoke("Initial campaign snapshot received.");
+            return campaign;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Timed out waiting for the campaign snapshot after {timeout}.");
+        }
+
+        async Task SendAsync(HandshakeMsg message)
+            => await frames.WriteAsync(message.ToByteArray(), authenticationDeadline.Token);
+
+        async Task<HandshakeMsg> ReceiveAsync()
+        {
+            var bytes = await frames.ReadAsync(authenticationDeadline.Token);
+            HandshakeMsg message;
+            try { message = HandshakeMsg.Parser.ParseFrom(bytes); }
+            catch (InvalidProtocolBufferException)
+            {
+                throw new MapToolAuthenticationException("The server sent an invalid protobuf handshake message.");
+            }
+            if (message.MessageTypeCase == HandshakeMsg.MessageTypeOneofCase.HandshakeResponseCodeMsg)
+                throw ServerError(message.HandshakeResponseCodeMsg);
+            if (message.MessageTypeCase == HandshakeMsg.MessageTypeOneofCase.PlayerBlockedMsg)
+                throw new MapToolAuthenticationException("The server blocked this player.");
+            if (message.MessageTypeCase == HandshakeMsg.MessageTypeOneofCase.RequestPublicKeyMsg)
+                throw new MapToolAuthenticationException("The server requested Easy Connect enrollment; disable Easy Connect for this milestone.");
+            return message;
+        }
+    }
+
+    public sealed class MapToolConnectionLostException(string message, Exception innerException)
+        : IOException(message, innerException);
+
+    private static MapToolAuthenticationException UnexpectedMessage()
+        => new("The server sent a handshake message that is invalid at this stage.");
+
+    private static MapToolAuthenticationException ServerError(HandshakeResponseCodeMsg code) => new(code switch
+    {
+        HandshakeResponseCodeMsg.InvalidPassword => "The server rejected the password.",
+        HandshakeResponseCodeMsg.InvalidPublicKey => "The server rejected the client identity.",
+        HandshakeResponseCodeMsg.PlayerAlreadyConnected => "This client username is already connected.",
+        HandshakeResponseCodeMsg.WrongVersion => "The server requires a different MapTool version; this client supports 1.18.9.",
+        HandshakeResponseCodeMsg.ServerDenied => "The server denied the connection.",
+        _ => "The server rejected the authentication handshake."
+    });
+}
