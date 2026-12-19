@@ -22,7 +22,10 @@ internal static class ZstandardCodec
         while ((count = decoder.Read(buffer, 0, buffer.Length)) != 0)
         {
             if (output.Length + count > maximumBytes)
-                throw new InvalidDataException("Decompressed message exceeds the handshake size limit.");
+                throw new MessageSizeLimitException("Incoming decompressed message", maximumBytes, output.Length + count);
+            // MemoryStream normally doubles its capacity, which can exceed a non-power-of-two limit.
+            if (output.Length + count > output.Capacity)
+                output.Capacity = (int)Math.Min(maximumBytes, Math.Max(output.Length + count, 2L * output.Capacity));
             output.Write(buffer, 0, count);
         }
         return output.ToArray();

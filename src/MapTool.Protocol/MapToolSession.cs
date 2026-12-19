@@ -12,6 +12,14 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
 {
     public const string SupportedVersion = "1.18.9";
 
+    private readonly MapToolMessageLimits messageLimits = new();
+
+    public MapToolSession(Action<string>? diagnostic, MapToolMessageLimits messageLimits) : this(diagnostic)
+    {
+        ArgumentNullException.ThrowIfNull(messageLimits);
+        this.messageLimits = messageLimits;
+    }
+
     public event Action? Authenticated;
 
     private static bool HasMapToken(ZoneDto zone, string tokenId)
@@ -60,7 +68,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             if (entryIndex >= zone.Initiative.Tokens.Count)
                 throw new ArgumentOutOfRangeException(nameof(entryIndex), "The entry index is outside the initiative list.");
 
-            var frames = new MapToolFrameStream(stream);
+            var frames = new MapToolFrameStream(stream, messageLimits);
             using var initialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             initialDeadline.CancelAfter(verifyFor);
             var latestZone = await RefreshZoneAsync(zone.Id, initialDeadline.Token);
@@ -186,7 +194,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             if (entryIndex < 0 || entryIndex >= zone.Initiative.Tokens.Count)
                 throw new ArgumentOutOfRangeException(nameof(entryIndex), "The entry index is outside the initiative list.");
 
-            var frames = new MapToolFrameStream(stream);
+            var frames = new MapToolFrameStream(stream, messageLimits);
             using var initialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             initialDeadline.CancelAfter(verifyFor);
             latestZone = await RefreshZoneAsync(zone.Id, initialDeadline.Token);
@@ -309,7 +317,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             var zone = cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase));
             if (zone is null) throw new MutationTargetValidationException("The selected map was not present in the campaign snapshot.");
             if (zone.Initiative is null) throw new MutationTargetValidationException("The selected map has no initiative list in the campaign snapshot.");
-            var frames = new MapToolFrameStream(stream);
+            var frames = new MapToolFrameStream(stream, messageLimits);
             using var initialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             initialDeadline.CancelAfter(verifyFor);
             latestZone = await RefreshZoneAsync(zone.Id, initialDeadline.Token);
@@ -463,7 +471,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             if (token is null) throw new MutationTargetValidationException("The requested token was not present on the selected map.");
             if (zone.Initiative is null) throw new MutationTargetValidationException("The selected map has no initiative list in the campaign snapshot.");
 
-            var frames = new MapToolFrameStream(stream);
+            var frames = new MapToolFrameStream(stream, messageLimits);
             using var initialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             initialDeadline.CancelAfter(verifyFor);
             latestZone = await RefreshZoneAsync(zone.Id, initialDeadline.Token);
@@ -644,7 +652,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             if (zone is null) throw new MutationTargetValidationException("The selected map was not present in the campaign snapshot.");
             if (zone.Initiative is null) throw new MutationTargetValidationException("The selected map has no initiative list in the campaign snapshot.");
 
-            var frames = new MapToolFrameStream(stream);
+            var frames = new MapToolFrameStream(stream, messageLimits);
             using var initialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             initialDeadline.CancelAfter(verifyFor);
             latestZone = await RefreshZoneAsync(zone.Id, initialDeadline.Token);
@@ -817,7 +825,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                 return new TokenPropertyResult(cache, request, false, true, false, exists, currentValue);
             }
 
-            var frames = new MapToolFrameStream(client.GetStream());
+            var frames = new MapToolFrameStream(client.GetStream(), messageLimits);
             await frames.WriteAsync(TokenPropertyCommand.Create(zone.Id, token.Id, propertyName, propertyValue).ToByteArray(), cancellationToken);
             commandSent = true;
             diagnostic?.Invoke($"setProperty command sent for map {zone.Id}, token {token.Id}; requesting authoritative map state.");
@@ -937,7 +945,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                 return new TokenMoveResult(cache, request, token.X, token.Y, false, true, false);
             }
 
-            var frames = new MapToolFrameStream(stream);
+            var frames = new MapToolFrameStream(stream, messageLimits);
             await frames.WriteAsync(TokenMovementCommand.Create(zone.Id, token.Id, x, y).ToByteArray(), cancellationToken);
             commandSent = true;
             diagnostic?.Invoke($"Persistent setXY command sent for map {zone.Id}, token {token.Id}, target ({x},{y}); requesting authoritative map state.");
@@ -1079,7 +1087,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
     private async Task WatchMessagesAsync(Stream stream, string username, CampaignStateCache cache,
         Action<string> onStateChange, Action<string> onUnhandled, CancellationToken cancellationToken)
     {
-        var frames = new MapToolFrameStream(stream);
+        var frames = new MapToolFrameStream(stream, messageLimits);
         using var heartbeat = new PeriodicTimer(TimeSpan.FromSeconds(20));
         var receive = CampaignSnapshotReader.ReadMessageAsync(frames, cancellationToken);
         var tick = heartbeat.WaitForNextTickAsync(cancellationToken).AsTask();
@@ -1166,7 +1174,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
         string fingerprint, CancellationToken cancellationToken, bool receiveSnapshot = true,
         TimeSpan? snapshotTimeout = null)
     {
-        var frames = new MapToolFrameStream(stream);
+        var frames = new MapToolFrameStream(stream, messageLimits);
         using var authenticationDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         authenticationDeadline.CancelAfter(TimeSpan.FromSeconds(30));
         try
@@ -1208,7 +1216,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
         if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(snapshotTimeout));
         using var snapshotDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         snapshotDeadline.CancelAfter(timeout);
-        var snapshotFrames = new MapToolFrameStream(stream);
+        var snapshotFrames = new MapToolFrameStream(stream, messageLimits);
         var reader = new CampaignSnapshotReader(snapshotFrames, diagnostic);
         try
         {

@@ -123,6 +123,53 @@ Package versions and resolved dependencies are pinned in the project files and
 vendored schemas. `Grpc.Tools` is a build-time dependency; the client does not
 use gRPC. NuGet packages are restored to the ignored `.packages/` directory.
 
+## Message size limits
+
+MapTool 1.18.9 uses a four-byte big-endian compressed frame length followed by
+Zstandard data. Its [`ConnectionSuccessfulMsg`](third_party/maptool/1.18.9/proto/handshake.proto)
+includes game data and add-on
+library metadata as well as the assigned role. A PF2E framework development
+campaign produced an authentication response of approximately 8.1 MiB compressed
+and a declared 53 MiB protobuf body, exceeding the original 16 MiB decompression
+limit. The client now uses independent limits throughout authentication,
+snapshots, watch mode and mutations:
+
+| Limit | Default | Console option |
+| --- | --- | --- |
+| Compressed frame | 64 MiB | `--max-compressed-mib` |
+| Decompressed message | 128 MiB | `--max-decompressed-mib` |
+
+These defaults provide headroom for larger native campaign and game data
+messages. Both options accept whole MiB values from 1 to 256 and apply per
+connection, including outgoing payload checks. For example, append
+`--max-compressed-mib 96 --max-decompressed-mib 192` to a console command if
+the campaign requires larger limits. Library callers can pass a
+`MapToolMessageLimits` instance with byte values to `MapToolSession` or
+`MapToolFrameStream`. The existing explicit single-limit frame constructor
+continues to apply its supplied limit to both sizes. The authentication and
+snapshot timeout defaults are unchanged.
+
+The client rejects oversized compressed lengths before allocating the frame
+body and checks decompressed size incrementally before expanding the output
+buffer. Size failures identify the applicable limit and observed or declared
+size without including payload contents. These are per-message resource limits,
+not a total process memory budget. Compressed buffers, decoder working memory,
+decompressed buffers and protobuf objects may coexist, and parsing large
+campaigns can consume considerably more memory than their serialized size.
+Larger overrides increase resource exhaustion exposure, particularly when
+multiple sessions operate concurrently. Use limits appropriate to trusted
+development servers and available memory.
+
+Validation of this correction completed a Release solution build with zero
+warnings or errors and passed all 261 automated regression tests. Synthetic
+fixtures cover a successful authentication response above the former 16 MiB
+limit, independent limits and exact boundaries, rejection diagnostics and
+configuration validation. With the new defaults, a read-only snapshot of the
+PF2E development campaign authenticated as GM, received `SetCampaignMsg`,
+enumerated one map with zero tokens and closed cleanly (exit code 0). Nonempty
+token enumeration in that campaign remains unverified. No live mutations or
+owner GUI verification were performed for this correction.
+
 ## Console examples
 
 All commands use `MAPTOOL_GM_PASSWORD` from the current process environment

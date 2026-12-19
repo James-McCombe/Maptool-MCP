@@ -6,17 +6,22 @@ namespace MapTool.Protocol.Transport;
 /// <summary>A non-owning stream adapter: 4-byte big-endian length, then Zstandard data.</summary>
 public sealed class MapToolFrameStream
 {
-    // Milestone 1 only consumes handshake data, not a potentially much larger campaign.
-    public const int DefaultMaximumMessageBytes = 16 * 1024 * 1024;
+    public const int DefaultMaximumMessageBytes = MapToolMessageLimits.DefaultDecompressedBytes;
     private readonly Stream stream;
-    private readonly int maximumMessageBytes;
+    private readonly MapToolMessageLimits limits;
 
-    public MapToolFrameStream(Stream stream, int maximumMessageBytes = DefaultMaximumMessageBytes)
+    public MapToolFrameStream(Stream stream) : this(stream, new MapToolMessageLimits()) { }
+
+    // Preserve callers that explicitly use a single limit for both sizes.
+    public MapToolFrameStream(Stream stream, int maximumMessageBytes)
+        : this(stream, new MapToolMessageLimits(maximumMessageBytes, maximumMessageBytes)) { }
+
+    public MapToolFrameStream(Stream stream, MapToolMessageLimits limits)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumMessageBytes);
+        ArgumentNullException.ThrowIfNull(limits);
         this.stream = stream;
-        this.maximumMessageBytes = maximumMessageBytes;
+        this.limits = limits;
     }
 
     public Task WriteAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
@@ -24,11 +29,11 @@ public sealed class MapToolFrameStream
 
     internal async Task WriteAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken, Action? onWriteStarting)
     {
-        if (payload.Length > maximumMessageBytes)
-            throw new InvalidDataException("Outgoing message exceeds the handshake size limit.");
+        if (payload.Length > limits.DecompressedBytes)
+            throw new MessageSizeLimitException("Outgoing uncompressed message", limits.DecompressedBytes, payload.Length);
         var compressed = ZstandardCodec.Compress(payload.Span);
-        if (compressed.Length > maximumMessageBytes)
-            throw new InvalidDataException("Compressed message exceeds the handshake size limit.");
+        if (compressed.Length > limits.CompressedBytes)
+            throw new MessageSizeLimitException("Outgoing compressed frame", limits.CompressedBytes, compressed.Length);
         var header = new byte[4];
         BinaryPrimitives.WriteInt32BigEndian(header, compressed.Length);
         cancellationToken.ThrowIfCancellationRequested();
@@ -43,11 +48,13 @@ public sealed class MapToolFrameStream
         var header = new byte[4];
         await stream.ReadExactlyAsync(header, cancellationToken);
         var length = BinaryPrimitives.ReadInt32BigEndian(header);
-        if (length <= 0 || length > maximumMessageBytes)
-            throw new InvalidDataException("Received an invalid or oversized handshake frame length.");
+        if (length <= 0)
+            throw new InvalidDataException("Received an invalid frame length.");
+        if (length > limits.CompressedBytes)
+            throw new MessageSizeLimitException("Incoming compressed frame (declared)", limits.CompressedBytes, length);
         var compressed = new byte[length];
         await stream.ReadExactlyAsync(compressed, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        return ZstandardCodec.Decompress(compressed, maximumMessageBytes);
+        return ZstandardCodec.Decompress(compressed, limits.DecompressedBytes);
     }
 }

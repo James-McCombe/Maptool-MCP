@@ -92,7 +92,7 @@ public sealed class FrameTests
     [TestMethod]
     public async Task InvalidLengthsAndTruncatedFramesAreRejected()
     {
-        foreach (var length in new[] { 0, -1, 1025 })
+        foreach (var length in new[] { 0, -1 })
         {
             var header = new byte[4];
             BinaryPrimitives.WriteInt32BigEndian(header, length);
@@ -110,9 +110,58 @@ public sealed class FrameTests
     public void DecompressedSizeLimitAndCorruptCompressionAreRejected()
     {
         var compressed = ZstandardCodec.Compress(new byte[10000]);
-        Assert.Throws<InvalidDataException>(() => ZstandardCodec.Decompress(compressed, 100));
+        Assert.Throws<MessageSizeLimitException>(() => ZstandardCodec.Decompress(compressed, 100));
         Assert.Throws<ZstdException>(() => ZstandardCodec.Decompress(new byte[] { 1, 2, 3, 4, 5 }, 100));
         Assert.Throws<EndOfStreamException>(() => ZstandardCodec.Decompress(compressed[..^1], 20000));
+    }
+
+    [TestMethod]
+    public async Task IndependentLimitsAcceptExactBoundariesAndRejectOneByteOver()
+    {
+        var payload = new byte[10000];
+        using var wire = new MemoryStream();
+        await new MapToolFrameStream(wire).WriteAsync(payload);
+        var compressedLength = (int)wire.Length - 4;
+        wire.Position = 0;
+        CollectionAssert.AreEqual(payload, await new MapToolFrameStream(wire,
+            new MapToolMessageLimits(compressedLength, payload.Length)).ReadAsync());
+
+        wire.Position = 0;
+        var compressed = await Assert.ThrowsAsync<MessageSizeLimitException>(() => new MapToolFrameStream(wire,
+            new MapToolMessageLimits(compressedLength - 1, payload.Length)).ReadAsync());
+        Assert.AreEqual(4L, wire.Position, "Reject the header before allocating or reading the body.");
+        Assert.AreEqual(compressedLength - 1, compressed.LimitBytes);
+        Assert.AreEqual((long)compressedLength, compressed.ObservedBytes);
+
+        wire.Position = 0;
+        var decompressed = await Assert.ThrowsAsync<MessageSizeLimitException>(() => new MapToolFrameStream(wire,
+            new MapToolMessageLimits(compressedLength, payload.Length - 1)).ReadAsync());
+        Assert.AreEqual(payload.Length - 1, decompressed.LimitBytes);
+        Assert.AreEqual((long)payload.Length, decompressed.ObservedBytes);
+        foreach (var authenticated in new[] { false, true })
+        {
+            StringAssert.Contains(MapTool.ConsoleApp.OperationFailureDiagnostics.Describe(compressed, authenticated, false), "Incoming compressed frame");
+            StringAssert.Contains(MapTool.ConsoleApp.OperationFailureDiagnostics.Describe(decompressed, authenticated, false), "Incoming decompressed message");
+        }
+        var wrapped = new MapToolSession.MapToolConnectionLostException("untrusted", decompressed);
+        var diagnostic = MapTool.ConsoleApp.OperationFailureDiagnostics.Describe(wrapped, true, true);
+        StringAssert.Contains(diagnostic, "Reconcile authoritative state before retrying");
+        StringAssert.Contains(diagnostic, "Incoming decompressed message");
+        Assert.IsFalse(diagnostic.Contains("untrusted"));
+        StringAssert.Contains(MapTool.ConsoleApp.OperationFailureDiagnostics.Describe(new InitiativeRefreshException(compressed), true, true), "No mutation was sent");
+    }
+
+    [TestMethod]
+    public void InvalidMessageLimitsAreRejected()
+    {
+        foreach (var invalid in new[] { 0, -1, MapToolMessageLimits.MaximumSupportedBytes + 1, int.MaxValue })
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => new MapToolMessageLimits(invalid, 1));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new MapToolMessageLimits(1, invalid));
+        }
+        var maximum = new MapToolMessageLimits(MapToolMessageLimits.MaximumSupportedBytes, 1);
+        Assert.AreEqual(MapToolMessageLimits.MaximumSupportedBytes, maximum.CompressedBytes);
+        Assert.AreEqual(1, maximum.DecompressedBytes);
     }
 
     [TestMethod]

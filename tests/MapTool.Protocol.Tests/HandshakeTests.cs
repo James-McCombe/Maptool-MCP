@@ -50,6 +50,72 @@ public sealed class HandshakeTests
     }
 
     [TestMethod]
+    public async Task LargeGameDataAuthenticationResponseSucceedsWithDefaultLimits()
+    {
+        var authenticated = false;
+        var gameData = new GameDataDto { Type = "synthetic", Namespace = "fixture" };
+        gameData.Values.Add(new GameDataValueDto { Name = "large", StringValue = new string('x', 17 * 1024 * 1024) });
+        var store = new DataStoreDto();
+        store.Data.Add(gameData);
+        var response = new HandshakeMsg
+        {
+            ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm, GameDataDto = store }
+        };
+        Assert.IsTrue(response.CalculateSize() > 16 * 1024 * 1024);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await ReadAsync(frames, token);
+            await SendChallengeAsync(frames, token);
+            await ReadAsync(frames, token);
+            await frames.WriteAsync(response.ToByteArray(), token);
+            await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg
+            {
+                Campaign = new CampaignDto { Id = "synthetic-campaign" }
+            }}.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async (port, token) =>
+        {
+            var session = new MapToolSession();
+            session.Authenticated += () => authenticated = true;
+            var campaign = await session.AuthenticateGmAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, token);
+            Assert.AreEqual("synthetic-campaign", campaign!.Id);
+        });
+        Assert.IsTrue(authenticated);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ConfiguredLimitAppliesDuringAuthenticationAndSnapshot(bool snapshot)
+    {
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await ReadAsync(frames, token);
+            await SendChallengeAsync(frames, token);
+            await ReadAsync(frames, token);
+            var success = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm };
+            if (!snapshot) success.GameDataDto = new DataStoreDto { DataStoreType = new string('x', 4096) };
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = success }.ToByteArray(), token);
+            if (snapshot)
+                await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg
+                {
+                    Campaign = new CampaignDto { Name = new string('x', 4096) }
+                }}.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async (port, token) =>
+        {
+            var authenticated = false;
+            var session = new MapToolSession(null, new MapToolMessageLimits(1024, 2048));
+            session.Authenticated += () => authenticated = true;
+            var error = await Assert.ThrowsAsync<MessageSizeLimitException>(() => session.AuthenticateGmAsync(
+                "127.0.0.1", port, "MCP-GM", AuthenticationTests.Fixtures.Vectors[0].Password, token));
+            Assert.AreEqual(2048, error.LimitBytes);
+            Assert.AreEqual(snapshot, authenticated);
+        });
+    }
+
+    [TestMethod]
     public async Task PlayerRoleIsNotReportedAsGmSuccess()
     {
         await AssertPostChallengeFailureAsync(new HandshakeMsg

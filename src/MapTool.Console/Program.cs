@@ -3,6 +3,7 @@ using System.Text;
 using MapTool.Protocol;
 using Maptool;
 using MapTool.Protocol.Snapshots;
+using MapTool.Protocol.Transport;
 using MapTool.ConsoleApp;
 
 if (args.Length == 1 && args[0] is "--help" or "-h")
@@ -11,6 +12,9 @@ if (args.Length == 1 && args[0] is "--help" or "-h")
     return 0;
 }
 var snapshotTimeoutSeconds = 30;
+const int MiB = 1024 * 1024;
+var compressedLimitMiB = MapToolMessageLimits.DefaultCompressedBytes / MiB;
+var decompressedLimitMiB = MapToolMessageLimits.DefaultDecompressedBytes / MiB;
 var authOnly = false;
 var watch = false;
 var moveToken = false;
@@ -95,6 +99,12 @@ for (var i = 0; i < args.Length; i++)
         case "--sort-initiative": sortInitiative = true; break;
         case "--move-initiative-entry": moveInitiativeEntry = true; break;
         case "--set-initiative-holding": setInitiativeHolding = true; break;
+        case "--max-compressed-mib" when i + 1 < args.Length:
+            valid &= int.TryParse(args[++i], out compressedLimitMiB) && compressedLimitMiB is > 0 and <= MapToolMessageLimits.MaximumSupportedBytes / MiB;
+            break;
+        case "--max-decompressed-mib" when i + 1 < args.Length:
+            valid &= int.TryParse(args[++i], out decompressedLimitMiB) && decompressedLimitMiB is > 0 and <= MapToolMessageLimits.MaximumSupportedBytes / MiB;
+            break;
         case "--snapshot-timeout" when i + 1 < args.Length:
             valid &= int.TryParse(args[++i], out snapshotTimeoutSeconds) && snapshotTimeoutSeconds is > 0 and <= 3600;
             break;
@@ -143,7 +153,8 @@ Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancelled.Cancel(); };
 try
 {
     var password = PasswordResolver.Resolve(environmentPassword, () => ReadPassword(cancelled.Token));
-    var session = new MapToolSession(message => Console.Error.WriteLine($"[{DateTimeOffset.Now:HH:mm:ss}] {message}"));
+    var limits = new MapToolMessageLimits(compressedLimitMiB * MiB, decompressedLimitMiB * MiB);
+    var session = new MapToolSession(message => Console.Error.WriteLine($"[{DateTimeOffset.Now:HH:mm:ss}] {message}"), limits);
     session.Authenticated += () => authenticated = true;
     if (moveToken)
     {
@@ -358,7 +369,7 @@ catch (Exception e)
 }
 
 static void PrintUsage() => Console.Error.WriteLine(
-    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--auth-only | --watch | --advance-initiative --map-id <id> | --sort-initiative --map-id <id> [--sort-direction descending|ascending] | --move-initiative-entry --map-id <id> --entry-index <index> --direction up|down | --set-initiative-holding --map-id <id> --entry-index <index> --holding true|false | --add-to-initiative --map-id <id> --token-id <id> --initiative-value <value> | --set-initiative-value --map-id <id> --token-id <id> --initiative-value <value> | --remove-from-initiative --map-id <id> --token-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
+    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--max-compressed-mib <1-256>] [--max-decompressed-mib <1-256>] [--auth-only | --watch | --advance-initiative --map-id <id> | --sort-initiative --map-id <id> [--sort-direction descending|ascending] | --move-initiative-entry --map-id <id> --entry-index <index> --direction up|down | --set-initiative-holding --map-id <id> --entry-index <index> --holding true|false | --add-to-initiative --map-id <id> --token-id <id> --initiative-value <value> | --set-initiative-value --map-id <id> --token-id <id> --initiative-value <value> | --remove-from-initiative --map-id <id> --token-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
     "Set MAPTOOL_GM_PASSWORD in the process environment or enter the GM password interactively. Snapshot mode is default; --auth-only preserves authentication mode; --watch monitors supported changes; mutation modes request confirmation then verify authoritative server state.");
 
 static string ReadPassword(CancellationToken cancellationToken)

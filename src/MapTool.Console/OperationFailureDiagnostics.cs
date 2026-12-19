@@ -2,6 +2,7 @@
 using System.Net.Sockets;
 using MapTool.Protocol;
 using MapTool.Protocol.Authentication;
+using MapTool.Protocol.Transport;
 
 namespace MapTool.ConsoleApp;
 
@@ -13,7 +14,7 @@ public static class OperationFailureDiagnostics
 
     public static string Describe(Exception error, bool authenticated, bool initiativeOperation)
     {
-        return error switch
+        var diagnostic = error switch
         {
             InitiativeMutationInterruptedException interrupted =>
                 (interrupted.WriteInProgress
@@ -42,6 +43,7 @@ public static class OperationFailureDiagnostics
             EndOfStreamException => authenticated
                 ? "The server closed the connection after authentication while the operation was in progress."
                 : "The server closed the connection before authentication completed.",
+            MessageSizeLimitException size => size.Message,
             IOException or InvalidDataException => authenticated
                 ? "The connection or message framing failed after authentication while the operation was in progress."
                 : "The connection or message framing failed before authentication completed.",
@@ -49,5 +51,10 @@ public static class OperationFailureDiagnostics
                 ? "The operation failed after authentication because of a local or protocol error."
                 : "Authentication could not complete because of a local or protocol error."
         };
+        // Retain the refresh/mutation failure classification while exposing only known size metadata.
+        if (error is InitiativeRefreshException or MapToolSession.MapToolConnectionLostException &&
+            error.InnerException is MessageSizeLimitException sizeFailure)
+            diagnostic += $" {sizeFailure.Message}";
+        return diagnostic;
     }
 }
