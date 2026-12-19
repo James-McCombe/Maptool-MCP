@@ -176,9 +176,13 @@ public sealed class CampaignStateCache(CampaignDto campaign)
         var initiative = zone?.Initiative;
         if (zone is null || initiative is null) return $"Map {message.ZoneGuid}, token {message.TokenGuid}: initiative update ignored because no list is cached.";
         var index = message.Index;
-        if (index < 0 || index >= initiative.Tokens.Count || initiative.Tokens[index].TokenId != message.TokenGuid)
+        if (index < 0 || index >= initiative.Tokens.Count)
+            return $"Map {zone.Id}, token {message.TokenGuid}: initiative update ignored because index {index} is out of range.";
+        if (!string.Equals(initiative.Tokens[index].TokenId, message.TokenGuid, StringComparison.OrdinalIgnoreCase))
         {
-            var matches = initiative.Tokens.Select((entry, i) => (entry, i)).Where(pair => pair.entry.TokenId == message.TokenGuid).Select(pair => pair.i).ToArray();
+            var matches = initiative.Tokens.Select((entry, i) => (entry, i))
+                .Where(pair => string.Equals(pair.entry.TokenId, message.TokenGuid, StringComparison.OrdinalIgnoreCase))
+                .Select(pair => pair.i).ToArray();
             if (matches.Length != 1) return $"Map {zone.Id}, token {message.TokenGuid}: initiative update ignored because entry identity is ambiguous or missing.";
             index = matches[0];
         }

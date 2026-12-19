@@ -24,10 +24,13 @@ Each stage should provide independently useful functionality.
 
 ### Initiative Management
 
-- [x] 4.3.3 - Initiative value editing, including fractional values (completed and owner live protocol validated).
-- [x] 4.3.4a - Initiative sorting (implemented and owner live protocol validated).
-- [x] 4.3.4b - Manual initiative reordering (implemented and owner live protocol validated).
-- [ ] 4.3.5 — Holding state management.
+- [x] Milestone 4.3 - Initiative management complete; 256 automated regression tests passed, Release build passed with zero warnings or errors, and final controlled live protocol regression passed 15/15 operations with the original initiative state restored.
+- [x] 4.3.1 - Initiative advancement.
+- [x] 4.3.2 - Initiative entry addition and removal.
+- [x] 4.3.3 - Initiative value editing, including fractional values.
+- [x] 4.3.4a - Initiative sorting.
+- [x] 4.3.4b - Manual initiative reordering.
+- [x] 4.3.5 - Holding state management.
 
 #### Initiative Considerations
 
@@ -44,7 +47,7 @@ Holding, Delay and Ready mechanics should be interpreted by the game-system laye
 
 ### Combat Protocol Observation
 
-**Target:** After initiative management (4.3.x), before choosing further outbound combat operations.
+**Target:** Before choosing further outbound combat operations.
 
 - [ ] Extend read-only watch diagnostics as needed to observe incoming message types, timestamps, sequence and decoded payloads, including unsupported messages.
 - [ ] Connect as a GM to a small disposable PF2E framework campaign and observe one or two rounds of ordinary human-run combat.
@@ -53,11 +56,17 @@ Holding, Delay and Ready mechanics should be interpreted by the game-system laye
 - [ ] Investigate whether existing framework macros can be invoked or only their effects observed.
 - [ ] Choose subsequent development priorities from the actual trace rather than a predetermined combat operation list.
 
+During the final 4.3 descending-sort regression, the console logged an
+intermediate initiative round transition from 2 to -1 and back to 2. The final
+authoritative state was correct, but the cause is unverified. If reproduced,
+capture relevant protocol evidence and investigate it as part of this
+observation work.
+
 This is exploratory observation, not a formal PF2E test suite. Keep capture game-system independent, exclude authentication and credentials, and keep raw captures and private campaign data out of Git. Review capture visibility and retention before use.
 
 ## 3. Developer Testing and Configuration
 
-**Target:** After Milestone 4.3.x.
+**Target:** Future developer workflow improvements.
 
 ### Local Development Configuration
 
@@ -92,12 +101,12 @@ Development and normal gaming environments may use different hosts, campaigns an
 
 ### Codex-Assisted Live Testing
 
-- [ ] Investigate Codex executing the console application against a running development MapTool server.
-- [ ] Allow the owner to observe changes in the MapTool GUI.
-- [ ] Investigate interactive terminal input and owner approval capabilities.
-- [ ] Preserve explicit human authorization for campaign mutations.
-- [ ] Allow Codex to collect authoritative verification results.
-- [ ] Reduce manual copying of commands and console output.
+- [x] Establish Codex execution of the existing console application against the running development MapTool server.
+- [x] Support owner observation of live changes in the MapTool GUI.
+- [x] Verify interactive terminal confirmation and owner-scoped mutation authorization.
+- [x] Preserve explicit human authorization for campaign mutations.
+- [x] Collect authoritative baseline and result snapshots.
+- [x] Report protocol results separately from owner GUI observation.
 
 Command execution approval and campaign mutation approval are separate responsibilities.
 
@@ -168,6 +177,7 @@ Keep framework-specific behaviour outside the generic protocol library.
 
 ### Campaign Synchronization
 
+- [ ] Support persistent bidirectional MapTool sessions that authenticate once and maintain a connection across multiple commands. Combine continuous incoming-message processing with outbound operations, maintain synchronized campaign state, and coordinate mutation execution with authoritative verification. Handle disconnection, stale state and uncertain outcomes while retaining the existing one-shot console commands.
 - [ ] Expand supported incoming campaign update messages as needed.
 - [ ] Investigate currently unsupported message types.
 - [ ] Improve cache reconciliation and recovery.

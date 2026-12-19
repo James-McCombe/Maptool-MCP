@@ -19,7 +19,10 @@ public sealed class MapToolFrameStream
         this.maximumMessageBytes = maximumMessageBytes;
     }
 
-    public async Task WriteAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+    public Task WriteAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+        => WriteAsync(payload, cancellationToken, null);
+
+    internal async Task WriteAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken, Action? onWriteStarting)
     {
         if (payload.Length > maximumMessageBytes)
             throw new InvalidDataException("Outgoing message exceeds the handshake size limit.");
@@ -28,6 +31,8 @@ public sealed class MapToolFrameStream
             throw new InvalidDataException("Compressed message exceeds the handshake size limit.");
         var header = new byte[4];
         BinaryPrimitives.WriteInt32BigEndian(header, compressed.Length);
+        cancellationToken.ThrowIfCancellationRequested();
+        onWriteStarting?.Invoke();
         await stream.WriteAsync(header, cancellationToken);
         await stream.WriteAsync(compressed, cancellationToken);
         await stream.FlushAsync(cancellationToken);

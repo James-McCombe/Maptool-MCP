@@ -24,10 +24,10 @@ internal static class PasswordChallenge
         string username, string password, UseAuthTypeMsg request, byte[] responseIv)
     {
         if (request.AuthType != AuthTypeEnum.SharedPassword)
-            throw new MapToolAuthenticationException("Only standard role-password authentication is supported.");
+            throw MapToolAuthenticationException.FromProtocol("Only standard role-password authentication is supported.");
         if (request.Salt.IsEmpty || request.Iv.Length != 16 || responseIv.Length != 16 ||
             request.Challenge.Count is < 1 or > 2)
-            throw new MapToolAuthenticationException("The server sent invalid password-challenge parameters.");
+            throw MapToolAuthenticationException.FromProtocol("The server sent invalid password-challenge parameters.");
 
         var key = Rfc2898DeriveBytes.Pbkdf2(password, request.Salt.Span, 2000, HashAlgorithmName.SHA1, 16);
         try
@@ -72,7 +72,7 @@ internal static class PasswordChallenge
                 }
                 finally { CryptographicOperations.ZeroMemory(plaintext); }
             }
-            throw new MapToolAuthenticationException("The password did not match a server challenge.");
+            throw MapToolAuthenticationException.FromProtocol("The password did not match a server challenge.");
         }
         finally { CryptographicOperations.ZeroMemory(key); }
     }

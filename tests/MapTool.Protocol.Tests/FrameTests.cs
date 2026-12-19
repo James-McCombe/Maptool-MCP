@@ -130,4 +130,48 @@ public sealed class FrameTests
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
             => base.ReadAsync(buffer[..Math.Min(fragmentSize, buffer.Length)], cancellationToken);
     }
+
+    [TestMethod]
+    public async Task InitiativeMutationInterruptedDuringFrameWriteReportsUncertainDelivery()
+    {
+        using var caller = new CancellationTokenSource();
+        using var stream = new CancelAfterHeaderStream(caller);
+        var transmission = new InitiativeMutationTransmission();
+        var message = new Maptool.Message { UpdateInitiativeMsg = new Maptool.UpdateInitiativeMsg
+        {
+            List = new Maptool.InitiativeListDto { ZoneId = "map-a" }
+        }};
+        var error = await Assert.ThrowsAsync<InitiativeMutationInterruptedException>(() =>
+            transmission.WriteAsync(new MapToolFrameStream(stream), message, caller.Token));
+        Assert.AreEqual(4L, stream.Length);
+        Assert.AreEqual(0, error.CompletedWrites);
+        Assert.IsTrue(error.WriteInProgress);
+        Assert.IsTrue(transmission.MayHaveTransmitted);
+        var diagnostic = MapTool.ConsoleApp.OperationFailureDiagnostics.Describe(error, authenticated: true, initiativeOperation: true);
+        StringAssert.Contains(diagnostic, "Delivery of the current frame is uncertain");
+        StringAssert.Contains(diagnostic, "Completed local mutation writes: 0");
+    }
+
+    [TestMethod]
+    public async Task InitiativeMutationCancelledBeforeFrameWriteHasNoUncertainDelivery()
+    {
+        using var caller = new CancellationTokenSource();
+        using var stream = new MemoryStream();
+        caller.Cancel();
+        var transmission = new InitiativeMutationTransmission();
+        var error = await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            transmission.WriteAsync(new MapToolFrameStream(stream), new Maptool.Message(), caller.Token));
+        Assert.IsFalse(error is InitiativeMutationInterruptedException);
+        Assert.AreEqual(0L, stream.Length);
+        Assert.IsFalse(transmission.MayHaveTransmitted);
+    }
+
+    private sealed class CancelAfterHeaderStream(CancellationTokenSource caller) : MemoryStream
+    {
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await base.WriteAsync(buffer, cancellationToken);
+            caller.Cancel();
+        }
+    }
 }

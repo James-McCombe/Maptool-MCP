@@ -12,6 +12,141 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
 {
     public const string SupportedVersion = "1.18.9";
 
+    public event Action? Authenticated;
+
+    private static bool HasMapToken(ZoneDto zone, string tokenId)
+        => zone.Tokens.Any(token => string.Equals(token.Id, tokenId, StringComparison.OrdinalIgnoreCase));
+
+    // An inactive index or an adjacent index beyond the list boundary has no token target.
+    private static bool HasInitiativeTokenAt(ZoneDto zone, int index)
+        => index < 0 || index >= zone.Initiative.Tokens.Count ||
+            HasMapToken(zone, zone.Initiative.Tokens[index].TokenId);
+
+    /// <summary>Sets holding for one initiative occurrence and verifies the authoritative list.</summary>
+    public async Task<InitiativeHoldingResult> SetInitiativeHoldingAsync(string host, int port, string username, string password,
+        string mapId, int entryIndex, bool holding,
+        Func<InitiativeHoldingConfirmation, CancellationToken, Task<bool>> confirm,
+        CancellationToken cancellationToken = default, TimeSpan? snapshotTimeout = null,
+        TimeSpan? verificationTimeout = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentNullException.ThrowIfNull(password);
+        ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
+        ArgumentNullException.ThrowIfNull(confirm);
+        if (entryIndex < 0) throw new ArgumentOutOfRangeException(nameof(entryIndex));
+        if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+        var verifyFor = verificationTimeout ?? TimeSpan.FromSeconds(10);
+        if (verifyFor <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(verificationTimeout));
+
+        var fingerprint = ClientIdentity.CreateEphemeralFingerprint();
+        using var client = new TcpClient { NoDelay = true };
+        var transmission = new InitiativeMutationTransmission();
+        var refreshing = false;
+        CampaignStateCache? cache = null;
+        InitiativeListDto? expected = null;
+        InitiativeHoldingConfirmation? request = null;
+        try
+        {
+            await client.ConnectAsync(host, port, cancellationToken);
+            var stream = client.GetStream();
+            var campaign = await AuthenticateAsync(stream, username, password, fingerprint,
+                cancellationToken, receiveSnapshot: true, snapshotTimeout);
+            if (campaign is null) throw new InvalidDataException("No campaign snapshot was returned.");
+            cache = new CampaignStateCache(campaign);
+            var zone = cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase));
+            if (zone is null) throw new MutationTargetValidationException("The selected map was not present in the campaign snapshot.");
+            if (zone.Initiative is null) throw new MutationTargetValidationException("The selected map has no initiative list in the campaign snapshot.");
+            if (entryIndex >= zone.Initiative.Tokens.Count)
+                throw new ArgumentOutOfRangeException(nameof(entryIndex), "The entry index is outside the initiative list.");
+
+            var frames = new MapToolFrameStream(stream);
+            using var initialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            initialDeadline.CancelAfter(verifyFor);
+            var latestZone = await RefreshZoneAsync(zone.Id, initialDeadline.Token);
+            initialDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
+            if (latestZone.Initiative is null) throw new MutationTargetValidationException("The selected map has no authoritative initiative list.");
+            if (!string.Equals(latestZone.Initiative.ZoneId, latestZone.Id, StringComparison.OrdinalIgnoreCase))
+                throw new MutationTargetValidationException("The authoritative initiative list belongs to a different map.");
+            var baseline = latestZone.Initiative.Clone();
+            if (entryIndex >= baseline.Tokens.Count)
+                throw new MutationTargetValidationException("The requested initiative entry index no longer exists in the authoritative list.");
+            if (!HasMapToken(latestZone, baseline.Tokens[entryIndex].TokenId))
+                throw new MutationTargetValidationException("A required initiative target token is missing from the authoritative map.");
+            expected = InitiativeHoldingManagement.SetHolding(baseline, entryIndex, holding);
+            request = CreateRequest(latestZone, baseline, expected);
+            if (InitiativeEntryManagement.Equivalent(baseline, expected))
+                return new InitiativeHoldingResult(cache, request, true, false, false, true, false);
+            if (!await confirm(request, cancellationToken))
+                return new InitiativeHoldingResult(cache, request, false, true, false, false, false);
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(verifyFor);
+            latestZone = await RefreshZoneAsync(zone.Id, deadline.Token);
+            if (latestZone.Initiative is null ||
+                !string.Equals(latestZone.Initiative.ZoneId, latestZone.Id, StringComparison.OrdinalIgnoreCase) ||
+                !InitiativeEntryManagement.Equivalent(baseline, latestZone.Initiative) ||
+                !HasMapToken(latestZone, baseline.Tokens[entryIndex].TokenId))
+                return new InitiativeHoldingResult(cache, request, false, false, false, false, true);
+
+            expected = InitiativeHoldingManagement.SetHolding(latestZone.Initiative, entryIndex, holding);
+            if (InitiativeEntryManagement.Equivalent(latestZone.Initiative, expected))
+                return new InitiativeHoldingResult(cache, request, true, false, false, true, false);
+            var message = InitiativeHoldingManagement.CreateUpdate(zone.Id, latestZone.Initiative, entryIndex, holding);
+            await transmission.WriteAsync(frames, message, deadline.Token);
+            while (true)
+            {
+                latestZone = await RefreshZoneAsync(zone.Id, deadline.Token);
+                if (latestZone.Initiative is not null && InitiativeEntryManagement.Equivalent(expected, latestZone.Initiative))
+                    return new InitiativeHoldingResult(cache, request, true, false, true, false, false);
+                await Task.Delay(TimeSpan.FromMilliseconds(200), deadline.Token);
+            }
+
+            InitiativeHoldingConfirmation CreateRequest(ZoneDto sourceZone, InitiativeListDto current, InitiativeListDto next)
+                => new(sourceZone.Id, sourceZone.Name, entryIndex, holding, current.Clone(), next.Clone(),
+                    InitiativeEntryManagement.ActiveTokenName(sourceZone, current), InitiativeEntryManagement.ActiveTokenName(sourceZone, next),
+                    sourceZone.Tokens.Select(t => t.Clone()).ToArray());
+
+            async Task<ZoneDto> RefreshZoneAsync(string id, CancellationToken refreshToken)
+            {
+                refreshing = true;
+                await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = id } }.ToByteArray(), refreshToken);
+                while (true)
+                {
+                    var message = await CampaignSnapshotReader.ReadMessageAsync(frames, refreshToken);
+                    if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg && message.PutZoneMsg.Zone is null)
+                        throw new InvalidDataException("Authoritative map refresh returned a PutZoneMsg without a zone.");
+                    if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg && string.Equals(message.PutZoneMsg.Zone.Id, id, StringComparison.OrdinalIgnoreCase))
+                    { cache.Apply(message); refreshing = false; return message.PutZoneMsg.Zone; }
+                    var change = cache.Apply(message); if (change is not null) diagnostic?.Invoke(change);
+                }
+            }
+        }
+        catch (InitiativeMutationInterruptedException) { throw; }
+        catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested && transmission.MayHaveTransmitted)
+        { throw new InitiativeMutationInterruptedException(transmission.CompletedWrites, transmission.WriteInProgress, e); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) when (transmission.CompletedWrites > 0 && cache is not null && request is not null)
+        { return new InitiativeHoldingResult(cache, request, false, false, true, false, false); }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        { throw new InitiativeRefreshTimeoutException(verifyFor); }
+        catch (EndOfStreamException e) when (transmission.MayHaveTransmitted)
+        { throw new MapToolConnectionLostException("The server disconnected before initiative holding could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (IOException e) when (transmission.MayHaveTransmitted)
+        { throw new MapToolConnectionLostException("The connection was lost before initiative holding could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (SocketException e) when (transmission.MayHaveTransmitted)
+        { throw new MapToolConnectionLostException("The connection was lost before initiative holding could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (Exception e) when (transmission.MayHaveTransmitted && e is (InvalidDataException or ZstdSharp.ZstdException))
+        { throw new MapToolConnectionLostException("Authoritative initiative verification failed; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (Exception e) when (refreshing && e is (IOException or SocketException or InvalidDataException or ZstdSharp.ZstdException))
+        { throw new InitiativeRefreshException(e); }
+        finally
+        {
+            try { client.Client.Shutdown(SocketShutdown.Both); } catch (SocketException) { } catch (ObjectDisposedException) { }
+            client.Dispose();
+        }
+    }
+
     /// <summary>Moves one initiative entry by one position using MapTool 1.18.9 semantics.</summary>
     public async Task<InitiativeMoveResult> MoveInitiativeEntryAsync(string host, int port, string username, string password,
         string mapId, int entryIndex, InitiativeMoveDirection direction,
@@ -31,7 +166,8 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
 
         var fingerprint = ClientIdentity.CreateEphemeralFingerprint();
         using var client = new TcpClient { NoDelay = true };
-        var commandSent = false;
+        var transmission = new InitiativeMutationTransmission();
+        var refreshing = false;
         CampaignStateCache? cache = null;
         InitiativeListDto? expected = null;
         InitiativeMoveConfirmation? request = null;
@@ -45,19 +181,25 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             if (campaign is null) throw new InvalidDataException("No campaign snapshot was returned.");
             cache = new CampaignStateCache(campaign);
             var zone = cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase));
-            if (zone is null) throw new InvalidOperationException($"Map ID '{mapId}' was not present in the campaign snapshot.");
-            if (zone.Initiative is null) throw new InvalidOperationException($"Map '{zone.Name}' has no initiative list in the campaign snapshot.");
+            if (zone is null) throw new MutationTargetValidationException("The selected map was not present in the campaign snapshot.");
+            if (zone.Initiative is null) throw new MutationTargetValidationException("The selected map has no initiative list in the campaign snapshot.");
             if (entryIndex < 0 || entryIndex >= zone.Initiative.Tokens.Count)
                 throw new ArgumentOutOfRangeException(nameof(entryIndex), "The entry index is outside the initiative list.");
 
             var frames = new MapToolFrameStream(stream);
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(verifyFor);
-            latestZone = await RefreshZoneAsync(zone.Id);
-            if (latestZone.Initiative is null) throw new InvalidOperationException($"Map '{zone.Name}' has no authoritative initiative list.");
+            using var initialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            initialDeadline.CancelAfter(verifyFor);
+            latestZone = await RefreshZoneAsync(zone.Id, initialDeadline.Token);
+            initialDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
+            if (latestZone.Initiative is null) throw new MutationTargetValidationException("The selected map has no authoritative initiative list.");
+            if (!string.Equals(latestZone.Initiative.ZoneId, latestZone.Id, StringComparison.OrdinalIgnoreCase))
+                throw new MutationTargetValidationException("The authoritative initiative list belongs to a different map.");
             var baseline = latestZone.Initiative.Clone();
             if (entryIndex >= baseline.Tokens.Count)
-                throw new InvalidOperationException("Initiative changed before the requested entry could be selected.");
+                throw new MutationTargetValidationException("The requested initiative entry index no longer exists in the authoritative list.");
+            if (!HasMapToken(latestZone, baseline.Tokens[entryIndex].TokenId) ||
+                !HasInitiativeTokenAt(latestZone, entryIndex + (direction == InitiativeMoveDirection.Up ? -1 : 1)))
+                throw new MutationTargetValidationException("A required initiative target token is missing from the authoritative map.");
             expected = InitiativeReordering.Move(baseline, entryIndex, direction);
             request = CreateRequest(latestZone, baseline, expected);
             if (InitiativeEntryManagement.Equivalent(baseline, expected))
@@ -65,18 +207,23 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             if (!await confirm(request, cancellationToken))
                 return new InitiativeMoveResult(cache, request, false, true, false, false, false);
 
-            latestZone = await RefreshZoneAsync(zone.Id);
-            if (latestZone.Initiative is null || !InitiativeEntryManagement.Equivalent(baseline, latestZone.Initiative))
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(verifyFor);
+            latestZone = await RefreshZoneAsync(zone.Id, deadline.Token);
+            if (latestZone.Initiative is null ||
+                !string.Equals(latestZone.Initiative.ZoneId, latestZone.Id, StringComparison.OrdinalIgnoreCase) ||
+                !InitiativeEntryManagement.Equivalent(baseline, latestZone.Initiative) ||
+                !HasMapToken(latestZone, baseline.Tokens[entryIndex].TokenId) ||
+                !HasInitiativeTokenAt(latestZone, entryIndex + (direction == InitiativeMoveDirection.Up ? -1 : 1)))
                 return new InitiativeMoveResult(cache, request, false, false, false, false, true);
 
             expected = InitiativeReordering.Move(latestZone.Initiative, entryIndex, direction);
             if (InitiativeEntryManagement.Equivalent(latestZone.Initiative, expected))
                 return new InitiativeMoveResult(cache, request, true, false, false, true, false);
-            await frames.WriteAsync(InitiativeEntryManagement.Create(expected).ToByteArray(), deadline.Token);
-            commandSent = true;
+            await transmission.WriteAsync(frames, InitiativeEntryManagement.Create(expected), deadline.Token);
             while (true)
             {
-                latestZone = await RefreshZoneAsync(zone.Id);
+                latestZone = await RefreshZoneAsync(zone.Id, deadline.Token);
                 if (latestZone.Initiative is not null && InitiativeEntryManagement.Equivalent(expected, latestZone.Initiative))
                     return new InitiativeMoveResult(cache, request, true, false, true, false, false);
                 await Task.Delay(TimeSpan.FromMilliseconds(200), deadline.Token);
@@ -87,29 +234,39 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                     InitiativeEntryManagement.ActiveTokenName(sourceZone, current), InitiativeEntryManagement.ActiveTokenName(sourceZone, next),
                     sourceZone.Tokens.Select(t => t.Clone()).ToArray());
 
-            async Task<ZoneDto> RefreshZoneAsync(string id)
+            async Task<ZoneDto> RefreshZoneAsync(string id, CancellationToken refreshToken)
             {
-                await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = id } }.ToByteArray(), deadline.Token);
+                refreshing = true;
+                await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = id } }.ToByteArray(), refreshToken);
                 while (true)
                 {
-                    var message = await CampaignSnapshotReader.ReadMessageAsync(frames, deadline.Token);
+                    var message = await CampaignSnapshotReader.ReadMessageAsync(frames, refreshToken);
+                    if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg && message.PutZoneMsg.Zone is null)
+                        throw new InvalidDataException("Authoritative map refresh returned a PutZoneMsg without a zone.");
                     if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg && string.Equals(message.PutZoneMsg.Zone.Id, id, StringComparison.OrdinalIgnoreCase))
-                    { cache.Apply(message); return message.PutZoneMsg.Zone; }
+                    { cache.Apply(message); refreshing = false; return message.PutZoneMsg.Zone; }
                     var change = cache.Apply(message); if (change is not null) diagnostic?.Invoke(change);
                 }
             }
         }
+        catch (InitiativeMutationInterruptedException) { throw; }
+        catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested && transmission.MayHaveTransmitted)
+        { throw new InitiativeMutationInterruptedException(transmission.CompletedWrites, transmission.WriteInProgress, e); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (OperationCanceledException) when (commandSent && cache is not null && request is not null)
+        catch (OperationCanceledException) when (transmission.CompletedWrites > 0 && cache is not null && request is not null)
         { return new InitiativeMoveResult(cache, request, false, false, true, false, false); }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        { throw new TimeoutException($"Timed out waiting for authoritative initiative state after {verifyFor}."); }
-        catch (EndOfStreamException e) when (commandSent)
-        { throw new MapToolConnectionLostException("The server disconnected before initiative movement could be verified; the campaign cache may be stale.", e); }
-        catch (IOException e) when (commandSent)
-        { throw new MapToolConnectionLostException("The connection was lost before initiative movement could be verified; the campaign cache may be stale.", e); }
-        catch (SocketException e) when (commandSent)
-        { throw new MapToolConnectionLostException("The connection was lost before initiative movement could be verified; the campaign cache may be stale.", e); }
+        { throw new InitiativeRefreshTimeoutException(verifyFor); }
+        catch (EndOfStreamException e) when (transmission.MayHaveTransmitted)
+        { throw new MapToolConnectionLostException("The server disconnected before initiative movement could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (IOException e) when (transmission.MayHaveTransmitted)
+        { throw new MapToolConnectionLostException("The connection was lost before initiative movement could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (SocketException e) when (transmission.MayHaveTransmitted)
+        { throw new MapToolConnectionLostException("The connection was lost before initiative movement could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (Exception e) when (transmission.MayHaveTransmitted && e is (InvalidDataException or ZstdSharp.ZstdException))
+        { throw new MapToolConnectionLostException("Authoritative initiative verification failed; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (Exception e) when (refreshing && e is (IOException or SocketException or InvalidDataException or ZstdSharp.ZstdException))
+        { throw new InitiativeRefreshException(e); }
         finally
         {
             try { client.Client.Shutdown(SocketShutdown.Both); } catch (SocketException) { } catch (ObjectDisposedException) { }
@@ -135,7 +292,8 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
         if (verifyFor <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(verificationTimeout));
         var fingerprint = ClientIdentity.CreateEphemeralFingerprint();
         using var client = new TcpClient { NoDelay = true };
-        var commandSent = false;
+        var transmission = new InitiativeMutationTransmission();
+        var refreshing = false;
         CampaignStateCache? cache = null;
         InitiativeListDto? expected = null;
         InitiativeSortConfirmation? request = null;
@@ -149,14 +307,19 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             if (campaign is null) throw new InvalidDataException("No campaign snapshot was returned.");
             cache = new CampaignStateCache(campaign);
             var zone = cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase));
-            if (zone is null) throw new InvalidOperationException($"Map ID '{mapId}' was not present in the campaign snapshot.");
-            if (zone.Initiative is null) throw new InvalidOperationException($"Map '{zone.Name}' has no initiative list in the campaign snapshot.");
+            if (zone is null) throw new MutationTargetValidationException("The selected map was not present in the campaign snapshot.");
+            if (zone.Initiative is null) throw new MutationTargetValidationException("The selected map has no initiative list in the campaign snapshot.");
             var frames = new MapToolFrameStream(stream);
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(verifyFor);
-            latestZone = await RefreshZoneAsync(zone.Id);
-            if (latestZone.Initiative is null) throw new InvalidOperationException($"Map '{zone.Name}' has no authoritative initiative list.");
+            using var initialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            initialDeadline.CancelAfter(verifyFor);
+            latestZone = await RefreshZoneAsync(zone.Id, initialDeadline.Token);
+            initialDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
+            if (latestZone.Initiative is null) throw new MutationTargetValidationException("The selected map has no authoritative initiative list.");
+            if (!string.Equals(latestZone.Initiative.ZoneId, latestZone.Id, StringComparison.OrdinalIgnoreCase))
+                throw new MutationTargetValidationException("The authoritative initiative list belongs to a different map.");
             var baseline = latestZone.Initiative.Clone();
+            if (baseline.Tokens.Any(entry => !HasMapToken(latestZone, entry.TokenId)))
+                throw new MutationTargetValidationException("A required initiative target token is missing from the authoritative map.");
             var proposed = InitiativeSorting.Sort(baseline, direction);
             request = CreateRequest(latestZone, baseline, proposed);
             if (InitiativeEntryManagement.Equivalent(baseline, proposed))
@@ -164,18 +327,22 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             if (!await confirm(request, cancellationToken))
                 return new InitiativeSortResult(cache, request, false, true, false, false, false);
 
-            latestZone = await RefreshZoneAsync(zone.Id);
-            if (latestZone.Initiative is null || !InitiativeEntryManagement.Equivalent(baseline, latestZone.Initiative))
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(verifyFor);
+            latestZone = await RefreshZoneAsync(zone.Id, deadline.Token);
+            if (latestZone.Initiative is null ||
+                !string.Equals(latestZone.Initiative.ZoneId, latestZone.Id, StringComparison.OrdinalIgnoreCase) ||
+                !InitiativeEntryManagement.Equivalent(baseline, latestZone.Initiative) ||
+                baseline.Tokens.Any(entry => !HasMapToken(latestZone, entry.TokenId)))
                 return new InitiativeSortResult(cache, request, false, false, false, false, true);
 
             expected = InitiativeSorting.Sort(latestZone.Initiative, direction);
             if (InitiativeEntryManagement.Equivalent(latestZone.Initiative, expected))
                 return new InitiativeSortResult(cache, request, true, false, false, true, false);
-            await frames.WriteAsync(InitiativeEntryManagement.Create(expected).ToByteArray(), deadline.Token);
-            commandSent = true;
+            await transmission.WriteAsync(frames, InitiativeEntryManagement.Create(expected), deadline.Token);
             while (true)
             {
-                latestZone = await RefreshZoneAsync(zone.Id);
+                latestZone = await RefreshZoneAsync(zone.Id, deadline.Token);
                 if (latestZone.Initiative is not null && InitiativeEntryManagement.Equivalent(expected, latestZone.Initiative))
                     return new InitiativeSortResult(cache, request, true, false, true, false, false);
                 await Task.Delay(TimeSpan.FromMilliseconds(200), deadline.Token);
@@ -189,29 +356,39 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                     current.Clone(), next.Clone(), ActiveName(current), ActiveName(next), sourceZone.Tokens.Select(t => t.Clone()).ToArray());
             }
 
-            async Task<ZoneDto> RefreshZoneAsync(string id)
+            async Task<ZoneDto> RefreshZoneAsync(string id, CancellationToken refreshToken)
             {
-                await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = id } }.ToByteArray(), deadline.Token);
+                refreshing = true;
+                await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = id } }.ToByteArray(), refreshToken);
                 while (true)
                 {
-                    var message = await CampaignSnapshotReader.ReadMessageAsync(frames, deadline.Token);
+                    var message = await CampaignSnapshotReader.ReadMessageAsync(frames, refreshToken);
+                    if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg && message.PutZoneMsg.Zone is null)
+                        throw new InvalidDataException("Authoritative map refresh returned a PutZoneMsg without a zone.");
                     if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg && string.Equals(message.PutZoneMsg.Zone.Id, id, StringComparison.OrdinalIgnoreCase))
-                    { cache.Apply(message); return message.PutZoneMsg.Zone; }
+                    { cache.Apply(message); refreshing = false; return message.PutZoneMsg.Zone; }
                     var change = cache.Apply(message); if (change is not null) diagnostic?.Invoke(change);
                 }
             }
         }
+        catch (InitiativeMutationInterruptedException) { throw; }
+        catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested && transmission.MayHaveTransmitted)
+        { throw new InitiativeMutationInterruptedException(transmission.CompletedWrites, transmission.WriteInProgress, e); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (OperationCanceledException) when (commandSent && cache is not null && request is not null)
+        catch (OperationCanceledException) when (transmission.CompletedWrites > 0 && cache is not null && request is not null)
         { return new InitiativeSortResult(cache, request, false, false, true, false, false); }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        { throw new TimeoutException($"Timed out waiting for authoritative initiative state after {verifyFor}."); }
-        catch (EndOfStreamException e) when (commandSent)
-        { throw new MapToolConnectionLostException("The server disconnected before initiative sorting could be verified; the campaign cache may be stale.", e); }
-        catch (IOException e) when (commandSent)
-        { throw new MapToolConnectionLostException("The connection was lost before initiative sorting could be verified; the campaign cache may be stale.", e); }
-        catch (SocketException e) when (commandSent)
-        { throw new MapToolConnectionLostException("The connection was lost before initiative sorting could be verified; the campaign cache may be stale.", e); }
+        { throw new InitiativeRefreshTimeoutException(verifyFor); }
+        catch (EndOfStreamException e) when (transmission.MayHaveTransmitted)
+        { throw new MapToolConnectionLostException("The server disconnected before initiative sorting could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (IOException e) when (transmission.MayHaveTransmitted)
+        { throw new MapToolConnectionLostException("The connection was lost before initiative sorting could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (SocketException e) when (transmission.MayHaveTransmitted)
+        { throw new MapToolConnectionLostException("The connection was lost before initiative sorting could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (Exception e) when (transmission.MayHaveTransmitted && e is (InvalidDataException or ZstdSharp.ZstdException))
+        { throw new MapToolConnectionLostException("Authoritative initiative verification failed; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (Exception e) when (refreshing && e is (IOException or SocketException or InvalidDataException or ZstdSharp.ZstdException))
+        { throw new InitiativeRefreshException(e); }
         finally
         {
             try { client.Client.Shutdown(SocketShutdown.Both); } catch (SocketException) { } catch (ObjectDisposedException) { }
@@ -265,7 +442,8 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
         diagnostic?.Invoke("Preparing an ephemeral client identity.");
         var fingerprint = ClientIdentity.CreateEphemeralFingerprint();
         using var client = new TcpClient { NoDelay = true };
-        var commandSent = false;
+        var transmission = new InitiativeMutationTransmission();
+        var refreshing = false;
         CampaignStateCache? cache = null;
         InitiativeListDto? expected = null;
         InitiativeEntryChangeConfirmation? request = null;
@@ -280,27 +458,41 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             if (campaign is null) throw new InvalidDataException("No campaign snapshot was returned.");
             cache = new CampaignStateCache(campaign);
             var zone = cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase));
-            if (zone is null) throw new InvalidOperationException($"Map ID '{mapId}' was not present in the campaign snapshot.");
+            if (zone is null) throw new MutationTargetValidationException("The selected map was not present in the campaign snapshot.");
             var token = zone.Tokens.FirstOrDefault(t => string.Equals(t.Id, tokenId, StringComparison.OrdinalIgnoreCase));
-            if (token is null) throw new InvalidOperationException($"Token ID '{tokenId}' was not present on map '{zone.Id}'.");
-            if (zone.Initiative is null) throw new InvalidOperationException($"Map '{zone.Name}' has no initiative list in the campaign snapshot.");
+            if (token is null) throw new MutationTargetValidationException("The requested token was not present on the selected map.");
+            if (zone.Initiative is null) throw new MutationTargetValidationException("The selected map has no initiative list in the campaign snapshot.");
 
             var frames = new MapToolFrameStream(stream);
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(verifyFor);
-            latestZone = await RefreshZoneAsync(zone.Id);
-            if (latestZone.Initiative is null) throw new InvalidOperationException($"Map '{zone.Name}' has no authoritative initiative list.");
+            using var initialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            initialDeadline.CancelAfter(verifyFor);
+            latestZone = await RefreshZoneAsync(zone.Id, initialDeadline.Token);
+            initialDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
+            if (latestZone.Initiative is null) throw new MutationTargetValidationException("The selected map has no authoritative initiative list.");
+            if (!string.Equals(latestZone.Initiative.ZoneId, latestZone.Id, StringComparison.OrdinalIgnoreCase))
+                throw new MutationTargetValidationException("The authoritative initiative list belongs to a different map.");
             var baseline = latestZone.Initiative.Clone();
+            var authoritativeToken = latestZone.Tokens.FirstOrDefault(t => string.Equals(t.Id, token.Id, StringComparison.OrdinalIgnoreCase));
+            if (authoritativeToken is null)
+                throw new MutationTargetValidationException("A required initiative target token is missing from the authoritative map.");
+            if (operation == InitiativeEntryOperation.SetValue &&
+                !baseline.Tokens.Any(entry => string.Equals(entry.TokenId, token.Id, StringComparison.OrdinalIgnoreCase)))
+                throw new MutationTargetValidationException("The requested token has no authoritative initiative entry.");
             var proposed = Apply(baseline);
-            request = CreateRequest(latestZone, token.Name, baseline, proposed);
+            request = CreateRequest(latestZone, authoritativeToken.Name, baseline, proposed);
             if (!await confirm(request, cancellationToken))
                 return new InitiativeEntryChangeResult(cache, request, false, true, false, false, false);
 
             // As with advancement, refresh again after the interactive pause and abort on any observable change.
-            latestZone = await RefreshZoneAsync(zone.Id);
-            if (latestZone.Initiative is null || !InitiativeEntryManagement.Equivalent(baseline, latestZone.Initiative))
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(verifyFor);
+            latestZone = await RefreshZoneAsync(zone.Id, deadline.Token);
+            if (latestZone.Initiative is null ||
+                !string.Equals(latestZone.Initiative.ZoneId, latestZone.Id, StringComparison.OrdinalIgnoreCase) ||
+                !InitiativeEntryManagement.Equivalent(baseline, latestZone.Initiative) ||
+                !HasMapToken(latestZone, token.Id))
             {
-                diagnostic?.Invoke("Initiative state changed while awaiting confirmation; no update was sent.");
+                diagnostic?.Invoke("Initiative state or target membership changed while awaiting confirmation; no update was sent.");
                 return new InitiativeEntryChangeResult(cache, request, false, false, false, false, true);
             }
 
@@ -316,21 +508,20 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                 var updates = InitiativeEntryManagement.CreateValueUpdates(zone.Id, token.Id, latestZone.Initiative, initiativeValue!);
                 foreach (var update in updates)
                 {
-                    await frames.WriteAsync(update.ToByteArray(), deadline.Token);
-                    commandSent = true;
+                    await transmission.WriteAsync(frames, update, deadline.Token);
+                    diagnostic?.Invoke($"Initiative value update {transmission.CompletedWrites} of {updates.Count} written; awaiting authoritative verification.");
                 }
                 var suffix = updates.Count == 1 ? "entry" : "entries";
                 diagnostic?.Invoke($"UpdateTokenInitiativeMsg sent for {updates.Count} matching initiative {suffix} of token {token.Id} on map {zone.Id}; requesting authoritative verification.");
             }
             else
             {
-                await frames.WriteAsync(InitiativeEntryManagement.Create(expected).ToByteArray(), deadline.Token);
-                commandSent = true;
+                await transmission.WriteAsync(frames, InitiativeEntryManagement.Create(expected), deadline.Token);
                 diagnostic?.Invoke($"UpdateInitiativeMsg sent for {operation} of token {token.Id} on map {zone.Id}; requesting authoritative verification.");
             }
             while (true)
             {
-                latestZone = await RefreshZoneAsync(zone.Id);
+                latestZone = await RefreshZoneAsync(zone.Id, deadline.Token);
                 if (latestZone.Initiative is not null && InitiativeEntryManagement.Equivalent(expected, latestZone.Initiative))
                 {
                     diagnostic?.Invoke($"Authoritative initiative state confirms {operation} for token {token.Id}.");
@@ -355,16 +546,20 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                     InitiativeEntryManagement.ActiveTokenName(sourceZone, next),
                     sourceZone.Tokens.Select(mapToken => mapToken.Clone()).ToArray());
 
-            async Task<ZoneDto> RefreshZoneAsync(string id)
+            async Task<ZoneDto> RefreshZoneAsync(string id, CancellationToken refreshToken)
             {
-                await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = id } }.ToByteArray(), deadline.Token);
+                refreshing = true;
+                await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = id } }.ToByteArray(), refreshToken);
                 while (true)
                 {
-                    var message = await CampaignSnapshotReader.ReadMessageAsync(frames, deadline.Token);
+                    var message = await CampaignSnapshotReader.ReadMessageAsync(frames, refreshToken);
+                    if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg && message.PutZoneMsg.Zone is null)
+                        throw new InvalidDataException("Authoritative map refresh returned a PutZoneMsg without a zone.");
                     if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg &&
                         string.Equals(message.PutZoneMsg.Zone.Id, id, StringComparison.OrdinalIgnoreCase))
                     {
                         cache.Apply(message);
+                        refreshing = false;
                         return message.PutZoneMsg.Zone;
                     }
                     var change = cache.Apply(message);
@@ -373,28 +568,35 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                 }
             }
         }
+        catch (InitiativeMutationInterruptedException) { throw; }
+        catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested && transmission.MayHaveTransmitted)
+        { throw new InitiativeMutationInterruptedException(transmission.CompletedWrites, transmission.WriteInProgress, e); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (OperationCanceledException) when (commandSent && latestZone is not null && cache is not null && request is not null && expected is not null)
+        catch (OperationCanceledException) when (transmission.CompletedWrites > 0 && latestZone is not null && cache is not null && request is not null && expected is not null)
         {
             diagnostic?.Invoke("Initiative entry verification deadline expired; latest authoritative state does not confirm the requested change.");
             return new InitiativeEntryChangeResult(cache, request, false, false, true, false, false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new TimeoutException($"Timed out waiting for authoritative initiative state after {verifyFor}.");
+            throw new InitiativeRefreshTimeoutException(verifyFor);
         }
-        catch (EndOfStreamException e) when (commandSent)
+        catch (EndOfStreamException e) when (transmission.MayHaveTransmitted)
         {
-            throw new MapToolConnectionLostException("The server disconnected before the initiative entry change could be verified; the campaign cache may be stale.", e);
+            throw new MapToolConnectionLostException("The server disconnected before the initiative entry change could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e);
         }
-        catch (IOException e) when (commandSent)
+        catch (IOException e) when (transmission.MayHaveTransmitted)
         {
-            throw new MapToolConnectionLostException("The connection was lost before the initiative entry change could be verified; the campaign cache may be stale.", e);
+            throw new MapToolConnectionLostException("The connection was lost before the initiative entry change could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e);
         }
-        catch (SocketException e) when (commandSent)
+        catch (SocketException e) when (transmission.MayHaveTransmitted)
         {
-            throw new MapToolConnectionLostException("The connection was lost before the initiative entry change could be verified; the campaign cache may be stale.", e);
+            throw new MapToolConnectionLostException("The connection was lost before the initiative entry change could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e);
         }
+        catch (Exception e) when (transmission.MayHaveTransmitted && e is (InvalidDataException or ZstdSharp.ZstdException))
+        { throw new MapToolConnectionLostException("Authoritative initiative verification failed; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (Exception e) when (refreshing && e is (IOException or SocketException or InvalidDataException or ZstdSharp.ZstdException))
+        { throw new InitiativeRefreshException(e); }
         finally
         {
             try { client.Client.Shutdown(SocketShutdown.Both); }
@@ -423,7 +625,8 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
         diagnostic?.Invoke("Preparing an ephemeral client identity.");
         var fingerprint = ClientIdentity.CreateEphemeralFingerprint();
         using var client = new TcpClient { NoDelay = true };
-        var commandSent = false;
+        var transmission = new InitiativeMutationTransmission();
+        var refreshing = false;
         CampaignStateCache? cache = null;
         InitiativeListDto? expected = null;
         InitiativeAdvanceConfirmation? request = null;
@@ -438,14 +641,17 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             if (campaign is null) throw new InvalidDataException("No campaign snapshot was returned.");
             cache = new CampaignStateCache(campaign);
             var zone = cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase));
-            if (zone is null) throw new InvalidOperationException($"Map ID '{mapId}' was not present in the campaign snapshot.");
-            if (zone.Initiative is null) throw new InvalidOperationException($"Map '{zone.Name}' has no initiative list in the campaign snapshot.");
+            if (zone is null) throw new MutationTargetValidationException("The selected map was not present in the campaign snapshot.");
+            if (zone.Initiative is null) throw new MutationTargetValidationException("The selected map has no initiative list in the campaign snapshot.");
 
             var frames = new MapToolFrameStream(stream);
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(verifyFor);
-            latestZone = await RefreshZoneAsync(zone.Id);
-            if (latestZone.Initiative is null) throw new InvalidOperationException($"Map '{zone.Name}' has no authoritative initiative list.");
+            using var initialDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            initialDeadline.CancelAfter(verifyFor);
+            latestZone = await RefreshZoneAsync(zone.Id, initialDeadline.Token);
+            initialDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
+            if (latestZone.Initiative is null) throw new MutationTargetValidationException("The selected map has no authoritative initiative list.");
+            if (!string.Equals(latestZone.Initiative.ZoneId, latestZone.Id, StringComparison.OrdinalIgnoreCase))
+                throw new MutationTargetValidationException("The authoritative initiative list belongs to a different map.");
             var baseline = latestZone.Initiative.Clone();
             if (baseline.Tokens.Count == 0)
             {
@@ -455,6 +661,8 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             }
 
             var proposed = InitiativeAdvancement.Advance(baseline);
+            if (!HasInitiativeTokenAt(latestZone, baseline.Current) || !HasInitiativeTokenAt(latestZone, proposed.Current))
+                throw new MutationTargetValidationException("A required initiative target token is missing from the authoritative map.");
             request = new InitiativeAdvanceConfirmation(zone.Id, zone.Name, baseline.Round, baseline.Current,
                 InitiativeAdvancement.TokenName(latestZone, baseline.Current), proposed.Round, proposed.Current,
                 InitiativeAdvancement.TokenName(latestZone, proposed.Current));
@@ -464,10 +672,15 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                     baseline.Round, baseline.Current, request.CurrentTokenName);
 
             // Refresh again after the interactive pause; abort if the list changed while the owner reviewed it.
-            latestZone = await RefreshZoneAsync(zone.Id);
-            if (latestZone.Initiative is null || !InitiativeAdvancement.Equivalent(baseline, latestZone.Initiative))
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(verifyFor);
+            latestZone = await RefreshZoneAsync(zone.Id, deadline.Token);
+            if (latestZone.Initiative is null ||
+                !string.Equals(latestZone.Initiative.ZoneId, latestZone.Id, StringComparison.OrdinalIgnoreCase) ||
+                !InitiativeAdvancement.Equivalent(baseline, latestZone.Initiative) ||
+                !HasInitiativeTokenAt(latestZone, baseline.Current) || !HasInitiativeTokenAt(latestZone, proposed.Current))
             {
-                diagnostic?.Invoke("Initiative state changed while awaiting confirmation; no replacement was sent.");
+                diagnostic?.Invoke("Initiative state or target membership changed while awaiting confirmation; no replacement was sent.");
                 return new InitiativeAdvanceResult(cache, request, false, false, false, false, true,
                     latestZone.Initiative?.Round, latestZone.Initiative?.Current,
                     latestZone.Initiative is null ? null : InitiativeAdvancement.TokenName(latestZone, latestZone.Initiative.Current));
@@ -475,12 +688,11 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
 
             // Construct from the just-refreshed authoritative DTO so all other fields and entries survive.
             expected = InitiativeAdvancement.Advance(latestZone.Initiative);
-            await frames.WriteAsync(InitiativeAdvancement.Create(expected).ToByteArray(), deadline.Token);
-            commandSent = true;
+            await transmission.WriteAsync(frames, InitiativeAdvancement.Create(expected), deadline.Token);
             diagnostic?.Invoke($"UpdateInitiativeMsg sent for map {zone.Id}; requesting authoritative verification.");
             while (true)
             {
-                latestZone = await RefreshZoneAsync(zone.Id);
+                latestZone = await RefreshZoneAsync(zone.Id, deadline.Token);
                 if (latestZone.Initiative is not null && InitiativeAdvancement.Equivalent(expected, latestZone.Initiative))
                 {
                     diagnostic?.Invoke($"Authoritative initiative list confirms round {expected.Round}, index {expected.Current}.");
@@ -492,16 +704,20 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                 await Task.Delay(TimeSpan.FromMilliseconds(200), deadline.Token);
             }
 
-            async Task<ZoneDto> RefreshZoneAsync(string id)
+            async Task<ZoneDto> RefreshZoneAsync(string id, CancellationToken refreshToken)
             {
-                await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = id } }.ToByteArray(), deadline.Token);
+                refreshing = true;
+                await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = id } }.ToByteArray(), refreshToken);
                 while (true)
                 {
-                    var message = await CampaignSnapshotReader.ReadMessageAsync(frames, deadline.Token);
+                    var message = await CampaignSnapshotReader.ReadMessageAsync(frames, refreshToken);
+                    if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg && message.PutZoneMsg.Zone is null)
+                        throw new InvalidDataException("Authoritative map refresh returned a PutZoneMsg without a zone.");
                     if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg &&
                         string.Equals(message.PutZoneMsg.Zone.Id, id, StringComparison.OrdinalIgnoreCase))
                     {
                         cache.Apply(message);
+                        refreshing = false;
                         return message.PutZoneMsg.Zone;
                     }
                     var change = cache.Apply(message);
@@ -510,8 +726,11 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                 }
             }
         }
+        catch (InitiativeMutationInterruptedException) { throw; }
+        catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested && transmission.MayHaveTransmitted)
+        { throw new InitiativeMutationInterruptedException(transmission.CompletedWrites, transmission.WriteInProgress, e); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (OperationCanceledException) when (commandSent && latestZone is not null && cache is not null && request is not null && expected is not null)
+        catch (OperationCanceledException) when (transmission.CompletedWrites > 0 && latestZone is not null && cache is not null && request is not null && expected is not null)
         {
             var initiative = latestZone.Initiative;
             diagnostic?.Invoke("Initiative verification deadline expired; latest authoritative state does not confirm the requested advancement.");
@@ -521,20 +740,24 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new TimeoutException($"Timed out waiting for authoritative initiative state after {verifyFor}.");
+            throw new InitiativeRefreshTimeoutException(verifyFor);
         }
-        catch (EndOfStreamException e) when (commandSent)
+        catch (EndOfStreamException e) when (transmission.MayHaveTransmitted)
         {
-            throw new MapToolConnectionLostException("The server disconnected before initiative advancement could be verified; the campaign cache may be stale.", e);
+            throw new MapToolConnectionLostException("The server disconnected before initiative advancement could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e);
         }
-        catch (IOException e) when (commandSent)
+        catch (IOException e) when (transmission.MayHaveTransmitted)
         {
-            throw new MapToolConnectionLostException("The connection was lost before initiative advancement could be verified; the campaign cache may be stale.", e);
+            throw new MapToolConnectionLostException("The connection was lost before initiative advancement could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e);
         }
-        catch (SocketException e) when (commandSent)
+        catch (SocketException e) when (transmission.MayHaveTransmitted)
         {
-            throw new MapToolConnectionLostException("The connection was lost before initiative advancement could be verified; the campaign cache may be stale.", e);
+            throw new MapToolConnectionLostException("The connection was lost before initiative advancement could be verified; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e);
         }
+        catch (Exception e) when (transmission.MayHaveTransmitted && e is (InvalidDataException or ZstdSharp.ZstdException))
+        { throw new MapToolConnectionLostException("Authoritative initiative verification failed; campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.", e); }
+        catch (Exception e) when (refreshing && e is (IOException or SocketException or InvalidDataException or ZstdSharp.ZstdException))
+        { throw new InitiativeRefreshException(e); }
         finally
         {
             try { client.Client.Shutdown(SocketShutdown.Both); }
@@ -581,9 +804,9 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             if (campaign is null) throw new InvalidDataException("No campaign snapshot was returned.");
             cache = new CampaignStateCache(campaign);
             var zone = cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase));
-            if (zone is null) throw new InvalidOperationException($"Map ID '{mapId}' was not present in the campaign snapshot.");
+            if (zone is null) throw new MutationTargetValidationException("The selected map was not present in the campaign snapshot.");
             var token = zone.Tokens.FirstOrDefault(t => string.Equals(t.Id, tokenId, StringComparison.OrdinalIgnoreCase));
-            if (token is null) throw new InvalidOperationException($"Token ID '{tokenId}' was not present on map '{zone.Id}'.");
+            if (token is null) throw new MutationTargetValidationException("The requested token was not present on the selected map.");
             var exists = token.Properties.TryGetValue(propertyName, out var currentValue);
             request = new TokenPropertyConfirmation(zone.Id, token.Id, token.Name, propertyName,
                 exists, currentValue, propertyValue);
@@ -701,9 +924,9 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             var cache = new CampaignStateCache(campaign);
             movementCache = cache;
             var zone = cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase));
-            if (zone is null) throw new InvalidOperationException($"Map ID '{mapId}' was not present in the campaign snapshot.");
+            if (zone is null) throw new MutationTargetValidationException("The selected map was not present in the campaign snapshot.");
             var token = zone.Tokens.FirstOrDefault(t => string.Equals(t.Id, tokenId, StringComparison.OrdinalIgnoreCase));
-            if (token is null) throw new InvalidOperationException($"Token ID '{tokenId}' was not present on map '{zone.Id}'.");
+            if (token is null) throw new MutationTargetValidationException("The requested token was not present on the selected map.");
 
             var request = new TokenMoveConfirmation(zone.Id, token.Id, token.Name, token.X, token.Y, x, y);
             movementRequest = request;
@@ -971,7 +1194,8 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
         if (result.MessageTypeCase != HandshakeMsg.MessageTypeOneofCase.ConnectionSuccessfulMsg)
             throw UnexpectedMessage();
         if (result.ConnectionSuccessfulMsg.RoleDto != RoleDto.Gm)
-            throw new MapToolAuthenticationException("The server authenticated this client without the GM role.");
+            throw MapToolAuthenticationException.FromProtocol("The server authenticated this client without the GM role.");
+        Authenticated?.Invoke();
         diagnostic?.Invoke("Server confirmed authentication and assigned the GM role.");
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -1007,14 +1231,14 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             try { message = HandshakeMsg.Parser.ParseFrom(bytes); }
             catch (InvalidProtocolBufferException)
             {
-                throw new MapToolAuthenticationException("The server sent an invalid protobuf handshake message.");
+                throw MapToolAuthenticationException.FromProtocol("The server sent an invalid protobuf handshake message.");
             }
             if (message.MessageTypeCase == HandshakeMsg.MessageTypeOneofCase.HandshakeResponseCodeMsg)
                 throw ServerError(message.HandshakeResponseCodeMsg);
             if (message.MessageTypeCase == HandshakeMsg.MessageTypeOneofCase.PlayerBlockedMsg)
-                throw new MapToolAuthenticationException("The server blocked this player.");
+                throw MapToolAuthenticationException.FromProtocol("The server blocked this player.");
             if (message.MessageTypeCase == HandshakeMsg.MessageTypeOneofCase.RequestPublicKeyMsg)
-                throw new MapToolAuthenticationException("The server requested Easy Connect enrollment; disable Easy Connect for this milestone.");
+                throw MapToolAuthenticationException.FromProtocol("The server requested Easy Connect enrollment; disable Easy Connect for this milestone.");
             return message;
         }
     }
@@ -1023,9 +1247,9 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
         : IOException(message, innerException);
 
     private static MapToolAuthenticationException UnexpectedMessage()
-        => new("The server sent a handshake message that is invalid at this stage.");
+        => MapToolAuthenticationException.FromProtocol("The server sent a handshake message that is invalid at this stage.");
 
-    private static MapToolAuthenticationException ServerError(HandshakeResponseCodeMsg code) => new(code switch
+    private static MapToolAuthenticationException ServerError(HandshakeResponseCodeMsg code) => MapToolAuthenticationException.FromProtocol(code switch
     {
         HandshakeResponseCodeMsg.InvalidPassword => "The server rejected the password.",
         HandshakeResponseCodeMsg.InvalidPublicKey => "The server rejected the client identity.",

@@ -125,10 +125,10 @@ public sealed class CampaignStateCacheTests
         Assert.AreEqual("token-a", map.Initiative.Tokens[0].TokenId);
         cache.Apply(new Message { UpdateTokenInitiativeMsg = new UpdateTokenInitiativeMsg
         {
-            ZoneGuid = "map-a", TokenGuid = "token-a", Index = 12, IsHolding = true, State = "delayed"
+            ZoneGuid = "map-a", TokenGuid = "token-b", Index = 0, IsHolding = true, State = "delayed"
         }});
-        Assert.IsTrue(map.Initiative.Tokens[0].Holding);
-        Assert.AreEqual("delayed", map.Initiative.Tokens[0].State);
+        Assert.IsFalse(map.Initiative.Tokens[0].Holding);
+        Assert.AreEqual("acting", map.Initiative.Tokens[0].State);
 
         cache.Apply(new Message { PutZoneMsg = new PutZoneMsg { Zone = new ZoneDto { Id = "map-c", Name = "Tower" } } });
         Assert.AreEqual(3, cache.Campaign.Zones.Count);
@@ -138,6 +138,78 @@ public sealed class CampaignStateCacheTests
         cache.Apply(new Message { RemoveZoneMsg = new RemoveZoneMsg { ZoneGuid = "map-c" } });
         Assert.AreEqual(2, cache.Campaign.Zones.Count);
         Assert.AreEqual("Cellar", cache.Campaign.Zones[1].Name);
+    }
+
+    [TestMethod]
+    public void InitiativeCacheAppliesUniqueTokenFallbackAtValidMismatchedIndex()
+    {
+        var cache = new CampaignStateCache(CreateCampaign());
+        var list = cache.Campaign.Zones[0].Initiative;
+        list.Round = 7;
+        list.Current = 0;
+        list.HideNpc = true;
+        list.Tokens[0].State = "13.11";
+        list.Tokens.Add(new TokenInitiativeDto { TokenId = "token-b", State = "10" });
+        var update = new UpdateTokenInitiativeMsg
+        {
+            ZoneGuid = "map-a", TokenGuid = "token-b", Index = 0, IsHolding = true, State = "15"
+        };
+        Assert.AreEqual("token-a", list.Tokens[update.Index].TokenId);
+        Assert.AreEqual(1, list.Tokens.Count(entry => entry.TokenId == update.TokenGuid));
+        var expected = list.Clone();
+        expected.Tokens[1].Holding = true;
+        expected.Tokens[1].State = "15";
+
+        cache.Apply(new Message { UpdateTokenInitiativeMsg = update });
+
+        Assert.IsTrue(list.Tokens[1].Holding);
+        Assert.AreEqual("15", list.Tokens[1].State);
+        Assert.AreEqual(expected, list);
+    }
+
+    [TestMethod]
+    public void InitiativeCacheIgnoresOutOfRangeIndexAndPreservesState()
+    {
+        var cache = new CampaignStateCache(CreateCampaign());
+        var map = cache.Campaign.Zones[0];
+        map.Initiative.Round = 4;
+        map.Initiative.Current = 0;
+        map.Initiative.Tokens[0].State = "13.11";
+        var diagnostic = cache.Apply(new Message { UpdateTokenInitiativeMsg = new UpdateTokenInitiativeMsg
+        {
+            ZoneGuid = "map-a", TokenGuid = "token-a", Index = 99, IsHolding = true, State = "wrong"
+        }});
+        StringAssert.Contains(diagnostic, "out of range");
+        Assert.IsFalse(map.Initiative.Tokens[0].Holding);
+        Assert.AreEqual("13.11", map.Initiative.Tokens[0].State);
+        Assert.AreEqual(4, map.Initiative.Round);
+        Assert.AreEqual(0, map.Initiative.Current);
+        Assert.AreEqual("17", map.Tokens[0].Properties["HP"]);
+    }
+
+    [TestMethod]
+    public void InitiativeCacheIgnoresAmbiguousValidIndexFallback()
+    {
+        var cache = new CampaignStateCache(CreateCampaign());
+        var list = cache.Campaign.Zones[0].Initiative;
+        list.Tokens.Clear();
+        list.Tokens.Add(new TokenInitiativeDto { TokenId = "token-b" });
+        list.Tokens.Add(new TokenInitiativeDto { TokenId = "token-a", State = "13.11" });
+        list.Tokens.Add(new TokenInitiativeDto { TokenId = "token-a", State = "13.11" });
+        var message = new Message { UpdateTokenInitiativeMsg = new UpdateTokenInitiativeMsg
+        {
+            ZoneGuid = "map-a", TokenGuid = "token-a", Index = 0, IsHolding = true, State = "wrong"
+        }};
+        var update = message.UpdateTokenInitiativeMsg;
+        Assert.AreEqual("token-b", list.Tokens[update.Index].TokenId);
+        Assert.AreEqual(2, list.Tokens.Count(entry => string.Equals(entry.TokenId, update.TokenGuid, StringComparison.OrdinalIgnoreCase)));
+        var before = list.Clone();
+        var diagnostic = cache.Apply(message);
+        StringAssert.Contains(diagnostic, "ambiguous");
+        Assert.IsFalse(list.Tokens[0].Holding);
+        Assert.IsFalse(list.Tokens[1].Holding);
+        Assert.AreEqual("13.11", list.Tokens[1].State);
+        Assert.AreEqual(before, list);
     }
 
     [TestMethod]

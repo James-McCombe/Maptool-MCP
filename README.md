@@ -12,8 +12,7 @@ RPTools; see the official [MapTool repository](https://github.com/RPTools/maptoo
 
 ## Current capabilities
 
-Validated with a running, unmodified MapTool **1.18.9** server. The client
-currently supports:
+The client targets unmodified MapTool **1.18.9** and currently supports:
 
 - Standard TCP role-password authentication and verification that the server
   assigned the GM role.
@@ -35,12 +34,27 @@ currently supports:
 - A confirmed initiative value edit using native indexed
   `UpdateTokenInitiativeMsg` operations. It supports fractional string values,
   preserves entry order and active state, and verifies an authoritative refresh.
+- Confirmed initiative sorting and adjacent entry reordering using full-list
+  `UpdateInitiativeMsg` operations with authoritative verification.
+- Confirmed initiative holding changes for a single indexed occurrence using
+  `UpdateTokenInitiativeMsg`, preserving its initiative value and verifying
+  the authoritative list.
 - Authentication-only mode for handshake checks.
 
-The latest recorded validation completed a Release build with zero warnings or
-errors and passed all 78 automated tests. Milestones 4.1 through 4.3.2 and
-environment-variable authentication were live validated by the owner.
-Milestone 4.3.3 passes automated verification and owner live protocol validation.
+Milestone 4.3 — Initiative Management is complete. Automated regression
+verification passed all 256 tests, and the Release solution build completed
+with zero warnings or errors. The final controlled live protocol regression
+passed all 15 authorized operations across the seven initiative operations,
+including both repeated no-op cases. The original target-map initiative state
+was restored and Map2 initiative state remained unchanged. The owner also
+observed live MapTool GUI changes during development, including initiative
+movement, holding and unholding, and connection and disconnection. Automated
+failure scenarios were not all reproduced live; automated, live protocol and
+owner GUI observations are separate evidence.
+
+The final live regression logged a transient initiative round transition from
+2 to -1 and back to 2 during descending sort. The final authoritative state was
+correct; the cause of the intermediate transition remains unverified.
 The watch cache does not cover every campaign message; unsupported message
 types are logged.
 
@@ -236,16 +250,21 @@ an update. On confirmation it sends `UpdateInitiativeMsg` with a cloned full
 `InitiativeListDto`, changing only `current` and `round`, then verifies the
 authoritative list and reconciles the campaign cache.
 
-The pinned MapTool 1.18.9 [`InitiativeList`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/maptool/src/main/java/net/rptools/maptool/model/InitiativeList.java)
-and [`InitiativePanel`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/maptool/src/main/java/net/rptools/maptool/client/ui/tokenpanel/InitiativePanel.java)
+The pinned MapTool 1.18.9 [`InitiativeList`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java#L288)
+and [`InitiativePanel`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/tokenpanel/InitiativePanel.java#L620)
 implement these native advancement rules:
 
 - An empty list is a no-op.
-- A non-empty unstarted list (negative round or current index) starts at round
-  1, entry 0.
-- Otherwise, the next entry is selected; advancing past the final entry wraps
-  to entry 0 and increments the round.
-- A single entry stays at index 0 and advances the round each time.
+- For a non-empty list, round and current index are calculated independently
+  from the original values.
+- The round becomes 1 if it was negative. Otherwise, it increments when
+  the next index would reach or exceed the list length, and stays unchanged
+  in other cases.
+- The current index becomes 0 if it was negative or the next index would
+  reach or exceed the list length. Otherwise, it increments by one.
+- With two entries, (round, current) transitions from (-1, -1) to (1, 0),
+  from (5, -1) to (5, 0), and from (-1, 0) to (1, 1).
+- An initialized single-entry list stays at index 0 and increments its round.
 - Holding flags, entry state, ordering, NPC visibility and all other list data
   are retained; holding entries are not skipped by the Next action.
 
@@ -254,7 +273,7 @@ The UI Next action calls `InitiativeList.nextInitiative()`, which invokes the
 callbacks when a change proceeds. A headless `UpdateInitiativeMsg` replaces the
 list directly and does not call that local advancement method, so these
 framework callbacks are not triggered by this operation. In the pinned
-[`ServerMessageHandler`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/maptool/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java)
+[`ServerMessageHandler`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java#L331)
 the update handler converts the DTO to an initiative list and assigns it to the
 zone directly.
 
@@ -490,6 +509,85 @@ values, holding flags and entry count. Final order was Mystic (`12`), Mage
 (`13.11`, active) and Troll (`22`). This records owner live protocol
 validation; no separate UI verification is claimed.
 
+### Set initiative holding
+
+Set or clear the holding flag on one initiative occurrence by its zero-based
+entry index. The command accepts only `true` or `false`:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --set-initiative-holding --map-id <map-id> --entry-index <index> --holding true
+```
+
+Use `--holding false` to clear it. The console shows the current and proposed
+initiative lists and asks for confirmation. If that entry already has the
+requested value, it reports a no-op without prompting or sending an update.
+
+This operation follows MapTool 1.18.9's [`InitiativePanel` Hold action](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/tokenpanel/InitiativePanel.java#L645),
+which toggles the selected row. Each row represents one `TokenInitiative`
+occurrence, so duplicate entries for a token can be changed independently by
+index. The console accepts an explicit target value to make setting and
+clearing repeatable. Native [`InitiativeList.TokenInitiative.setHolding(boolean)`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java#L912)
+does nothing when the value already matches; otherwise it changes only the
+holding flag. It does not change initiative values, order, active entry or
+round. This is only the native holding flag; game-system Delay and Ready rules
+are outside the generic protocol library.
+
+The UI builds one indexed `UpdateTokenInitiativeMsg` with map ID, entry token
+ID, index, holding value and the entry's optional state string in
+[`ServerCommandClientImpl`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ServerCommandClientImpl.java#L514);
+the pinned [protocol schema](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/proto/message_types.proto#L333)
+defines those fields. The client preserves that entry's original optional
+initiative state string. Preserving the state matters because the server update
+handler applies both state and holding fields. The pinned
+[`ServerMessageHandler`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java#L311)
+uses the index when its token ID matches. If the index no longer matches, it
+falls back by token only when there is exactly one occurrence; an ambiguous
+duplicate is ignored. An out-of-range index is ignored and diagnosed by this
+client, which does not attempt fallback for that case. The handler broadcasts the message to clients, but that
+broadcast is not authoritative confirmation. This client refreshes the map
+and verifies the complete proposed initiative state before reporting success.
+
+The operation refreshes before confirmation and aborts if it observes an
+intervening initiative change. The protocol has no revision or compare-and-swap
+field, so a change after the last refresh can still race with the indexed
+update. A concurrent reorder involving duplicate occurrences can therefore
+make the same token ID at the target index refer to a different occurrence.
+Direct protocol messages also bypass the native UI action's permission-based
+enablement and do not invoke `onInitiativeChangeRequest` or
+`onInitiativeChange`; explicit console confirmation remains required. This
+operation does not add server-side authorization behavior. No atomic
+concurrency protection is claimed.
+
+All initiative mutations validate the embedded initiative map ID and required
+token membership against the authoritative map before presenting a proposal
+and again after approval. A missing target or inconsistent map identity
+prevents transmission, even if the initiative entries otherwise match.
+The initial refresh has a bounded timeout. Owner confirmation uses the caller's
+cancellation token, and approval starts a fresh verification deadline covering
+the pre-send refresh, transmission and authoritative verification.
+
+Cancellation before a mutation frame starts transmission leaves the campaign
+unchanged by that operation. If cancellation interrupts transmission or occurs
+after a mutation write but before authoritative verification, the session raises
+`InitiativeMutationInterruptedException`. Its `CompletedWrites` count describes
+frames written locally, and `WriteInProgress` indicates uncertain delivery of
+an additional frame. Neither indicates server acknowledgement. Duplicate value
+updates can be partially applied. The console reports the uncertainty and
+instructs the owner to reconcile authoritative state before retrying. The session closes the
+connection without automatically retrying or attempting rollback. An already
+verified result remains successful. Verification timeout and connection loss
+after transmission also require reconciliation.
+
+Console failures distinguish authentication, target validation, authoritative
+refresh and interrupted or unverified mutation outcomes. Diagnostics use
+controlled protocol messages and omit arbitrary exception content and credentials.
+
+Milestone 4.3.5 passed automated regression verification and the final
+controlled live protocol regression against MapTool 1.18.9. Holding true,
+repeated holding true (no-op), and holding false were authoritatively verified;
+the complete initiative baseline was restored afterward. The owner observed
+holding changes in the MapTool GUI during live development validation.
+
 ### Initiative value editing
 
 To confirm Mage's current value, retrieve the snapshot:
@@ -555,9 +653,11 @@ pathfinding or game-system-specific behavior is implemented yet.
 
 ### Initiative roadmap status
 
-- **4.3.4a: Initiative sorting** is implemented and owner live protocol validated.
-- **4.3.4b: Manual initiative reordering** is implemented and owner live protocol validated.
-- **4.3.5: Holding state management.**
+Milestone 4.3 and child milestones 4.3.1 through 4.3.5 are complete. The full
+initiative feature set passed automated regression verification and the final
+controlled live protocol regression. The owner separately observed live GUI
+changes during development. See the validation summary above for the final
+baseline restoration and the transient descending-sort round diagnostic.
 
 Future design should consider fractional initiative values for GM-controlled
 tie-breaking; preserving the active combatant during sorting; preventing

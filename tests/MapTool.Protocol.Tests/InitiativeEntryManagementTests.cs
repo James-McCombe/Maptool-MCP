@@ -83,6 +83,36 @@ public sealed class InitiativeEntryManagementTests
     }
 
     [TestMethod]
+    public void RemovePreservesActiveIdenticalDuplicateOccurrenceAcrossUnrelatedRemovals()
+    {
+        var before = List(2, 7, "a", "x", "a", "y");
+        before.Tokens[0].State = "13.11";
+        before.Tokens[0].Holding = true;
+        before.Tokens[2].State = "13.11";
+        before.Tokens[2].Holding = true;
+        before.Tokens[3].State = "keep";
+        var removedBefore = InitiativeEntryManagement.Remove(before, "x");
+        Assert.AreEqual(1, removedBefore.Current);
+        Assert.AreEqual("a", removedBefore.Tokens[removedBefore.Current].TokenId);
+        Assert.AreEqual("13.11", removedBefore.Tokens[removedBefore.Current].State);
+        Assert.IsTrue(removedBefore.Tokens[removedBefore.Current].Holding);
+        Assert.AreEqual(7, removedBefore.Round);
+        CollectionAssert.AreEqual(new[] { "a", "a", "y" }, removedBefore.Tokens.Select(e => e.TokenId).ToArray());
+        var removedAfter = InitiativeEntryManagement.Remove(before, "y");
+        Assert.AreEqual(2, removedAfter.Current);
+        Assert.AreEqual("13.11", removedAfter.Tokens[removedAfter.Current].State);
+        Assert.IsTrue(removedAfter.Tokens[removedAfter.Current].Holding);
+        Assert.AreEqual("13.11", removedAfter.Tokens[0].State);
+        Assert.AreEqual("keep", before.Tokens[3].State);
+
+        var active = List(2, 7, "a", "b", "c", "d");
+        var removeActive = InitiativeEntryManagement.Remove(active, "c");
+        Assert.AreEqual(1, removeActive.Current);
+        Assert.AreEqual("b", removeActive.Tokens[removeActive.Current].TokenId);
+        Assert.AreEqual(7, removeActive.Round);
+    }
+
+    [TestMethod]
     public void RemoveAbsentTokenIsNoOpAndDuplicateOccurrencesAreAllRemoved()
     {
         var source = List(1, 4, "a", "b", "a", "c");
@@ -377,6 +407,107 @@ public sealed class InitiativeEntryManagementTests
         Assert.Throws<ArgumentOutOfRangeException>(() => InitiativeReordering.Move(source, -1, InitiativeMoveDirection.Up));
         Assert.Throws<ArgumentOutOfRangeException>(() => InitiativeReordering.Move(source, 2, InitiativeMoveDirection.Up));
         Assert.Throws<ArgumentOutOfRangeException>(() => InitiativeReordering.Move(source, 0, (InitiativeMoveDirection)12));
+    }
+
+    [TestMethod]
+    public void SetHoldingTargetsOneIndexedOccurrenceAndPreservesUnrelatedInitiativeState()
+    {
+        var source = List(1, 8, "dup", "mage", "dup", "other");
+        source.HideNpc = true;
+        source.Tokens[0].State = "10"; source.Tokens[0].Holding = false;
+        source.Tokens[1].State = "13.11"; source.Tokens[1].Holding = false;
+        source.Tokens[2].State = "11"; source.Tokens[2].Holding = false;
+        source.Tokens[3].State = "ready"; source.Tokens[3].Holding = true;
+
+        var activeSet = InitiativeHoldingManagement.SetHolding(source, 1, true);
+        Assert.IsTrue(activeSet.Tokens[1].Holding);
+        Assert.IsFalse(activeSet.Tokens[0].Holding);
+        Assert.IsFalse(activeSet.Tokens[2].Holding, "The duplicate occurrence at another index is not targeted.");
+        Assert.AreEqual("13.11", activeSet.Tokens[1].State);
+        Assert.AreEqual(1, activeSet.Current); Assert.AreEqual(8, activeSet.Round); Assert.IsTrue(activeSet.HideNpc);
+        CollectionAssert.AreEqual(source.Tokens.Select(entry => entry.TokenId).ToArray(), activeSet.Tokens.Select(entry => entry.TokenId).ToArray());
+        Assert.IsFalse(source.Tokens[1].Holding, "The input DTO must remain unchanged.");
+
+        var nonActiveClear = InitiativeHoldingManagement.SetHolding(activeSet, 3, false);
+        Assert.IsFalse(nonActiveClear.Tokens[3].Holding);
+        Assert.IsTrue(nonActiveClear.Tokens[1].Holding);
+        Assert.AreEqual(1, nonActiveClear.Current); Assert.AreEqual(8, nonActiveClear.Round);
+        CollectionAssert.AreEqual(activeSet.Tokens.Select(entry => entry.State).ToArray(), nonActiveClear.Tokens.Select(entry => entry.State).ToArray());
+
+        var alreadySet = InitiativeHoldingManagement.SetHolding(activeSet, 1, true);
+        Assert.IsTrue(InitiativeEntryManagement.Equivalent(activeSet, alreadySet));
+        Assert.Throws<ArgumentOutOfRangeException>(() => InitiativeHoldingManagement.SetHolding(source, -1, true));
+        Assert.Throws<ArgumentOutOfRangeException>(() => InitiativeHoldingManagement.SetHolding(source, source.Tokens.Count, false));
+        Assert.Throws<ArgumentNullException>(() => InitiativeHoldingManagement.SetHolding(null!, 0, true));
+    }
+
+    [TestMethod]
+    public void CreateHoldingUpdateUsesIndexedNativeMessageAndPreservesOptionalState()
+    {
+        var source = List(0, 3, "dup", "other", "dup");
+        source.Tokens[0].State = "13.11";
+        source.Tokens[2].State = null;
+        var update = InitiativeHoldingManagement.CreateUpdate("map-a", source, 2, true).UpdateTokenInitiativeMsg;
+        Assert.AreEqual("map-a", update.ZoneGuid);
+        Assert.AreEqual("dup", update.TokenGuid);
+        Assert.AreEqual(2, update.Index);
+        Assert.IsTrue(update.IsHolding);
+        Assert.IsNull(update.State, "An absent state must remain absent in the indexed update.");
+
+        var clear = InitiativeHoldingManagement.CreateUpdate("map-a", source, 0, false).UpdateTokenInitiativeMsg;
+        Assert.AreEqual(0, clear.Index); Assert.IsFalse(clear.IsHolding);
+        Assert.AreEqual("13.11", clear.State);
+        Assert.Throws<ArgumentException>(() => InitiativeHoldingManagement.CreateUpdate(" ", source, 0, true));
+        Assert.Throws<ArgumentNullException>(() => InitiativeHoldingManagement.CreateUpdate("map-a", null!, 0, true));
+        Assert.Throws<ArgumentOutOfRangeException>(() => InitiativeHoldingManagement.CreateUpdate("map-a", source, source.Tokens.Count, true));
+    }
+
+    [TestMethod]
+    public void IdenticalDuplicateOccurrenceSurvivesCombinedInitiativeOperations()
+    {
+        var source = List(0, 7, "a", "b", "x");
+        source.Tokens[0].State = "10";
+        source.Tokens[1].State = "20";
+        source.Tokens[1].Holding = true;
+        source.Tokens[2].State = "30";
+
+        var list = InitiativeEntryManagement.Add(source, "a", "10");
+        Check(0, 7, ("a", "10", false), ("b", "20", true), ("x", "30", false), ("a", "10", false));
+        Assert.AreEqual(list.Tokens[0], list.Tokens[3]);
+        Assert.AreNotSame(list.Tokens[0], list.Tokens[3]);
+        list.Current = 3;
+        Check(3, 7, ("a", "10", false), ("b", "20", true), ("x", "30", false), ("a", "10", false));
+
+        list = InitiativeSorting.Sort(list);
+        Check(3, 7, ("x", "30", false), ("b", "20", true), ("a", "10", false), ("a", "10", false));
+        list = InitiativeEntryManagement.Remove(list, "x");
+        Check(2, 7, ("b", "20", true), ("a", "10", false), ("a", "10", false));
+        // Moving the active occurrence up selects the occurrence it crosses (native behavior).
+        list = InitiativeReordering.Move(list, 2, InitiativeMoveDirection.Up);
+        Check(2, 7, ("b", "20", true), ("a", "10", false), ("a", "10", false));
+        // Moving a different entry across the active occurrence preserves that occurrence.
+        list = InitiativeReordering.Move(list, 0, InitiativeMoveDirection.Down);
+        Check(2, 7, ("a", "10", false), ("b", "20", true), ("a", "10", false));
+        list = InitiativeReordering.Move(list, 1, InitiativeMoveDirection.Down);
+        Check(1, 7, ("a", "10", false), ("a", "10", false), ("b", "20", true));
+
+        list = InitiativeEntryManagement.SetValue(list, "a", "13.11");
+        Check(1, 7, ("a", "13.11", false), ("a", "13.11", false), ("b", "20", true));
+        list = InitiativeHoldingManagement.SetHolding(list, 1, true);
+        Check(1, 7, ("a", "13.11", false), ("a", "13.11", true), ("b", "20", true));
+        list = InitiativeAdvancement.Advance(list);
+        Check(2, 7, ("a", "13.11", false), ("a", "13.11", true), ("b", "20", true));
+        list = InitiativeAdvancement.Advance(list);
+        Check(0, 8, ("a", "13.11", false), ("a", "13.11", true), ("b", "20", true));
+
+        void Check(int current, int round, params (string TokenId, string State, bool Holding)[] entries)
+        {
+            Assert.AreEqual(current, list.Current);
+            Assert.AreEqual(round, list.Round);
+            Assert.AreEqual("map-a", list.ZoneId);
+            Assert.IsTrue(list.HideNpc);
+            CollectionAssert.AreEqual(entries, list.Tokens.Select(entry => (entry.TokenId, entry.State, entry.Holding)).ToArray());
+        }
     }
 
     private static InitiativeListDto List(int current, int round, params string[] tokenIds)

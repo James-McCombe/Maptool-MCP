@@ -115,7 +115,9 @@ public static class InitiativeEntryManagement
         }
 
         list.Tokens.RemoveAt(index);
-        list.Current = preservedCurrent is null ? -1 : list.Tokens.IndexOf(preservedCurrent);
+        list.Current = preservedCurrent is null ? -1
+            : list.Tokens.Select((entry, i) => (entry, i))
+                .First(pair => ReferenceEquals(pair.entry, preservedCurrent)).i;
         // InitiativeList.removeToken does not change the round.
     }
 

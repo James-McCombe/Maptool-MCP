@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-using System.Net.Sockets;
 using System.Text;
 using MapTool.Protocol;
 using Maptool;
-using MapTool.Protocol.Authentication;
 using MapTool.Protocol.Snapshots;
 using MapTool.ConsoleApp;
 
@@ -29,6 +27,9 @@ var initiativeEntryIndex = -1;
 var hasInitiativeEntryIndex = false;
 var moveDirection = InitiativeMoveDirection.Up;
 var hasMoveDirection = false;
+var setInitiativeHolding = false;
+var holding = false;
+var hasHolding = false;
 string host = "";
 string username = "";
 string mapId = "";
@@ -74,6 +75,13 @@ for (var i = 0; i < args.Length; i++)
             else if (moveDirectionText.Equals("down", StringComparison.OrdinalIgnoreCase)) moveDirection = InitiativeMoveDirection.Down;
             else valid = false;
             break;
+        case "--holding" when i + 1 < args.Length:
+            hasHolding = true;
+            var holdingText = args[++i];
+            if (holdingText.Equals("true", StringComparison.OrdinalIgnoreCase)) holding = true;
+            else if (holdingText.Equals("false", StringComparison.OrdinalIgnoreCase)) holding = false;
+            else valid = false;
+            break;
         case "--x" when i + 1 < args.Length: hasX = int.TryParse(args[++i], out x); valid &= hasX; break;
         case "--y" when i + 1 < args.Length: hasY = int.TryParse(args[++i], out y); valid &= hasY; break;
         case "--auth-only": authOnly = true; break;
@@ -86,17 +94,21 @@ for (var i = 0; i < args.Length; i++)
         case "--set-initiative-value": setInitiativeValue = true; break;
         case "--sort-initiative": sortInitiative = true; break;
         case "--move-initiative-entry": moveInitiativeEntry = true; break;
+        case "--set-initiative-holding": setInitiativeHolding = true; break;
         case "--snapshot-timeout" when i + 1 < args.Length:
             valid &= int.TryParse(args[++i], out snapshotTimeoutSeconds) && snapshotTimeoutSeconds is > 0 and <= 3600;
             break;
         default: valid = false; break;
     }
 }
-if (!valid || (authOnly && watch) || (new[] { moveToken, setTokenProperty, advanceInitiative, addToInitiative, removeFromInitiative, setInitiativeValue, sortInitiative, moveInitiativeEntry }.Count(mode => mode) > 1) ||
+if (!valid || (authOnly && watch) || (new[] { moveToken, setTokenProperty, advanceInitiative, addToInitiative, removeFromInitiative, setInitiativeValue, sortInitiative, moveInitiativeEntry, setInitiativeHolding }.Count(mode => mode) > 1) ||
     (sortInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId))) ||
     (!sortInitiative && hasSortDirection) ||
     (moveInitiativeEntry && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || !hasInitiativeEntryIndex || !hasMoveDirection)) ||
-    (!moveInitiativeEntry && (hasInitiativeEntryIndex || hasMoveDirection)) ||
+    (!moveInitiativeEntry && !setInitiativeHolding && hasInitiativeEntryIndex) ||
+    (!moveInitiativeEntry && hasMoveDirection) ||
+    (setInitiativeHolding && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || !hasInitiativeEntryIndex || !hasHolding || hasMoveDirection)) ||
+    (!setInitiativeHolding && hasHolding) ||
     (advanceInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId))) ||
     (addToInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || !hasInitiativeValue)) ||
     (removeFromInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || hasInitiativeValue)) ||
@@ -108,8 +120,8 @@ if (!valid || (authOnly && watch) || (new[] { moveToken, setTokenProperty, advan
     ((moveToken || setTokenProperty || advanceInitiative || removeFromInitiative) && hasInitiativeValue) ||
     (advanceInitiative && (!string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
     ((addToInitiative || removeFromInitiative || setInitiativeValue) && (hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue)) ||
-    ((moveInitiativeEntry || sortInitiative || advanceInitiative) && (!string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
-    (!moveToken && !setTokenProperty && !advanceInitiative && !addToInitiative && !removeFromInitiative && !setInitiativeValue && !sortInitiative && !moveInitiativeEntry && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
+    ((moveInitiativeEntry || setInitiativeHolding || sortInitiative || advanceInitiative) && (!string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
+    (!moveToken && !setTokenProperty && !advanceInitiative && !addToInitiative && !removeFromInitiative && !setInitiativeValue && !sortInitiative && !moveInitiativeEntry && !setInitiativeHolding && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
     string.IsNullOrWhiteSpace(host) || port is < 1 or > 65535 || string.IsNullOrWhiteSpace(username) ||
     args.Any(a => a.Any(char.IsControl)))
 {
@@ -123,12 +135,16 @@ if (string.IsNullOrEmpty(environmentPassword) && Console.IsInputRedirected)
     return 2;
 }
 
+var authenticated = false;
+var initiativeOperation = advanceInitiative || sortInitiative || moveInitiativeEntry || setInitiativeHolding ||
+    addToInitiative || removeFromInitiative || setInitiativeValue;
 using var cancelled = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancelled.Cancel(); };
 try
 {
     var password = PasswordResolver.Resolve(environmentPassword, () => ReadPassword(cancelled.Token));
     var session = new MapToolSession(message => Console.Error.WriteLine($"[{DateTimeOffset.Now:HH:mm:ss}] {message}"));
+    session.Authenticated += () => authenticated = true;
     if (moveToken)
     {
         var result = await session.MoveTokenAsync(host, port, username, password, mapId, tokenId, x, y,
@@ -199,7 +215,7 @@ try
         }
         if (result.ConcurrentChange)
         {
-            Console.Error.WriteLine("Initiative changed while awaiting confirmation. No mutation was sent; review the current initiative state and retry.");
+            Console.Error.WriteLine(OperationFailureDiagnostics.InitiativeTargetChanged);
             return 1;
         }
         if (result.Confirmed)
@@ -208,6 +224,7 @@ try
             return 0;
         }
         Console.Error.WriteLine($"Initiative advancement not confirmed. Latest authoritative state: round {result.ServerRound}, entry {result.ServerCurrent}, active token {result.ServerTokenName ?? "<none>"}.");
+        Console.Error.WriteLine(OperationFailureDiagnostics.InitiativeUnverified);
         return 1;
     }
     if (sortInitiative)
@@ -220,9 +237,10 @@ try
                 return Task.FromResult(ReadConfirmation(token));
             }, cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds));
         if (result.Cancelled) { Console.WriteLine("Initiative sorting cancelled. No update was sent."); return 0; }
-        if (result.ConcurrentChange) { Console.Error.WriteLine("Initiative changed while awaiting confirmation. No update was sent; review the current state and retry."); return 1; }
+        if (result.ConcurrentChange) { Console.Error.WriteLine(OperationFailureDiagnostics.InitiativeTargetChanged); return 1; }
         if (result.Confirmed) { Console.WriteLine(result.NoChange ? "Initiative is already in the requested order; no update was sent." : $"Server confirmed initiative sorted {sortDirection.ToString().ToLowerInvariant()}."); return 0; }
         Console.Error.WriteLine("Initiative sorting was not confirmed by authoritative server state.");
+        Console.Error.WriteLine(OperationFailureDiagnostics.InitiativeUnverified);
         return 1;
     }
     if (moveInitiativeEntry)
@@ -236,9 +254,27 @@ try
                 return Task.FromResult(ReadConfirmation(token));
             }, cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds));
         if (result.Cancelled) { Console.WriteLine("Initiative entry movement cancelled. No update was sent."); return 0; }
-        if (result.ConcurrentChange) { Console.Error.WriteLine("Initiative changed while awaiting confirmation. No update was sent; review the current state and retry."); return 1; }
+        if (result.ConcurrentChange) { Console.Error.WriteLine(OperationFailureDiagnostics.InitiativeTargetChanged); return 1; }
         if (result.Confirmed) { Console.WriteLine(result.NoChange ? "Entry is already at that boundary; no update was sent." : $"Server confirmed initiative entry moved {moveDirection.ToString().ToLowerInvariant()}."); return 0; }
         Console.Error.WriteLine("Initiative entry movement was not confirmed by authoritative server state.");
+        Console.Error.WriteLine(OperationFailureDiagnostics.InitiativeUnverified);
+        return 1;
+    }
+    if (setInitiativeHolding)
+    {
+        var result = await session.SetInitiativeHoldingAsync(host, port, username, password, mapId, initiativeEntryIndex, holding,
+            (request, token) =>
+            {
+                Console.WriteLine($"Map {request.MapName} (ID: {request.MapId}); setting holding for entry {request.EntryIndex} to {request.Holding.ToString().ToLowerInvariant()}");
+                PrintInitiativeSortState("Current", request.CurrentState, request.MapTokens);
+                PrintInitiativeSortState("Proposed", request.ProposedState, request.MapTokens);
+                return Task.FromResult(ReadConfirmation(token));
+            }, cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds));
+        if (result.Cancelled) { Console.WriteLine("Initiative holding change cancelled. No update was sent."); return 0; }
+        if (result.ConcurrentChange) { Console.Error.WriteLine(OperationFailureDiagnostics.InitiativeTargetChanged); return 1; }
+        if (result.Confirmed) { Console.WriteLine(result.NoChange ? "Initiative entry already has the requested holding state; no update was sent." : $"Server confirmed holding={holding.ToString().ToLowerInvariant()} for initiative entry {initiativeEntryIndex}."); return 0; }
+        Console.Error.WriteLine("Initiative holding state was not confirmed by authoritative server state.");
+        Console.Error.WriteLine(OperationFailureDiagnostics.InitiativeUnverified);
         return 1;
     }
     if (addToInitiative || removeFromInitiative || setInitiativeValue)
@@ -270,7 +306,7 @@ try
         }
         if (result.ConcurrentChange)
         {
-            Console.Error.WriteLine("Initiative changed while awaiting confirmation. No update was sent; review the current initiative state and retry.");
+            Console.Error.WriteLine(OperationFailureDiagnostics.InitiativeTargetChanged);
             return 1;
         }
         if (result.Confirmed)
@@ -285,6 +321,7 @@ try
             return 0;
         }
         Console.Error.WriteLine("Initiative entry change was not confirmed by authoritative server state.");
+        Console.Error.WriteLine(OperationFailureDiagnostics.InitiativeUnverified);
         return 1;
     }
     if (watch)
@@ -308,56 +345,20 @@ try
         Console.WriteLine("Authenticated as GM. Connection closed.");
     else
     {
-        if (campaign is null) throw new MapToolAuthenticationException("Campaign snapshot was not returned.");
+        if (campaign is null) throw new InvalidDataException("Campaign snapshot was not returned.");
         CampaignSnapshotPrinter.Print(campaign, Console.Out);
         Console.WriteLine("Campaign snapshot received. Connection closed.");
     }
     return 0;
 }
-catch (OperationCanceledException)
+catch (Exception e)
 {
-    Console.Error.WriteLine("Cancelled.");
-    return 1;
-}
-catch (MapToolAuthenticationException e)
-{
-    Console.Error.WriteLine($"Authentication failed: {e.Message}");
-    return 1;
-}
-catch (TimeoutException e)
-{
-    Console.Error.WriteLine(e.Message);
-    return 1;
-}
-catch (MapToolSession.MapToolConnectionLostException e)
-{
-    Console.Error.WriteLine($"Connection lost. {e.Message}");
-    return 1;
-}
-catch (SocketException e)
-{
-    Console.Error.WriteLine($"TCP connection failed ({e.SocketErrorCode}). Check the host, port and server TCP settings.");
-    return 1;
-}
-catch (EndOfStreamException)
-{
-    Console.Error.WriteLine("The server closed the connection before authentication completed.");
-    return 1;
-}
-catch (IOException)
-{
-    Console.Error.WriteLine("The connection or message framing failed before authentication completed.");
-    return 1;
-}
-catch (Exception)
-{
-    // Never echo arbitrary exception text: external libraries may include sensitive payloads.
-    Console.Error.WriteLine("Authentication could not complete because of a local or protocol error.");
+    Console.Error.WriteLine(OperationFailureDiagnostics.Describe(e, authenticated, initiativeOperation));
     return 1;
 }
 
 static void PrintUsage() => Console.Error.WriteLine(
-    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--auth-only | --watch | --advance-initiative --map-id <id> | --sort-initiative --map-id <id> [--sort-direction descending|ascending] | --move-initiative-entry --map-id <id> --entry-index <index> --direction up|down | --add-to-initiative --map-id <id> --token-id <id> --initiative-value <value> | --set-initiative-value --map-id <id> --token-id <id> --initiative-value <value> | --remove-from-initiative --map-id <id> --token-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
+    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--auth-only | --watch | --advance-initiative --map-id <id> | --sort-initiative --map-id <id> [--sort-direction descending|ascending] | --move-initiative-entry --map-id <id> --entry-index <index> --direction up|down | --set-initiative-holding --map-id <id> --entry-index <index> --holding true|false | --add-to-initiative --map-id <id> --token-id <id> --initiative-value <value> | --set-initiative-value --map-id <id> --token-id <id> --initiative-value <value> | --remove-from-initiative --map-id <id> --token-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
     "Set MAPTOOL_GM_PASSWORD in the process environment or enter the GM password interactively. Snapshot mode is default; --auth-only preserves authentication mode; --watch monitors supported changes; mutation modes request confirmation then verify authoritative server state.");
 
 static string ReadPassword(CancellationToken cancellationToken)

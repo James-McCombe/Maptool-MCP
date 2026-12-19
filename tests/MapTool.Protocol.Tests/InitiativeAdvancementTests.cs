@@ -54,6 +54,18 @@ public sealed class InitiativeAdvancementTests
     }
 
     [TestMethod]
+    [DataRow(-1, -1, 1, 0)]
+    [DataRow(5, -1, 5, 0)]
+    [DataRow(-1, 0, 1, 1)]
+    public void PartiallyInitializedRoundAndCurrentAdvanceIndependently(int startRound, int startCurrent, int expectedRound, int expectedCurrent)
+    {
+        var result = InitiativeAdvancement.Advance(CreateList(startCurrent, startRound, 2));
+        Assert.AreEqual(expectedRound, result.Round);
+        Assert.AreEqual(expectedCurrent, result.Current);
+        Assert.AreEqual(2, result.Tokens.Count);
+    }
+
+    [TestMethod]
     public void UpdateMessageContainsClonedFullInitiativeList()
     {
         var list = CreateList(0, 3, 2);

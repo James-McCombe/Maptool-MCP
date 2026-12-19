@@ -91,6 +91,19 @@
 - Keep future automated integration testing isolated from personal MapTool instances and campaigns.
 - Report exact build and test results.
 
+### Live Development Server Testing
+
+- Codex may perform read-only connectivity checks and campaign snapshot reads against the designated local development MapTool server when the owner requests them.
+- Use `MAPTOOL_GM_PASSWORD` when available. Never display, log or otherwise expose credential values. If it is unavailable, stop rather than requesting interactive password entry.
+- Request supported command-level approval when required; do not bypass sandbox restrictions.
+- Read-only authorization does not authorize campaign mutations.
+- Live mutation testing requires explicit owner authorization that identifies the target campaign, approved operations and any permitted restoration.
+- Affirm an application mutation prompt only after verifying that its displayed proposal matches the explicitly authorized operation.
+- Verify an authoritative baseline before mutation and authoritative results after each operation and at the end.
+- Stop on unexpected state, failure or an uncertain mutation outcome. Do not automatically retry an uncertain mutation or perform unapproved restoration. Reconcile authoritative state before proposing recovery.
+- Distinguish live protocol verification from owner GUI observation.
+- Do not save or overwrite campaign files without explicit authorization.
+
 ## Code quality
 
 - Prefer straightforward, readable, and maintainable C#.
