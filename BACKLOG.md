@@ -26,7 +26,7 @@ Each stage should provide independently useful functionality.
 
 - [x] 4.3.3 - Initiative value editing, including fractional values (completed and owner live protocol validated).
 - [x] 4.3.4a - Initiative sorting (implemented and owner live protocol validated).
-- [ ] 4.3.4b - Manual initiative reordering.
+- [x] 4.3.4b - Manual initiative reordering (implemented and owner live protocol validated).
 - [ ] 4.3.5 — Holding state management.
 
 #### Initiative Considerations

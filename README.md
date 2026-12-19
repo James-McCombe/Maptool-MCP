@@ -447,10 +447,48 @@ were recognized without sending an update. Fractional initiative `13.11` was
 preserved, as were entry count, holding flags and round. Mystic remained the
 active entry when ascending sorting moved it from index 2 to index 0. The
 server authoritatively verified every mutation. This records protocol
-validation; no separate UI verification is claimed. Manual reordering remains
-pending as Milestone 4.3.4b.
+validation; no separate UI verification is claimed. Manual initiative
+reordering is covered separately under Milestone 4.3.4b below.
 
 The behavior is based on the pinned [`InitiativeList.sort(boolean)` source](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java).
+
+### Move an initiative entry
+
+Move one entry exactly one position without sorting the list. Select the
+zero-based initiative entry index, so duplicate occurrences of the same token
+can be moved independently. Use `up` or `down`:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --move-initiative-entry --map-id <map-id> --entry-index <index> --direction up
+```
+
+The command displays the current and proposed lists, including entry indexes,
+initiative values, holding flags, active entry and round, and asks for
+confirmation. At the first/last entry boundary, the requested move is a no-op
+and sends no update. MapTool 1.18.9's native Move Up/Move Down operations swap
+the selected occurrence with its adjacent entry. Moving the active occurrence
+selects the entry it crossed; moving another occurrence preserves the active
+entry, adjusting its index if necessary. The round, values, holding flags,
+entry count and other list metadata are retained. The operation accepts no
+arbitrary destination index and never sorts automatically.
+
+The client sends a full-list `UpdateInitiativeMsg`, refreshes authoritative
+state before and after confirmation, aborts if it observes an intervening list
+change, and reports success only after the server confirms the proposed list.
+The protocol has no revision or compare-and-swap field, so a race after the
+last pre-update refresh remains possible. Direct updates bypass native UI
+initiative callbacks. These limits match the existing full-list initiative
+operations; no atomic concurrency protection is claimed. Behavior follows the
+pinned [`InitiativeList.moveToken(int, int)` source](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java).
+
+Milestone 4.3.4b passed owner live protocol validation against MapTool 1.18.9.
+The owner moved active Mystic from index 0 down to index 1; Mage became active
+at index 0 and the server confirmed the change. The owner then moved non-active
+Mystic from index 1 up to index 0; Mage remained active and moved to index 1,
+again with server confirmation. Both moves preserved round 2, initiative
+values, holding flags and entry count. Final order was Mystic (`12`), Mage
+(`13.11`, active) and Troll (`22`). This records owner live protocol
+validation; no separate UI verification is claimed.
 
 ### Initiative value editing
 
@@ -515,12 +553,10 @@ The following items are deferred and are not part of the current implementation.
 These are future directions, not current capabilities. No MCP interface,
 pathfinding or game-system-specific behavior is implemented yet.
 
-### Proposed initiative roadmap refinement
-
-Manual initiative reordering remains deferred and is not implemented:
+### Initiative roadmap status
 
 - **4.3.4a: Initiative sorting** is implemented and owner live protocol validated.
-- **4.3.4b: Manual initiative reordering** remains pending.
+- **4.3.4b: Manual initiative reordering** is implemented and owner live protocol validated.
 - **4.3.5: Holding state management.**
 
 Future design should consider fractional initiative values for GM-controlled

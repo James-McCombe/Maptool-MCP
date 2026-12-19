@@ -320,6 +320,65 @@ public sealed class InitiativeEntryManagementTests
         Assert.AreEqual("13.11", result.Tokens[2].State);
     }
 
+    [TestMethod]
+    public void MoveAdjacentEntryPreservesDuplicateOccurrenceMetadataAndRound()
+    {
+        var source = List(1, 7, "dup", "middle", "dup", "last");
+        source.Tokens[0].State = "12.5";
+        source.Tokens[1].State = "ready";
+        source.Tokens[1].Holding = true;
+        source.Tokens[2].State = "12.5";
+        source.Tokens[3].State = "4";
+
+        var movedUp = InitiativeReordering.Move(source, 2, InitiativeMoveDirection.Up);
+        CollectionAssert.AreEqual(new[] { "dup", "dup", "middle", "last" }, movedUp.Tokens.Select(entry => entry.TokenId).ToArray());
+        Assert.AreEqual("ready", movedUp.Tokens[2].State);
+        Assert.IsTrue(movedUp.Tokens[2].Holding);
+        Assert.AreEqual("12.5", movedUp.Tokens[0].State);
+        Assert.AreEqual("12.5", movedUp.Tokens[1].State);
+        Assert.AreEqual(2, movedUp.Current, "The active entry crossed by the moved duplicate must remain active.");
+        Assert.AreEqual(7, movedUp.Round);
+
+        var movedDown = InitiativeReordering.Move(source, 1, InitiativeMoveDirection.Down);
+        CollectionAssert.AreEqual(new[] { "dup", "dup", "middle", "last" }, movedDown.Tokens.Select(entry => entry.TokenId).ToArray());
+        Assert.AreEqual(1, movedDown.Current);
+        Assert.AreEqual(7, movedDown.Round);
+        CollectionAssert.AreEqual(new[] { "dup", "middle", "dup", "last" }, source.Tokens.Select(entry => entry.TokenId).ToArray());
+    }
+
+    [TestMethod]
+    public void MoveActiveEntrySelectsCrossedEntryAndCrossingActivePreservesIt()
+    {
+        var source = List(1, 9, "before", "active", "after");
+        var movedActiveUp = InitiativeReordering.Move(source, 1, InitiativeMoveDirection.Up);
+        CollectionAssert.AreEqual(new[] { "active", "before", "after" }, movedActiveUp.Tokens.Select(entry => entry.TokenId).ToArray());
+        Assert.AreEqual(1, movedActiveUp.Current);
+        Assert.AreEqual("before", movedActiveUp.Tokens[movedActiveUp.Current].TokenId);
+
+        var movedAcrossActive = InitiativeReordering.Move(source, 0, InitiativeMoveDirection.Down);
+        Assert.AreEqual("active", movedAcrossActive.Tokens[movedAcrossActive.Current].TokenId);
+        Assert.AreEqual(0, movedAcrossActive.Current);
+
+        var movedActiveDown = InitiativeReordering.Move(source, 1, InitiativeMoveDirection.Down);
+        Assert.AreEqual("after", movedActiveDown.Tokens[movedActiveDown.Current].TokenId);
+        Assert.AreEqual(1, movedActiveDown.Current);
+    }
+
+    [TestMethod]
+    public void MoveBoundariesAreNoOpsAndUnstartedListsStayUnstarted()
+    {
+        var source = List(-1, -1, "first", "last");
+        Assert.IsTrue(InitiativeEntryManagement.Equivalent(source, InitiativeReordering.Move(source, 0, InitiativeMoveDirection.Up)));
+        Assert.IsTrue(InitiativeEntryManagement.Equivalent(source, InitiativeReordering.Move(source, 1, InitiativeMoveDirection.Down)));
+        var moved = InitiativeReordering.Move(source, 0, InitiativeMoveDirection.Down);
+        Assert.AreEqual(-1, moved.Current);
+        Assert.AreEqual(-1, moved.Round);
+        CollectionAssert.AreEqual(new[] { "last", "first" }, moved.Tokens.Select(entry => entry.TokenId).ToArray());
+        Assert.Throws<ArgumentOutOfRangeException>(() => InitiativeReordering.Move(source, -1, InitiativeMoveDirection.Up));
+        Assert.Throws<ArgumentOutOfRangeException>(() => InitiativeReordering.Move(source, 2, InitiativeMoveDirection.Up));
+        Assert.Throws<ArgumentOutOfRangeException>(() => InitiativeReordering.Move(source, 0, (InitiativeMoveDirection)12));
+    }
+
     private static InitiativeListDto List(int current, int round, params string[] tokenIds)
     {
         var list = new InitiativeListDto { ZoneId = "map-a", Current = current, Round = round, HideNpc = true };

@@ -842,6 +842,85 @@ public sealed class CampaignSnapshotTests
     }
 
     [TestMethod]
+    public async Task MoveInitiativeEntryAsyncSendsConfirmedIndexedMoveAndVerifiesAuthority()
+    {
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign();
+            var list = campaign.Zones[0].Initiative; list.Current = 1; list.Round = 6;
+            list.Tokens[0].TokenId = "token-a"; list.Tokens[0].State = "10"; list.Tokens[0].Holding = true;
+            list.Tokens[1].TokenId = "token-a"; list.Tokens[1].State = "11"; list.Tokens[1].Holding = false;
+            list.Tokens.Add(new TokenInitiativeDto { TokenId = "token-b", State = "12", Holding = true });
+            await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            var update = Message.Parser.ParseFrom(await frames.ReadAsync(token)).UpdateInitiativeMsg.List;
+            CollectionAssert.AreEqual(new[] { "token-a", "token-b", "token-a" }, update.Tokens.Select(entry => entry.TokenId).ToArray());
+            Assert.AreEqual(2, update.Current); Assert.AreEqual(6, update.Round);
+            Assert.AreEqual("10", update.Tokens[0].State); Assert.IsTrue(update.Tokens[0].Holding);
+            Assert.AreEqual("11", update.Tokens[2].State); Assert.IsFalse(update.Tokens[2].Holding);
+            Assert.AreEqual("12", update.Tokens[1].State); Assert.IsTrue(update.Tokens[1].Holding);
+            campaign.Zones[0].Initiative = update;
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            var buffer = new byte[1]; while (await stream.ReadAsync(buffer, token) > 0) { }
+        }, async port =>
+        {
+            var result = await new MapToolSession().MoveInitiativeEntryAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", 2, InitiativeMoveDirection.Up,
+                (request, _) =>
+                {
+                    Assert.AreEqual(2, request.EntryIndex); Assert.AreEqual(InitiativeMoveDirection.Up, request.Direction);
+                    Assert.AreEqual(1, request.CurrentState.Current); Assert.AreEqual(2, request.ProposedState.Current);
+                    return Task.FromResult(true);
+                }, verificationTimeout: TimeSpan.FromSeconds(2));
+            Assert.IsTrue(result.Confirmed); Assert.IsTrue(result.CommandSent); Assert.IsFalse(result.ConcurrentChange);
+            Assert.AreEqual("token-a", result.Cache.Campaign.Zones[0].Initiative.Tokens[0].TokenId);
+            Assert.AreEqual(2, result.Cache.Campaign.Zones[0].Initiative.Current);
+        });
+    }
+
+    [TestMethod]
+    public async Task MoveInitiativeEntryCancellationAndConcurrentChangeDoNotSendUpdate()
+    {
+        await WithServerAsync(async (frames, _, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign(); await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            try { await CampaignSnapshotReader.ReadMessageAsync(frames, token); Assert.Fail("Cancellation must not send an update."); } catch (EndOfStreamException) { }
+        }, async port =>
+        {
+            var result = await new MapToolSession().MoveInitiativeEntryAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", 0, InitiativeMoveDirection.Down,
+                (_, _) => Task.FromResult(false));
+            Assert.IsTrue(result.Cancelled); Assert.IsFalse(result.CommandSent);
+        });
+
+        await WithServerAsync(async (frames, _, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign(); await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            for (var i = 0; i < 2; i++)
+            {
+                await frames.ReadAsync(token);
+                if (i == 1) campaign.Zones[0].Initiative.Tokens[0].State = "intervening";
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            }
+            try { await CampaignSnapshotReader.ReadMessageAsync(frames, token); Assert.Fail("Concurrent modification must not send an update."); } catch (EndOfStreamException) { }
+        }, async port =>
+        {
+            var result = await new MapToolSession().MoveInitiativeEntryAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", 0, InitiativeMoveDirection.Down,
+                (_, _) => Task.FromResult(true));
+            Assert.IsTrue(result.ConcurrentChange); Assert.IsFalse(result.CommandSent);
+        });
+    }
+
+    [TestMethod]
     public async Task SetInitiativeValueAsyncUpdatesNonActiveEntryAndSupportsFractionalStrings()
     {
         var values = new[] { "10", "13.11", "14.1", "14.11", "14.2" };

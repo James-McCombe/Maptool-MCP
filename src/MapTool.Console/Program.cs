@@ -24,6 +24,11 @@ var setInitiativeValue = false;
 var sortInitiative = false;
 var sortDirection = InitiativeSortDirection.Descending;
 var hasSortDirection = false;
+var moveInitiativeEntry = false;
+var initiativeEntryIndex = -1;
+var hasInitiativeEntryIndex = false;
+var moveDirection = InitiativeMoveDirection.Up;
+var hasMoveDirection = false;
 string host = "";
 string username = "";
 string mapId = "";
@@ -58,6 +63,17 @@ for (var i = 0; i < args.Length; i++)
             else if (direction.Equals("ascending", StringComparison.OrdinalIgnoreCase)) sortDirection = InitiativeSortDirection.Ascending;
             else valid = false;
             break;
+        case "--entry-index" when i + 1 < args.Length:
+            hasInitiativeEntryIndex = int.TryParse(args[++i], out initiativeEntryIndex) && initiativeEntryIndex >= 0;
+            valid &= hasInitiativeEntryIndex;
+            break;
+        case "--direction" when i + 1 < args.Length:
+            hasMoveDirection = true;
+            var moveDirectionText = args[++i];
+            if (moveDirectionText.Equals("up", StringComparison.OrdinalIgnoreCase)) moveDirection = InitiativeMoveDirection.Up;
+            else if (moveDirectionText.Equals("down", StringComparison.OrdinalIgnoreCase)) moveDirection = InitiativeMoveDirection.Down;
+            else valid = false;
+            break;
         case "--x" when i + 1 < args.Length: hasX = int.TryParse(args[++i], out x); valid &= hasX; break;
         case "--y" when i + 1 < args.Length: hasY = int.TryParse(args[++i], out y); valid &= hasY; break;
         case "--auth-only": authOnly = true; break;
@@ -69,15 +85,18 @@ for (var i = 0; i < args.Length; i++)
         case "--remove-from-initiative": removeFromInitiative = true; break;
         case "--set-initiative-value": setInitiativeValue = true; break;
         case "--sort-initiative": sortInitiative = true; break;
+        case "--move-initiative-entry": moveInitiativeEntry = true; break;
         case "--snapshot-timeout" when i + 1 < args.Length:
             valid &= int.TryParse(args[++i], out snapshotTimeoutSeconds) && snapshotTimeoutSeconds is > 0 and <= 3600;
             break;
         default: valid = false; break;
     }
 }
-if (!valid || (authOnly && watch) || (new[] { moveToken, setTokenProperty, advanceInitiative, addToInitiative, removeFromInitiative, setInitiativeValue, sortInitiative }.Count(mode => mode) > 1) ||
+if (!valid || (authOnly && watch) || (new[] { moveToken, setTokenProperty, advanceInitiative, addToInitiative, removeFromInitiative, setInitiativeValue, sortInitiative, moveInitiativeEntry }.Count(mode => mode) > 1) ||
     (sortInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId))) ||
     (!sortInitiative && hasSortDirection) ||
+    (moveInitiativeEntry && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || !hasInitiativeEntryIndex || !hasMoveDirection)) ||
+    (!moveInitiativeEntry && (hasInitiativeEntryIndex || hasMoveDirection)) ||
     (advanceInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId))) ||
     (addToInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || !hasInitiativeValue)) ||
     (removeFromInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || string.IsNullOrWhiteSpace(tokenId) || hasInitiativeValue)) ||
@@ -89,7 +108,8 @@ if (!valid || (authOnly && watch) || (new[] { moveToken, setTokenProperty, advan
     ((moveToken || setTokenProperty || advanceInitiative || removeFromInitiative) && hasInitiativeValue) ||
     (advanceInitiative && (!string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
     ((addToInitiative || removeFromInitiative || setInitiativeValue) && (hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue)) ||
-    (!moveToken && !setTokenProperty && !advanceInitiative && !addToInitiative && !removeFromInitiative && !setInitiativeValue && !sortInitiative && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
+    ((moveInitiativeEntry || sortInitiative || advanceInitiative) && (!string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
+    (!moveToken && !setTokenProperty && !advanceInitiative && !addToInitiative && !removeFromInitiative && !setInitiativeValue && !sortInitiative && !moveInitiativeEntry && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
     string.IsNullOrWhiteSpace(host) || port is < 1 or > 65535 || string.IsNullOrWhiteSpace(username) ||
     args.Any(a => a.Any(char.IsControl)))
 {
@@ -203,6 +223,22 @@ try
         if (result.ConcurrentChange) { Console.Error.WriteLine("Initiative changed while awaiting confirmation. No update was sent; review the current state and retry."); return 1; }
         if (result.Confirmed) { Console.WriteLine(result.NoChange ? "Initiative is already in the requested order; no update was sent." : $"Server confirmed initiative sorted {sortDirection.ToString().ToLowerInvariant()}."); return 0; }
         Console.Error.WriteLine("Initiative sorting was not confirmed by authoritative server state.");
+        return 1;
+    }
+    if (moveInitiativeEntry)
+    {
+        var result = await session.MoveInitiativeEntryAsync(host, port, username, password, mapId, initiativeEntryIndex, moveDirection,
+            (request, token) =>
+            {
+                Console.WriteLine($"Map {request.MapName} (ID: {request.MapId}); moving entry {request.EntryIndex} {request.Direction.ToString().ToLowerInvariant()}");
+                PrintInitiativeSortState("Current", request.CurrentState, request.MapTokens);
+                PrintInitiativeSortState("Proposed", request.ProposedState, request.MapTokens);
+                return Task.FromResult(ReadConfirmation(token));
+            }, cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds));
+        if (result.Cancelled) { Console.WriteLine("Initiative entry movement cancelled. No update was sent."); return 0; }
+        if (result.ConcurrentChange) { Console.Error.WriteLine("Initiative changed while awaiting confirmation. No update was sent; review the current state and retry."); return 1; }
+        if (result.Confirmed) { Console.WriteLine(result.NoChange ? "Entry is already at that boundary; no update was sent." : $"Server confirmed initiative entry moved {moveDirection.ToString().ToLowerInvariant()}."); return 0; }
+        Console.Error.WriteLine("Initiative entry movement was not confirmed by authoritative server state.");
         return 1;
     }
     if (addToInitiative || removeFromInitiative || setInitiativeValue)
@@ -321,7 +357,7 @@ catch (Exception)
 }
 
 static void PrintUsage() => Console.Error.WriteLine(
-    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--auth-only | --watch | --advance-initiative --map-id <id> | --sort-initiative --map-id <id> [--sort-direction descending|ascending] | --add-to-initiative --map-id <id> --token-id <id> --initiative-value <value> | --set-initiative-value --map-id <id> --token-id <id> --initiative-value <value> | --remove-from-initiative --map-id <id> --token-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
+    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--auth-only | --watch | --advance-initiative --map-id <id> | --sort-initiative --map-id <id> [--sort-direction descending|ascending] | --move-initiative-entry --map-id <id> --entry-index <index> --direction up|down | --add-to-initiative --map-id <id> --token-id <id> --initiative-value <value> | --set-initiative-value --map-id <id> --token-id <id> --initiative-value <value> | --remove-from-initiative --map-id <id> --token-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
     "Set MAPTOOL_GM_PASSWORD in the process environment or enter the GM password interactively. Snapshot mode is default; --auth-only preserves authentication mode; --watch monitors supported changes; mutation modes request confirmation then verify authoritative server state.");
 
 static string ReadPassword(CancellationToken cancellationToken)
