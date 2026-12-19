@@ -436,7 +436,8 @@ public sealed class CampaignSnapshotTests
         {
             await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
             await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
-            var campaign = CreateCampaign(); await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            var campaign = CreateCampaign();
+            await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
             await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
             try { await CampaignSnapshotReader.ReadMessageAsync(frames, token); Assert.Fail("Cancelled operation sent an update."); } catch (EndOfStreamException) { }
         }, async port =>
@@ -485,7 +486,8 @@ public sealed class CampaignSnapshotTests
         {
             await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
             await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
-            var campaign = CreateCampaign(); await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            var campaign = CreateCampaign();
+            await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
             await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
             await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
             await frames.ReadAsync(token); await frames.ReadAsync(token); // update and authoritative refresh request
@@ -510,6 +512,186 @@ public sealed class CampaignSnapshotTests
         }, async port => await Assert.ThrowsAsync<MapToolSession.MapToolConnectionLostException>(() =>
             new MapToolSession().AdvanceInitiativeAsync("127.0.0.1", port, "MCP-GM", AuthenticationTests.Fixtures.Vectors[0].Password,
                 "map-a", (_, _) => Task.FromResult(true), verificationTimeout: TimeSpan.FromSeconds(2))));
+    }
+
+    [TestMethod]
+    public async Task AddTokenToInitiativeAddsStringValueAndVerifiesFullList()
+    {
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign();
+            campaign.Zones[0].Initiative.Current = 1;
+            campaign.Zones[0].Initiative.Round = 6;
+            campaign.Zones[0].Initiative.HideNpc = true;
+            campaign.Zones[0].Initiative.Tokens[0].State = "ready";
+            campaign.Zones[0].Initiative.Tokens[1].Holding = true;
+            await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            var update = Message.Parser.ParseFrom(await frames.ReadAsync(token));
+            Assert.AreEqual(Message.MessageTypeOneofCase.UpdateInitiativeMsg, update.MessageTypeCase);
+            var list = update.UpdateInitiativeMsg.List;
+            Assert.AreEqual(3, list.Tokens.Count);
+            Assert.AreEqual("token-b", list.Tokens[2].TokenId);
+            Assert.AreEqual("10", list.Tokens[2].State);
+            Assert.IsFalse(list.Tokens[2].Holding);
+            Assert.AreEqual(1, list.Current); Assert.AreEqual(6, list.Round); Assert.IsTrue(list.HideNpc);
+            Assert.AreEqual("ready", list.Tokens[0].State); Assert.IsTrue(list.Tokens[1].Holding);
+            campaign.Zones[0].Initiative = list;
+            await frames.ReadAsync(token); // authoritative GetZone
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            var buffer = new byte[1]; while (await stream.ReadAsync(buffer, token) > 0) { }
+        }, async port =>
+        {
+            var result = await new MapToolSession().AddTokenToInitiativeAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", "token-b", "10", (request, _) =>
+                {
+                    Assert.AreEqual("Hall", request.MapName); Assert.AreEqual("Goblin", request.TokenName);
+                    Assert.AreEqual("token-b", request.TokenId); Assert.AreEqual("10", request.InitiativeValue);
+                    Assert.AreEqual(1, request.CurrentState.Current); Assert.AreEqual(1, request.ProposedState.Current);
+                    Assert.AreEqual("Rogue", request.CurrentActiveTokenName); Assert.AreEqual("Rogue", request.ProposedActiveTokenName);
+                    return Task.FromResult(true);
+                }, verificationTimeout: TimeSpan.FromSeconds(2));
+            Assert.IsTrue(result.Confirmed); Assert.IsTrue(result.CommandSent);
+            Assert.AreEqual(2, result.Cache.Campaign.Zones[0].Tokens.Count, "The initiative add must not create a map token.");
+            Assert.AreEqual(3, result.Cache.Campaign.Zones[0].Initiative.Tokens.Count);
+        });
+    }
+
+    [TestMethod]
+    public async Task RemoveTokenFromInitiativePreservesMapTokenAndVerifiesActiveAdjustment()
+    {
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign(); campaign.Zones[0].Initiative.Current = 1; campaign.Zones[0].Initiative.Round = 9;
+            await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            var update = Message.Parser.ParseFrom(await frames.ReadAsync(token));
+            Assert.AreEqual(Message.MessageTypeOneofCase.UpdateInitiativeMsg, update.MessageTypeCase);
+            Assert.AreEqual(1, update.UpdateInitiativeMsg.List.Tokens.Count);
+            Assert.AreEqual("token-b", update.UpdateInitiativeMsg.List.Tokens[0].TokenId);
+            Assert.AreEqual(0, update.UpdateInitiativeMsg.List.Current);
+            Assert.AreEqual(9, update.UpdateInitiativeMsg.List.Round);
+            campaign.Zones[0].Initiative = update.UpdateInitiativeMsg.List;
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            var buffer = new byte[1]; while (await stream.ReadAsync(buffer, token) > 0) { }
+        }, async port =>
+        {
+            var result = await new MapToolSession().RemoveTokenFromInitiativeAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", "token-a", (request, _) =>
+                {
+                    Assert.AreEqual("Rogue", request.TokenName); Assert.AreEqual(1, request.CurrentState.Current);
+                    Assert.AreEqual(0, request.ProposedState.Current); Assert.AreEqual("Goblin", request.ProposedActiveTokenName);
+                    return Task.FromResult(true);
+                }, verificationTimeout: TimeSpan.FromSeconds(2));
+            Assert.IsTrue(result.Confirmed); Assert.AreEqual(2, result.Cache.Campaign.Zones[0].Tokens.Count);
+            Assert.IsTrue(result.Cache.Campaign.Zones[0].Tokens.Any(item => item.Id == "token-a"), "Removing initiative must retain the map token.");
+        });
+    }
+
+    [TestMethod]
+    public async Task InitiativeEntryChangesHandleCancellationNoOpAndConcurrentChange()
+    {
+        await WithServerAsync(async (frames, _, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign();
+            await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            try { await CampaignSnapshotReader.ReadMessageAsync(frames, token); Assert.Fail("Cancelled request sent another message."); } catch (EndOfStreamException) { }
+        }, async port =>
+        {
+            var result = await new MapToolSession().AddTokenToInitiativeAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", "token-b", "10", (_, _) => Task.FromResult(false));
+            Assert.IsTrue(result.Cancelled); Assert.IsFalse(result.CommandSent);
+        });
+
+        await WithServerAsync(async (frames, _, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign();
+            campaign.Zones[0].Tokens.Add(new TokenDto { Id = "token-c", Name = "Elf", Layer = "TOKEN" });
+            await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            try { await CampaignSnapshotReader.ReadMessageAsync(frames, token); Assert.Fail("No-op removal should not send a replacement."); } catch (EndOfStreamException) { }
+        }, async port =>
+        {
+            var result = await new MapToolSession().RemoveTokenFromInitiativeAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", "token-c", (_, _) => Task.FromResult(true));
+            Assert.IsTrue(result.Confirmed); Assert.IsTrue(result.NoChange); Assert.IsFalse(result.CommandSent);
+        });
+
+        await WithServerAsync(async (frames, _, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign(); await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            await frames.ReadAsync(token); campaign.Zones[0].Initiative.Tokens[0].State = "changed";
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            try { await CampaignSnapshotReader.ReadMessageAsync(frames, token); Assert.Fail("Concurrent change must prevent replacement."); } catch (EndOfStreamException) { }
+        }, async port =>
+        {
+            var result = await new MapToolSession().RemoveTokenFromInitiativeAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", "token-a", (_, _) => Task.FromResult(true));
+            Assert.IsTrue(result.ConcurrentChange); Assert.IsFalse(result.CommandSent);
+        });
+    }
+
+    [TestMethod]
+    public async Task InitiativeEntryChangesValidateIdsAndHandleTimeoutAndDisconnect()
+    {
+        await AssertInitiativeEntryRejectedAsync("missing-map", "token-a");
+        await AssertInitiativeEntryRejectedAsync("map-a", "missing-token");
+
+        await WithServerAsync(async (frames, _, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign(); await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.ReadAsync(token); await Task.Delay(500, token);
+        }, async port =>
+        {
+            var result = await new MapToolSession().AddTokenToInitiativeAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", "token-b", "10", (_, _) => Task.FromResult(true),
+                verificationTimeout: TimeSpan.FromMilliseconds(100));
+            Assert.IsTrue(result.CommandSent); Assert.IsFalse(result.Confirmed);
+        });
+
+        await WithServerAsync(async (frames, _, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign(); await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            await frames.ReadAsync(token); await frames.ReadAsync(token);
+        }, async port => await Assert.ThrowsAsync<MapToolSession.MapToolConnectionLostException>(() =>
+            new MapToolSession().RemoveTokenFromInitiativeAsync("127.0.0.1", port, "MCP-GM", AuthenticationTests.Fixtures.Vectors[0].Password,
+                "map-a", "token-a", (_, _) => Task.FromResult(true), verificationTimeout: TimeSpan.FromSeconds(2))));
+    }
+
+    private static async Task AssertInitiativeEntryRejectedAsync(string mapId, string tokenId)
+    {
+        await WithServerAsync(async (frames, _, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = CreateCampaign() } }.ToByteArray(), token);
+            try { await CampaignSnapshotReader.ReadMessageAsync(frames, token); Assert.Fail("Invalid target caused a refresh or update."); } catch (EndOfStreamException) { }
+        }, async port => await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new MapToolSession().AddTokenToInitiativeAsync("127.0.0.1", port, "MCP-GM", AuthenticationTests.Fixtures.Vectors[0].Password,
+                mapId, tokenId, "10", (_, _) => Task.FromResult(true))));
     }
 
     [TestMethod]

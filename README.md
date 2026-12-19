@@ -30,14 +30,15 @@ currently supports:
 - A confirmed initiative advancement operation. It sends a native full-list
   `UpdateInitiativeMsg` and verifies the resulting round and active entry from
   an authoritative map refresh.
+- Confirmed initiative entry add and remove operations. They preserve the map
+  token, reconcile a full initiative list, and verify the authoritative state.
 - Authentication-only mode for handshake checks.
 
 The latest recorded validation completed a Release build with zero warnings or
-errors and passed all 60 automated tests. Milestones 4.1 and 4.2 and
-environment-variable authentication were live validated by the owner. Milestone
-4.3.1 passed automated verification and owner live protocol validation. The
-Release build completed with zero warnings and errors. The watch cache does not
-cover every campaign message; unsupported message types are logged.
+errors and passed all 70 automated tests. Milestones 4.1 through 4.3.2 and
+environment-variable authentication were live validated by the owner. The
+watch cache does not cover every campaign message; unsupported message types
+are logged.
 
 ## Project direction
 
@@ -275,6 +276,83 @@ Review the displayed current and proposed entries before pressing `Y` to
 advance, or `N`, Enter or Escape to cancel. Success is reported only after the
 authoritative refresh confirms the new initiative state.
 
+### Initiative entry management
+
+The console supports adding an existing map token with
+`--add-to-initiative --map-id <id> --token-id <id> --initiative-value <value>`
+and removing a token's initiative entry or entries with
+`--remove-from-initiative --map-id <id> --token-id <id>`. Both operations show
+the map and target token, current and proposed lists, active-entry and round
+changes, and require confirmation. They update only the initiative list; token
+objects and token properties remain unchanged.
+
+The pinned MapTool 1.18.9 token popup appends a new initiative entry. It does
+not check for an existing occurrence, so adding a token already listed appends
+a duplicate. New entries default to `holding=false`. The initiative value is
+the entry's optional string `state` (`TokenInitiativeDto.state`), not a numeric
+field on the map token. The MapTool entry editor trims its input; this client
+does the same and accepts the resulting value as a string.
+
+The token popup's Remove action removes every initiative occurrence for that
+token, processing duplicate indexes from last to first. Removing an entry
+before the active entry keeps the active token and shifts its index down.
+Removing the active entry selects the following entry when removing index 0,
+or the preceding entry at other indexes. Removing an entry after the active
+one leaves the active index unchanged. Removing the final active entry sets
+the current index to `-1`. These operations do not change the round. Adding to
+an empty or unstarted list appends the entry and leaves its current index and
+round unchanged. Removing a token absent from initiative is an authoritative
+no-op; a map token absent from the map is rejected.
+
+As with advancement, the client gets an authoritative list before prompting
+and again after confirmation. It aborts when it observes a change during the
+confirmation pause, but the full-list `UpdateInitiativeMsg` has no revision or
+compare-and-swap field, so a later race remains possible. Direct list updates
+bypass the local UI add/remove path. `onInitiativeChangeRequest` and
+`onInitiativeChange` are advancement callbacks and are not invoked by these
+direct add/remove operations.
+
+Milestone 4.3.2 passed owner live server validation on map `222`
+(`22B77CB4EC7A45D09BFF5F847CCBB6B9`). The owner added Elf with initiative
+value `10`; authoritative refresh confirmed the entry, holding `false`, and an
+increase from three to four entries while round 2 and Mage at active index 1
+remained unchanged. The owner then removed Elf; authoritative refresh confirmed
+the count returned to three with round and active entry unchanged. Both
+sessions disconnected cleanly. These results confirm server state; no
+independent UI verification or live confirmation of Elf's retained token
+properties was claimed from those operation sessions. In the owner's final
+campaign snapshot, Elf remained on map 222 after removal from initiative. The
+owner confirmed its token ID, coordinates and all raw properties were
+unchanged: HP `55`, AC `20` and Dexterity `20`. Initiative contained the
+original three entries, round remained 2, and Mage remained active at index 1.
+This snapshot confirms the retained token data and restored initiative state;
+no independent UI verification is claimed.
+
+The owner also reports from prior MapTool usage that fractional initiative
+values are supported, including two decimal places such as `x.11`. This is an
+owner-reported behavior and is not asserted here as a finding from the pinned
+source investigation. Fractional initiative editing remains deferred to
+Milestone 4.3.3.
+
+First retrieve the campaign snapshot and identify the Elf token ID on map 222:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60
+```
+
+Then replace `REPLACE_WITH_ELF_TOKEN_ID_FROM_SNAPSHOT` with that token's ID to
+add it with initiative value `10`:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --add-to-initiative --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id REPLACE_WITH_ELF_TOKEN_ID_FROM_SNAPSHOT --initiative-value 10
+```
+
+Remove that same entry (and any duplicate initiative occurrences) with:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --remove-from-initiative --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id REPLACE_WITH_ELF_TOKEN_ID_FROM_SNAPSHOT
+```
+
 ## Development roadmap
 
 1. Continue testing the native protocol library against the pinned MapTool
@@ -317,6 +395,21 @@ The following items are deferred and are not part of the current implementation.
 
 These are future directions, not current capabilities. No MCP interface,
 pathfinding or game-system-specific behavior is implemented yet.
+
+### Proposed initiative roadmap refinement
+
+These initiative capabilities are deferred and are not implemented:
+
+- **4.3.3: Initiative value editing**, including native fractional initiative
+  support.
+- **4.3.4: Initiative sorting and manual reordering.**
+- **4.3.5: Holding state management.**
+
+Future design should consider fractional initiative values for GM-controlled
+tie-breaking; preserving the active combatant during sorting; preventing
+skipped or duplicate turns when initiative order changes; game-system-specific
+holding, delay and ready semantics; and combining initiative editing and
+sorting at the GM orchestration layer where appropriate.
 
 ## Licensing and attribution
 
