@@ -22,6 +22,8 @@ The client targets unmodified MapTool **1.18.9** and currently supports:
   authoritative map refresh, with complete native token DTOs.
 - Continuous watch mode for a documented subset of token, map and initiative
   updates, with a live in-memory cache and MapTool heartbeat traffic.
+- A reusable authenticated persistent session with continuous cache updates,
+  explicit map reconciliation and clean shutdown.
 - Incoming chat content in watch mode, with sender, channel and optional
   recipient metadata plus an inert readable text view of HTML messages.
 - A confirmed absolute token movement operation. It prompts before sending a
@@ -116,8 +118,8 @@ without adding those semantics to the generic protocol library.
 
 - `src/MapTool.Protocol` contains TCP framing, Zstandard compression,
   authentication, protobuf DTOs generated from the pinned upstream schemas,
-  snapshot handling, the in-memory cache, and confirmed token movement and
-  property modification, and initiative advancement operations.
+  snapshot handling, the in-memory cache, persistent session lifecycle,
+  and confirmed token and initiative mutation operations.
 - `src/MapTool.Console` provides the console entry point, masked GM password
   prompt, command-line options, confirmation prompt and diagnostics.
 - `tests/MapTool.Protocol.Tests` contains focused unit and simulated-TCP tests.
@@ -455,9 +457,15 @@ See the pinned
 [Token.updateProperty implementation](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java#L2707)
 for the native operation semantics.
 
-Persistent bidirectional sessions and further synchronization coverage remain
-deferred. Milestone 5.3 observation presentation is complete, including owner
-live validation. Milestone 5.4 remains pending.
+Milestones 5.3 and 5.4 passed owner live validation. Milestone 6.1
+provides the reusable persistent session for watching and map reconciliation.
+Interactive commands, persistent-session mutations and further
+synchronization coverage remain deferred. Owner live validation passed for
+repeated reconciliation during gameplay, authoritative cache comparison,
+zero differences on repeated quiet refreshes, verbose observations,
+heartbeat maintenance, graceful cancellation and remote disconnection. The
+accepted absent-to-empty differences for notes, gm_notes and gm_name remain
+non-blocking.
 
 Milestone 5.2 completed 28 focused inspection, cache and watch tests and the
 full 280-test regression suite. The Release build completed with zero warnings
@@ -858,6 +866,57 @@ Restore Mage's value to `13.11` with:
 ```powershell
 dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --set-initiative-value --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id E5F2BCD093844F008CCA6A2EF16FA665 --initiative-value 13.11
 ```
+
+## Milestone 6.1 — Persistent session foundation
+
+The protocol library exposes `MapToolSession.OpenPersistentSessionAsync`.
+It authenticates once, receives the campaign snapshot and returns a
+`PersistentMapToolSession` that owns the connection and its in-memory cache.
+The existing watch and reconciliation diagnostic use this same session and
+receive loop. One-shot inspection and mutation commands remain available.
+
+- `GetCampaignSnapshot()` returns a detached, complete protobuf copy of the
+  working cache, serialized with incoming cache updates. Existing incremental
+  coverage limitations apply, and the working cache can differ from server state.
+  Previously obtained copies represent historical observations.
+- `RefreshMapAsync(mapId)` validates the cached map ID, requests a native
+  map refresh and returns the existing field-level comparison after replacing
+  the cached map. A second outstanding request is rejected.
+- `Completion` reports normal shutdown or the terminal connection/protocol
+  failure after socket cleanup. `IsActive` indicates whether operations can
+  be accepted. Cancellation of the opening token also stops the active session.
+- `DisposeAsync()` requests shutdown, waits for cleanup and is safe to repeat.
+  Observe `Completion` for unexpected failures. New snapshot and refresh
+  requests fail once cancellation or disconnection has been detected.
+
+One loop coordinates reads, heartbeat writes and map requests. It processes
+incoming events while awaiting a refresh response. There is no native response
+correlation ID or synchronization barrier. Refresh timeout, target removal
+during refresh, or connection failure ends the session to avoid reusing an
+ambiguous response. No automatic reconnection or durable cache is provided.
+Optional diagnostic and observation callbacks run synchronously on the session
+loop and can begin before the opening method returns. They should return
+promptly and avoid synchronously waiting for session operations. The legacy watch initialization callback
+receives its existing cache reference for diagnostic compatibility; retained
+references after shutdown describe historical state.
+
+Automated verification passed 22 focused cases and all 301 regression tests,
+including the eight new persistent session cases. The Release solution build
+completed with zero warnings or errors and `git diff --check` passed.
+
+### Owner validation completed
+
+Use the reconciliation commands below against the PF2E development server.
+Observe normal gameplay events, press R repeatedly (including twice during a
+quiet interval), continue gameplay between requests, then press Q. Repeat
+with Ctrl+C to check cancellation and append `--verbose` to exercise verbose
+observations. For remote disconnection, use a fresh diagnostic connection and
+disconnect that client from the native server, if available, while it is
+waiting for input. The diagnostic reported connection loss and returned
+control to PowerShell without manual termination. The protocol API rejects
+snapshot and refresh requests after shutdown, as covered by simulated-server
+tests. Repeated refreshes without intervening gameplay returned zero
+differences, and gameplay continued between repeated reconciliations.
 
 ## Milestone 5.4 — Cache reconciliation diagnostic
 

@@ -98,9 +98,21 @@ This is exploratory observation, not a formal PF2E test suite. Keep capture game
 
 ### Proposed Next Integration Milestones
 
-Review sequencing after Milestone 5 closure; these are proposed priorities, not approved implementation scope.
+Milestone 6 is approved for incremental implementation. Later integration priorities remain subject to owner review.
 
-#### Persistent Interactive Headless Client
+#### Milestone 6 — Persistent Interactive Headless Client
+
+- [x] 6.1 — Persistent session foundation. Implemented in the protocol library
+  and reused by watch and reconciliation. All 301 regression tests passed
+  (22 focused cases), with zero Release build warnings or errors and a clean
+  diff check. Owner live validation passed for repeated authoritative
+  reconciliation with intervening gameplay, zero differences on repeated
+  quiet refreshes, verbose observations, heartbeat maintenance, graceful
+  cancellation and remote disconnection. The accepted absent-to-empty
+  differences for notes, gm_notes and gm_name remain non-blocking.
+- [ ] 6.2 — Interactive read-only commands.
+- [ ] 6.3 — Existing verified mutation operations within a persistent session.
+- [ ] 6.4 — Integration and reliability validation.
 
 - [ ] Authenticate once and accept interactive commands while continuously watching incoming events.
 - [ ] Reuse MapToolSession operations for the console and eventual MCP interface; retain one-shot commands.
@@ -108,7 +120,10 @@ Review sequencing after Milestone 5 closure; these are proposed priorities, not 
 - [ ] Distinguish command transmission, observed effects and authoritative verification; serialize operations where response correlation requires it.
 - [ ] Validate command sequences against a disposable campaign while the owner observes the native GUI.
 
-#### Milestone 6 Candidate — Token Macro Discovery and Execution
+- [ ] Deferred candidate: classify `SetLiveTypingLabelMsg` as a transient
+  event after verifying its native source behaviour.
+
+#### Deferred Candidate — Token Macro Discovery and Execution
 
 - [ ] Extract native macroProperties from authoritative token DTOs. Live PF2E inspection already exposed macro IDs, indexes, labels, groups, command bodies, tooltips and execution flags.
 - [ ] Present available token macros without requiring GUI selection where possible; investigate whether selection is client-local.

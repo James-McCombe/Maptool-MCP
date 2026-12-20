@@ -1136,10 +1136,77 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             ArgumentNullException.ThrowIfNull(onComparison);
         }
 
+        using var inputLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try
+        {
+            await using var session = await OpenPersistentSessionAsync(host, port, username, password,
+                cancellationToken, snapshotTimeout, onChatMessage, onObservation, onStateChange, onUnhandled,
+                cache =>
+                {
+                    if (reconciliationMapId is not null && !cache.Campaign.Zones.Any(z =>
+                        string.Equals(z.Id, reconciliationMapId, StringComparison.OrdinalIgnoreCase)))
+                        throw new ArgumentException("Reconciliation map is absent from the initial campaign.");
+                    onInitialized(cache);
+                });
+            if (reconciliationMapId is null)
+            {
+                await session.Completion;
+                return;
+            }
+
+            while (session.IsActive)
+            {
+                var request = requestReconciliation!(inputLifetime.Token);
+                if (await Task.WhenAny(request, session.Completion) == session.Completion)
+                    break;
+                if (!await request) return;
+                try
+                {
+                    await session.RefreshMapAsync(reconciliationMapId, onComparison);
+                }
+                catch (InvalidOperationException) when (!session.IsActive)
+                {
+                    await session.Completion;
+                    return;
+                }
+            }
+            await session.Completion;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            diagnostic?.Invoke("Watch cancelled; closing the TCP connection.");
+        }
+        finally
+        {
+            inputLifetime.Cancel();
+        }
+    }
+
+    /// <summary>Authenticates and initializes a session whose receive loop runs until shutdown or failure.</summary>
+    public Task<PersistentMapToolSession> OpenPersistentSessionAsync(string host, int port, string username, string password,
+        CancellationToken cancellationToken = default, TimeSpan? snapshotTimeout = null,
+        Action<MapTool.Protocol.Chat.IncomingChatMessage>? onChatMessage = null,
+        Action<CampaignObservation>? onObservation = null,
+        Action<string>? onStateChange = null, Action<string>? onUnhandled = null)
+        => OpenPersistentSessionAsync(host, port, username, password, cancellationToken, snapshotTimeout,
+            onChatMessage, onObservation, onStateChange, onUnhandled, null);
+
+    private async Task<PersistentMapToolSession> OpenPersistentSessionAsync(string host, int port, string username, string password,
+        CancellationToken cancellationToken, TimeSpan? snapshotTimeout,
+        Action<MapTool.Protocol.Chat.IncomingChatMessage>? onChatMessage,
+        Action<CampaignObservation>? onObservation, Action<string>? onStateChange, Action<string>? onUnhandled,
+        Action<CampaignStateCache>? onInitialized)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentNullException.ThrowIfNull(password);
+        if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+        var timeout = snapshotTimeout ?? TimeSpan.FromSeconds(30);
+        if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(snapshotTimeout));
+
         diagnostic?.Invoke("Preparing an ephemeral client identity.");
         var fingerprint = ClientIdentity.CreateEphemeralFingerprint();
-        using var client = new TcpClient { NoDelay = true };
-        var cacheInitialized = false;
+        var client = new TcpClient { NoDelay = true };
         try
         {
             diagnostic?.Invoke("Opening the TCP connection.");
@@ -1149,166 +1216,18 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             var campaign = await AuthenticateAsync(stream, username, password, fingerprint,
                 cancellationToken, receiveSnapshot: true, snapshotTimeout);
             if (campaign is null) throw new InvalidDataException("No campaign snapshot was returned.");
-
+            cancellationToken.ThrowIfCancellationRequested();
             var cache = new CampaignStateCache(campaign);
-            cacheInitialized = true;
-            if (reconciliationMapId is not null)
-                reconciliationMapId = campaign.Zones.FirstOrDefault(z =>
-                    string.Equals(z.Id, reconciliationMapId, StringComparison.OrdinalIgnoreCase))?.Id
-                    ?? throw new ArgumentException("Reconciliation map is absent from the initial campaign.");
-            onInitialized(cache);
-            await WatchMessagesAsync(stream, username, cache, onStateChange, onUnhandled, cancellationToken, onChatMessage, onObservation,
-                reconciliationMapId, requestReconciliation, onComparison, snapshotTimeout ?? TimeSpan.FromSeconds(30));
+            onInitialized?.Invoke(cache);
+            return new PersistentMapToolSession(client, new MapToolFrameStream(stream, messageLimits),
+                username, cache, timeout, cancellationToken, diagnostic, onStateChange, onUnhandled,
+                onChatMessage, onObservation);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch
         {
-            diagnostic?.Invoke("Watch cancelled; closing the TCP connection.");
-        }
-        catch (EndOfStreamException e) when (cacheInitialized)
-        {
-            throw new MapToolConnectionLostException("The server closed the connection; the campaign cache is no longer current.", e);
-        }
-        catch (IOException e) when (cacheInitialized)
-        {
-            throw new MapToolConnectionLostException("The connection was lost; the campaign cache is no longer current.", e);
-        }
-        catch (SocketException e) when (cacheInitialized)
-        {
-            throw new MapToolConnectionLostException("The connection was lost; the campaign cache is no longer current.", e);
-        }
-        finally
-        {
-            try { client.Client.Shutdown(SocketShutdown.Both); }
-            catch (SocketException) { }
-            catch (ObjectDisposedException) { }
-            client.Dispose();
+            PersistentMapToolSession.CloseClient(client);
             diagnostic?.Invoke("TCP connection closed.");
-        }
-    }
-
-    private async Task WatchMessagesAsync(Stream stream, string username, CampaignStateCache cache,
-        Action<string> onStateChange, Action<string> onUnhandled, CancellationToken cancellationToken,
-        Action<MapTool.Protocol.Chat.IncomingChatMessage>? onChatMessage,
-        Action<CampaignObservation>? onObservation, string? mapId,
-        Func<CancellationToken, Task<bool>>? requestReconciliation,
-        Action<MapCacheComparison>? onComparison, TimeSpan refreshTimeout)
-    {
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cancellationToken = lifetime.Token;
-        var frames = new MapToolFrameStream(stream, messageLimits);
-        using var heartbeat = new PeriodicTimer(TimeSpan.FromSeconds(20));
-        var receive = CampaignSnapshotReader.ReadMessageAsync(frames, cancellationToken);
-        var tick = heartbeat.WaitForNextTickAsync(cancellationToken).AsTask();
-        diagnostic?.Invoke("Campaign watch active; sending MapTool keepalive every 20 seconds.");
-        Task<bool>? request = null;
-        var idle = Task.Delay(Timeout.Infinite, cancellationToken);
-        Task? deadline = null;
-        CancellationTokenSource? refreshDeadline = null;
-        try
-        {
-            request = mapId is null ? null : requestReconciliation!(cancellationToken);
-            while (true)
-            {
-                var ready = await Task.WhenAny(receive, tick, (Task?)request ?? idle, deadline ?? idle);
-                cancellationToken.ThrowIfCancellationRequested();
-                if (deadline is { IsCompleted: true })
-                    throw new TimeoutException("Timed out awaiting the targeted map refresh; closing the diagnostic.");
-                if (ready == request)
-                {
-                    if (!await request!) return;
-                    if (!cache.Campaign.Zones.Any(z => z.Id == mapId))
-                        throw new InvalidDataException("The selected reconciliation map is no longer cached.");
-                    request = null;
-                    refreshDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    refreshDeadline.CancelAfter(refreshTimeout);
-                    deadline = Task.Delay(Timeout.Infinite, refreshDeadline.Token);
-                    try
-                    {
-                        await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = mapId! } }.ToByteArray(),
-                            refreshDeadline.Token);
-                    }
-                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                    {
-                        throw new TimeoutException("Timed out sending the targeted map refresh.");
-                    }
-                    diagnostic?.Invoke($"Requested authoritative map {mapId}.");
-                    continue;
-                }
-                if (ready == receive)
-                {
-                    var message = await receive;
-                    if (deadline is not null && message.PutZoneMsg?.Zone is { } zone && zone.Id == mapId)
-                    {
-                        var comparison = MapCacheComparer.Compare(cache.Campaign.Zones.FirstOrDefault(z => z.Id == mapId), zone);
-                        cache.Apply(message);
-                        refreshDeadline!.Cancel();
-                        refreshDeadline.Dispose();
-                        refreshDeadline = null;
-                        deadline = null;
-                        onComparison!(comparison);
-                        request = requestReconciliation!(cancellationToken);
-                        receive = CampaignSnapshotReader.ReadMessageAsync(frames, cancellationToken);
-                        continue;
-                    }
-                    if (deadline is not null && message.RemoveZoneMsg?.ZoneGuid == mapId)
-                    {
-                        cache.Apply(message);
-                        throw new InvalidDataException("The selected map was removed while awaiting reconciliation.");
-                    }
-                    switch (message.MessageTypeCase)
-                    {
-                        case Message.MessageTypeOneofCase.HeartbeatMsg:
-                            diagnostic?.Invoke("Heartbeat received.");
-                            break;
-                        case Message.MessageTypeOneofCase.PlayerConnectedMsg:
-                            diagnostic?.Invoke($"Player connected: {message.PlayerConnectedMsg.Player.Name}.");
-                            break;
-                        case Message.MessageTypeOneofCase.PlayerDisconnectedMsg:
-                            diagnostic?.Invoke($"Player disconnected: {message.PlayerDisconnectedMsg.Player.Name}.");
-                            break;
-                        case Message.MessageTypeOneofCase.MessageMsg:
-                            var chat = MapTool.Protocol.Chat.IncomingChatMessage.Decode(message.MessageMsg.Message);
-                            if (onChatMessage is null) diagnostic?.Invoke("Chat message received.");
-                            else onChatMessage(chat);
-                            break;
-                        default:
-                            if (onObservation is not null)
-                            {
-                                var observation = cache.Observe(message);
-                                if (observation.Warning) onUnhandled(observation.Description);
-                                else onObservation(observation);
-                                break;
-                            }
-                            var change = cache.Apply(message, out var warning);
-                            if (change is null)
-                                onUnhandled($"Unhandled {message.MessageTypeCase}; campaign cache may be incomplete for this operation.");
-                            else if (warning)
-                                onUnhandled(change);
-                            else
-                                onStateChange(change);
-                            break;
-                    }
-                    receive = CampaignSnapshotReader.ReadMessageAsync(frames, cancellationToken);
-                }
-                else
-                {
-                    if (!await tick) return;
-                    await frames.WriteAsync(new Message
-                    {
-                        HeartbeatMsg = new HeartbeatMsg { Data = username }
-                    }.ToByteArray(), cancellationToken);
-                    diagnostic?.Invoke("Heartbeat sent.");
-                    tick = heartbeat.WaitForNextTickAsync(cancellationToken).AsTask();
-                }
-            }
-        }
-        finally
-        {
-            lifetime.Cancel();
-            refreshDeadline?.Dispose();
-            // Observe the outstanding read before the stream is closed.
-            try { await receive; }
-            catch (Exception) when (cancellationToken.IsCancellationRequested) { }
+            throw;
         }
     }
 

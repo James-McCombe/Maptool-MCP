@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+using System.Net.Sockets;
+using Google.Protobuf;
+using Maptool;
+using MapTool.Protocol.Chat;
+using MapTool.Protocol.Snapshots;
+using MapTool.Protocol.Transport;
+
+namespace MapTool.Protocol;
+
+/// <summary>Owns one authenticated connection and its event-maintained campaign cache.</summary>
+public sealed class PersistentMapToolSession : IAsyncDisposable
+{
+    private sealed record RefreshRequest(string MapId, TaskCompletionSource<MapCacheComparison> Result,
+        Action<MapCacheComparison>? OnComparison);
+
+    private readonly object gate = new();
+    private readonly TcpClient client;
+    private readonly CampaignStateCache cache;
+    private readonly CancellationTokenSource lifetime;
+    private readonly CancellationToken token;
+    private readonly TimeSpan refreshTimeout;
+    private readonly Action<string>? diagnostic;
+    private TaskCompletionSource<RefreshRequest> nextRequest = NewRequestSignal();
+    private RefreshRequest? pending;
+    private bool closed;
+
+    internal PersistentMapToolSession(TcpClient client, MapToolFrameStream frames, string username,
+        CampaignStateCache cache, TimeSpan refreshTimeout, CancellationToken cancellationToken,
+        Action<string>? diagnostic, Action<string>? onStateChange, Action<string>? onUnhandled,
+        Action<IncomingChatMessage>? onChatMessage, Action<CampaignObservation>? onObservation)
+    {
+        this.client = client;
+        this.cache = cache;
+        this.refreshTimeout = refreshTimeout;
+        this.diagnostic = diagnostic;
+        lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        token = lifetime.Token;
+        Completion = RunAsync(frames, username, onStateChange, onUnhandled, onChatMessage, onObservation);
+    }
+
+    /// <summary>Completes after socket cleanup; faults on unexpected disconnection or protocol failure.</summary>
+    public Task Completion { get; }
+
+    public bool IsActive
+    {
+        get { lock (gate) return !closed && !token.IsCancellationRequested; }
+    }
+
+    /// <summary>Returns an independent copy of the working cache while connected.</summary>
+    public CampaignDto GetCampaignSnapshot()
+    {
+        lock (gate)
+        {
+            EnsureActive();
+            return cache.Campaign.Clone();
+        }
+    }
+
+    /// <summary>Requests one refresh. Concurrent requests are rejected; session cancellation stops the operation.</summary>
+    public Task<MapCacheComparison> RefreshMapAsync(string mapId) => RefreshMapAsync(mapId, null);
+
+    internal Task<MapCacheComparison> RefreshMapAsync(string mapId, Action<MapCacheComparison>? onComparison)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
+        lock (gate)
+        {
+            EnsureActive();
+            if (pending is not null)
+                throw new InvalidOperationException("A map refresh is already outstanding.");
+            var map = cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase))
+                ?? throw new ArgumentException("The selected reconciliation map is not cached.", nameof(mapId));
+            pending = new RefreshRequest(map.Id, new(TaskCreationOptions.RunContinuationsAsynchronously), onComparison);
+            nextRequest.SetResult(pending);
+            return pending.Result.Task;
+        }
+    }
+
+    private void EnsureActive()
+    {
+        if (!IsActive) throw new InvalidOperationException("The session is closed or stopping; cached state is no longer current.");
+    }
+
+    private static TaskCompletionSource<RefreshRequest> NewRequestSignal()
+        => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private async Task RunAsync(MapToolFrameStream frames, string username,
+        Action<string>? onStateChange, Action<string>? onUnhandled,
+        Action<IncomingChatMessage>? onChatMessage, Action<CampaignObservation>? onObservation)
+    {
+        Exception? failure = null;
+        try
+        {
+            await WatchMessagesAsync(frames, username, onStateChange, onUnhandled, onChatMessage, onObservation);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            diagnostic?.Invoke("Watch cancelled; closing the TCP connection.");
+        }
+        catch (Exception e)
+        {
+            failure = e switch
+            {
+                EndOfStreamException => new MapToolSession.MapToolConnectionLostException(
+                    "The server closed the connection; the campaign cache is no longer current.", e),
+                IOException or SocketException => new MapToolSession.MapToolConnectionLostException(
+                    "The connection was lost; the campaign cache is no longer current.", e),
+                _ => e
+            };
+            throw failure;
+        }
+        finally
+        {
+            lock (gate)
+            {
+                closed = true;
+                lifetime.Cancel();
+                CloseClient(client);
+                if (pending is not null)
+                {
+                    if (failure is null) pending.Result.TrySetCanceled(token);
+                    else pending.Result.TrySetException(failure);
+                    pending = null;
+                }
+                lifetime.Dispose();
+            }
+            diagnostic?.Invoke("TCP connection closed.");
+        }
+    }
+
+    private async Task WatchMessagesAsync(MapToolFrameStream frames, string username,
+        Action<string>? onStateChange, Action<string>? onUnhandled,
+        Action<IncomingChatMessage>? onChatMessage, Action<CampaignObservation>? onObservation)
+    {
+        using var heartbeat = new PeriodicTimer(TimeSpan.FromSeconds(20));
+        var receive = CampaignSnapshotReader.ReadMessageAsync(frames, token);
+        var tick = heartbeat.WaitForNextTickAsync(token).AsTask();
+        var idle = Task.Delay(Timeout.Infinite, token);
+        RefreshRequest? refresh = null;
+        CancellationTokenSource? refreshDeadline = null;
+        Task? deadline = null;
+        try
+        {
+            diagnostic?.Invoke("Campaign watch active; sending MapTool keepalive every 20 seconds.");
+            while (true)
+            {
+                // This loop alone writes frames and reads responses. The request signal carries no protocol traffic.
+                var request = nextRequest.Task;
+                var ready = await Task.WhenAny(tick, receive, refresh is null ? request : idle, deadline ?? idle);
+                token.ThrowIfCancellationRequested();
+                if (deadline is { IsCompleted: true })
+                    throw new TimeoutException("Timed out awaiting the targeted map refresh; closing the session.");
+                if (ready == request)
+                {
+                    refresh = await request;
+                    lock (gate)
+                    {
+                        if (!cache.Campaign.Zones.Any(z => z.Id == refresh.MapId))
+                            throw new InvalidDataException("The selected reconciliation map is no longer cached.");
+                    }
+                    refreshDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    refreshDeadline.CancelAfter(refreshTimeout);
+                    deadline = Task.Delay(Timeout.Infinite, refreshDeadline.Token);
+                    try
+                    {
+                        await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = refresh.MapId } }.ToByteArray(),
+                            refreshDeadline.Token);
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    {
+                        throw new TimeoutException("Timed out sending the targeted map refresh.");
+                    }
+                    diagnostic?.Invoke($"Requested authoritative map {refresh.MapId}.");
+                    continue;
+                }
+                if (ready == receive)
+                {
+                    var message = await receive;
+                    lock (gate)
+                    {
+                        if (refresh is not null && message.PutZoneMsg?.Zone is { } zone && zone.Id == refresh.MapId)
+                        {
+                            var comparison = MapCacheComparer.Compare(cache.Campaign.Zones.FirstOrDefault(z => z.Id == refresh.MapId), zone);
+                            cache.Apply(message);
+                            refreshDeadline!.Cancel();
+                            refreshDeadline.Dispose();
+                            refreshDeadline = null;
+                            deadline = null;
+                            refresh.OnComparison?.Invoke(comparison);
+                            pending = null;
+                            nextRequest = NewRequestSignal();
+                            refresh.Result.SetResult(comparison);
+                            refresh = null;
+                        }
+                        else if (refresh is not null && message.RemoveZoneMsg?.ZoneGuid == refresh.MapId)
+                        {
+                            cache.Apply(message);
+                            throw new InvalidDataException("The selected map was removed while awaiting reconciliation.");
+                        }
+                        else
+                        {
+                            HandleMessage(message, onStateChange, onUnhandled, onChatMessage, onObservation);
+                        }
+                    }
+                    receive = CampaignSnapshotReader.ReadMessageAsync(frames, token);
+                }
+                else
+                {
+                    if (!await tick) return;
+                    try
+                    {
+                        await frames.WriteAsync(new Message
+                        {
+                            HeartbeatMsg = new HeartbeatMsg { Data = username }
+                        }.ToByteArray(), refreshDeadline?.Token ?? token);
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    {
+                        throw new TimeoutException("Timed out awaiting the targeted map refresh; closing the session.");
+                    }
+                    diagnostic?.Invoke("Heartbeat sent.");
+                    tick = heartbeat.WaitForNextTickAsync(token).AsTask();
+                }
+            }
+        }
+        finally
+        {
+            lock (gate)
+            {
+                closed = true;
+                lifetime.Cancel();
+            }
+            refreshDeadline?.Dispose();
+            try { await receive; }
+            catch (Exception) when (token.IsCancellationRequested) { }
+        }
+    }
+
+    private void HandleMessage(Message message, Action<string>? onStateChange, Action<string>? onUnhandled,
+        Action<IncomingChatMessage>? onChatMessage, Action<CampaignObservation>? onObservation)
+    {
+        switch (message.MessageTypeCase)
+        {
+            case Message.MessageTypeOneofCase.HeartbeatMsg:
+                diagnostic?.Invoke("Heartbeat received.");
+                break;
+            case Message.MessageTypeOneofCase.PlayerConnectedMsg:
+                diagnostic?.Invoke($"Player connected: {message.PlayerConnectedMsg.Player.Name}.");
+                break;
+            case Message.MessageTypeOneofCase.PlayerDisconnectedMsg:
+                diagnostic?.Invoke($"Player disconnected: {message.PlayerDisconnectedMsg.Player.Name}.");
+                break;
+            case Message.MessageTypeOneofCase.MessageMsg:
+                var chat = IncomingChatMessage.Decode(message.MessageMsg.Message);
+                if (onChatMessage is null) diagnostic?.Invoke("Chat message received.");
+                else onChatMessage(chat);
+                break;
+            default:
+                if (onObservation is not null)
+                {
+                    var observation = cache.Observe(message);
+                    if (observation.Warning) (onUnhandled ?? diagnostic)?.Invoke(observation.Description);
+                    else onObservation(observation);
+                    break;
+                }
+                var change = cache.Apply(message, out var warning);
+                if (change is null)
+                    (onUnhandled ?? diagnostic)?.Invoke($"Unhandled {message.MessageTypeCase}; campaign cache may be incomplete for this operation.");
+                else if (warning)
+                    (onUnhandled ?? diagnostic)?.Invoke(change);
+                else
+                    onStateChange?.Invoke(change);
+                break;
+        }
+    }
+
+    /// <summary>Stops the session and awaits cleanup. Inspect Completion for unexpected failures.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        lock (gate)
+        {
+            if (!closed) lifetime.Cancel();
+        }
+        try { await Completion; }
+        catch when (Completion.IsFaulted) { } // Completion retains the terminal error.
+    }
+
+    internal static void CloseClient(TcpClient client)
+    {
+        try { client.Client.Shutdown(SocketShutdown.Both); }
+        catch (SocketException) { }
+        catch (ObjectDisposedException) { }
+        client.Dispose();
+    }
+}

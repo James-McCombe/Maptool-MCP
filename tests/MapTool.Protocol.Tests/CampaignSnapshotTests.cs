@@ -212,6 +212,164 @@ public sealed class CampaignSnapshotTests
         });
     }
 
+    [TestMethod]
+    public async Task PersistentSessionProcessesEventsAndCoordinatesRepeatedRefreshes()
+    {
+        var campaign = CreateCampaign();
+        var refreshed = campaign.Zones[0].Clone();
+        refreshed.Tokens[0].X = 999;
+        refreshed.Tokens[0].Properties["HP"] = "12";
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowResponse = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            await frames.WriteAsync(new Message { RenameZoneMsg = new RenameZoneMsg { ZoneGuid = "map-b", Name = "Changed" } }.ToByteArray(), token);
+            await AssertInspectionRequestAsync(frames, token);
+            await allowResponse.Task.WaitAsync(token);
+            await frames.WriteAsync(TokenPropertyCommand.Create("map-a", "token-a", "HP", "12").ToByteArray(), token);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = refreshed } }.ToByteArray(), token);
+            await AssertInspectionRequestAsync(frames, token);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = refreshed } }.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password,
+                onObservation: observation =>
+                {
+                    if (observation.Message.RenameZoneMsg is not null) observed.TrySetResult();
+                });
+            Assert.IsTrue(session.IsActive);
+            await observed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            var snapshot = session.GetCampaignSnapshot();
+            Assert.AreEqual("Changed", snapshot.Zones[1].Name);
+            snapshot.Zones[0].Tokens[0].X = -1;
+            Assert.AreEqual(123, session.GetCampaignSnapshot().Zones[0].Tokens[0].X);
+            Assert.ThrowsExactly<ArgumentException>(() => session.RefreshMapAsync("missing"));
+            var first = session.RefreshMapAsync("MAP-A");
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.RefreshMapAsync("map-b"));
+            allowResponse.SetResult();
+            var result = await first;
+            Assert.AreEqual(1, result.Differences.Count);
+            Assert.AreEqual("token token-a.x", result.Differences[0].Field);
+            Assert.AreEqual(refreshed, session.GetCampaignSnapshot().Zones[0]);
+            Assert.IsTrue((await session.RefreshMapAsync("map-a")).Matches);
+            await session.DisposeAsync();
+            await session.Completion;
+            Assert.IsFalse(session.IsActive);
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.GetCampaignSnapshot());
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.RefreshMapAsync("map-a"));
+        });
+    }
+
+    [TestMethod]
+    [DataRow("cancel")]
+    [DataRow("disconnect")]
+    [DataRow("dispose")]
+    [DataRow("timeout")]
+    public async Task PersistentSessionInvalidatesCacheAndCompletesPendingRefresh(string ending)
+    {
+        using var stop = new CancellationTokenSource();
+        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, CreateCampaign(), token);
+            await AssertInspectionRequestAsync(frames, token);
+            requested.SetResult();
+            if (ending == "disconnect") return;
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, stop.Token,
+                snapshotTimeout: ending == "timeout" ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(5));
+            var refresh = session.RefreshMapAsync("map-a");
+            await requested.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            if (ending == "cancel") stop.Cancel();
+            if (ending == "dispose") await session.DisposeAsync();
+            if (ending == "disconnect")
+            {
+                await Assert.ThrowsAsync<MapToolSession.MapToolConnectionLostException>(() => refresh);
+                await Assert.ThrowsAsync<MapToolSession.MapToolConnectionLostException>(() => session.Completion);
+            }
+            else if (ending == "timeout")
+            {
+                await Assert.ThrowsAsync<TimeoutException>(() => refresh);
+                await Assert.ThrowsAsync<TimeoutException>(() => session.Completion);
+            }
+            else
+            {
+                await Assert.ThrowsAsync<OperationCanceledException>(() => refresh);
+                await session.Completion;
+            }
+            Assert.IsFalse(session.IsActive);
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.GetCampaignSnapshot());
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.RefreshMapAsync("map-a"));
+        });
+    }
+
+    [TestMethod]
+    public async Task PersistentSessionSendsHeartbeatWhileAwaitingRefresh()
+    {
+        var campaign = CreateCampaign();
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            await AssertInspectionRequestAsync(frames, token);
+            var heartbeat = Message.Parser.ParseFrom(await frames.ReadAsync(token));
+            Assert.AreEqual(Message.MessageTypeOneofCase.HeartbeatMsg, heartbeat.MessageTypeCase);
+            Assert.AreEqual("MCP-GM", heartbeat.HeartbeatMsg.Data);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, snapshotTimeout: TimeSpan.FromSeconds(40));
+            Assert.IsTrue((await session.RefreshMapAsync("map-a")).Matches);
+        }, TimeSpan.FromSeconds(45));
+    }
+
+    [TestMethod]
+    public async Task PersistentSessionDetectsRemoteDisconnectionWhileIdle()
+    {
+        await WithServerAsync(async (frames, _, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, CreateCampaign(), token);
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password);
+            await Assert.ThrowsAsync<MapToolSession.MapToolConnectionLostException>(() => session.Completion);
+            Assert.IsFalse(session.IsActive);
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.GetCampaignSnapshot());
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.RefreshMapAsync("map-a"));
+        });
+    }
+
+    [TestMethod]
+    public async Task PersistentSessionCancellationDuringInitializationClosesConnection()
+    {
+        using var stop = new CancellationTokenSource();
+        var authenticated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await ReadHandshakeAsync(frames, token);
+            await SendAuthMethodAsync(frames, token);
+            await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            await authenticated.Task.WaitAsync(token);
+            stop.Cancel();
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            var session = new MapToolSession();
+            session.Authenticated += () => authenticated.TrySetResult();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => session.OpenPersistentSessionAsync(
+                "127.0.0.1", port, "MCP-GM", AuthenticationTests.Fixtures.Vectors[0].Password, stop.Token));
+        });
+    }
+
     private static Task<TokenInspectionResult> InspectAsync(int port, string[] ids)
         => new MapToolSession().InspectTokensAsync("127.0.0.1", port, "MCP-GM",
             AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", ids, refreshTimeout: TimeSpan.FromSeconds(3));
@@ -2332,9 +2490,9 @@ public sealed class CampaignSnapshotTests
         => frames.WriteAsync(new HandshakeMsg { UseAuthTypeMsg = AuthenticationTests.Fixtures.Vectors[0].Request() }.ToByteArray(), token);
 
     private static async Task WithServerAsync(Func<MapToolFrameStream, NetworkStream, CancellationToken, Task> server,
-        Func<int, Task> client)
+        Func<int, Task> client, TimeSpan? timeout = null)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var deadline = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(10));
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
