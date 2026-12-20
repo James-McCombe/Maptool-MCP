@@ -40,8 +40,8 @@
 
 ## Backlog awareness and forward compatibility
 
-- Read `BACKLOG.md` when beginning a milestone or making significant architectural decisions.
-- Use the backlog to understand future capabilities, security requirements, safety controls, and deferred work.
+- At the beginning of a milestone, review the active milestone and relevant forward-compatibility requirements in `BACKLOG.md`. When making significant architectural decisions, review the relevant backlog and roadmap sections and established architectural decisions.
+- Use the backlog and relevant roadmap sections to understand future capabilities, security requirements, safety controls, and deferred work.
 - Avoid design decisions that unnecessarily obstruct future capabilities.
 - Identify relevant compatibility, concurrency, authorization, and security considerations early.
 - Accommodate future requirements through simple, proportionate design decisions where appropriate.
@@ -129,9 +129,14 @@
 
 ## Documentation
 
-- `README.md` describes current capabilities, usage, verification, and known limitations.
-- `BACKLOG.md` contains future ideas and deferred work.
-- `AGENTS.md` defines repository development instructions.
+- `AGENTS.md` defines mandatory repository development instructions. Read it at session initialization.
+- [README.md](README.md) describes current capabilities, setup, configuration and usage. Retrieve relevant usage sections.
+- [BACKLOG.md](BACKLOG.md) describes active and upcoming development work and relevant forward-compatibility requirements.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) records durable design decisions and rationale. Retrieve decisions relevant to the work.
+- [docs/PROTOCOL.md](docs/PROTOCOL.md) records established native behaviour, source references and limitations. Retrieve relevant sections for protocol implementation or investigation.
+- [CHANGELOG.md](CHANGELOG.md) records completed milestones and historical validation. Retrieve the relevant milestone entries when reviewing evidence.
+- [docs/ROADMAP.md](docs/ROADMAP.md) contains long-term direction and exploratory ideas. Review relevant sections when planning future architecture.
+- Use headings and cross-references to retrieve relevant material selectively. Retrieve additional relevant sections when dependencies, safety considerations or unexpected findings require them.
 - Keep these responsibilities distinct.
 - Update documentation when implemented behaviour changes.
 - Do not describe proposed capabilities as implemented.

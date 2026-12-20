@@ -1,0 +1,383 @@
+# Milestone history and validation
+
+Historical records describe the evidence available at each milestone. Later findings are identified where they supersede earlier observations. Current usage is in [README.md](README.md), native semantics in [docs/PROTOCOL.md](docs/PROTOCOL.md), and upcoming work in [BACKLOG.md](BACKLOG.md).
+
+## Milestone index
+
+- [4.1](#milestone-41--token-movement), [4.2](#milestone-42--token-property-update), [4.3 and child milestones](#milestone-43--initiative-management)
+- [Message size limit correction](#message-size-limit-correction), [environment-variable authentication](#environment-variable-authentication)
+- [5.1](#milestone-51--incoming-chat), [5.2a](#milestone-52a--authoritative-token-inspection), [5.2](#milestone-52--battlefield-synchronization), [5.3](#milestone-53--observation-and-diagnostics), [5.4](#milestone-54--cache-reconciliation-diagnostic)
+- [6.1](#milestone-61--persistent-session-foundation), [6.2](#milestone-62--interactive-read-only-commands), [6.3a](#milestone-63a--persistent-token-mutations-and-outbound-chat), [6.3b](#milestone-63b--persistent-initiative-operations)
+- [Codex-assisted live testing](#codex-assisted-live-testing-capability)
+
+## Milestone 4.1 — Token movement
+
+Recorded live test procedure:
+
+With the test campaign open on a MapTool 1.18.9 server at `127.0.0.1:51234`, run
+the following from an interactive PowerShell terminal:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --move-token --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id 4A84C3FB887A4C62BD112205FD92B531 --x 600 --y 500
+```
+
+Check the displayed map, token name and current/requested coordinates. Press
+`Y` to send the move or `N`, Enter or Escape to cancel. The program reports
+success only after the server returns the requested coordinates in a targeted
+map refresh.
+
+## Milestone 4.2 — Token property update
+
+Milestone 4.2 passed owner live validation against MapTool 1.18.9. The Mage
+token's `HP` property was changed from `40` to `25` using the native
+`setProperty` command. The authoritative map refresh confirmed `25`, and the
+owner independently verified the value in the MapTool UI.
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --set-token-property --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id E5F2BCD093844F008CCA6A2EF16FA665 --property-name HP --property-value 25
+```
+
+Check that the displayed token is Mage, the current raw value is `40`, and the
+requested value is `25`. Press `Y` to apply it, or `N`, Enter or Escape to
+cancel. MapTool treats the property name as a string key and this client treats
+the value as an uninterpreted string.
+
+## Milestone 4.3 — Initiative management
+
+Milestone 4.3 — Initiative Management is complete. Automated regression
+verification passed all 256 tests, and the Release solution build completed
+with zero warnings or errors. The final controlled live protocol regression
+passed all 15 authorized operations across the seven initiative operations,
+including both repeated no-op cases. The original target-map initiative state
+was restored and Map2 initiative state remained unchanged. The owner also
+observed live MapTool GUI changes during development, including initiative
+movement, holding and unholding, and connection and disconnection. Automated
+failure scenarios were not all reproduced live; automated, live protocol and
+owner GUI observations are separate evidence.
+
+The final live regression logged a transient initiative round transition from
+2 to -1 and back to 2 during descending sort. The final authoritative state was
+correct; the cause of the intermediate transition remains unverified.
+
+### 4.3.1 — Advancement
+
+Milestone 4.3.1 passed owner live protocol validation on map `222`
+(`22B77CB4EC7A45D09BFF5F847CCBB6B9`). Mystic at round 1, entry 2 advanced to
+Troll at round 2, entry 0; then Troll at round 2, entry 0 advanced to Mage at
+round 2, entry 1. Both operations received authoritative server confirmation,
+and all three initiative entries were retained. This records protocol
+validation only; no independent UI verification is claimed. The command used
+for the first advancement was:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --advance-initiative --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9
+```
+
+Review the displayed current and proposed entries before pressing `Y` to
+advance, or `N`, Enter or Escape to cancel. Success is reported only after the
+authoritative refresh confirms the new initiative state.
+
+### 4.3.2 — Entry management
+
+Milestone 4.3.2 passed owner live server validation on map `222`
+(`22B77CB4EC7A45D09BFF5F847CCBB6B9`). The owner added Elf with initiative
+value `10`; authoritative refresh confirmed the entry, holding `false`, and an
+increase from three to four entries while round 2 and Mage at active index 1
+remained unchanged. The owner then removed Elf; authoritative refresh confirmed
+the count returned to three with round and active entry unchanged. Both
+sessions disconnected cleanly. These results confirm server state; no
+independent UI verification or live confirmation of Elf's retained token
+properties was claimed from those operation sessions. In the owner's final
+campaign snapshot, Elf remained on map 222 after removal from initiative. The
+owner confirmed its token ID, coordinates and all raw properties were
+unchanged: HP `55`, AC `20` and Dexterity `20`. Initiative contained the
+original three entries, round remained 2, and Mage remained active at index 1.
+This snapshot confirms the retained token data and restored initiative state;
+no independent UI verification is claimed.
+
+First retrieve the campaign snapshot and identify the Elf token ID on map 222:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60
+```
+
+Then replace `REPLACE_WITH_ELF_TOKEN_ID_FROM_SNAPSHOT` with that token's ID to
+add it with initiative value `10`:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --add-to-initiative --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id REPLACE_WITH_ELF_TOKEN_ID_FROM_SNAPSHOT --initiative-value 10
+```
+
+Remove that same entry (and any duplicate initiative occurrences) with:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --remove-from-initiative --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id REPLACE_WITH_ELF_TOKEN_ID_FROM_SNAPSHOT
+```
+
+### 4.3.3 — Initiative value editing
+
+Milestone 4.3.3 passed owner live protocol validation on MapTool 1.18.9. The
+snapshot showed Mage at `13.11`; the owner changed the value to `13.2` and
+restored it to `13.11`. Both mutations received authoritative server
+confirmation. Fractional values were retained without rounding or
+reformatting. Mage remained active at index 1 in round 2, and initiative order,
+unrelated values and holding flags were preserved. Token names and IDs
+displayed correctly, and both sessions disconnected cleanly. This records
+server and console verification; no independent UI verification or live
+duplicate-entry testing is claimed.
+
+To confirm Mage's current value, retrieve the snapshot:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60
+```
+
+Set Mage's value to `13.2`:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --set-initiative-value --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id E5F2BCD093844F008CCA6A2EF16FA665 --initiative-value 13.2
+```
+
+Restore Mage's value to `13.11` with:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --set-initiative-value --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id E5F2BCD093844F008CCA6A2EF16FA665 --initiative-value 13.11
+```
+
+### 4.3.4a — Sorting
+
+Milestone 4.3.4a passed owner live protocol validation against MapTool 1.18.9.
+Ascending and descending sorting both succeeded. Two already-sorted requests
+were recognized without sending an update. Fractional initiative `13.11` was
+preserved, as were entry count, holding flags and round. Mystic remained the
+active entry when ascending sorting moved it from index 2 to index 0. The
+server authoritatively verified every mutation. This records protocol
+validation; no separate UI verification is claimed. Manual initiative
+reordering is covered separately under Milestone 4.3.4b.
+
+### 4.3.4b — Manual reordering
+
+Milestone 4.3.4b passed owner live protocol validation against MapTool 1.18.9.
+The owner moved active Mystic from index 0 down to index 1; Mage became active
+at index 0 and the server confirmed the change. The owner then moved non-active
+Mystic from index 1 up to index 0; Mage remained active and moved to index 1,
+again with server confirmation. Both moves preserved round 2, initiative
+values, holding flags and entry count. Final order was Mystic (`12`), Mage
+(`13.11`, active) and Troll (`22`). This records owner live protocol
+validation; no separate UI verification is claimed.
+
+### 4.3.5 — Holding
+
+Milestone 4.3.5 passed automated regression verification and the final
+controlled live protocol regression against MapTool 1.18.9. Holding true,
+repeated holding true (no-op), and holding false were authoritatively verified;
+the complete initiative baseline was restored afterward. The owner observed
+holding changes in the MapTool GUI during live development validation.
+
+## Message size limit correction
+
+MapTool 1.18.9 uses a four-byte big-endian compressed frame length followed by
+Zstandard data. Its [`ConnectionSuccessfulMsg`](third_party/maptool/1.18.9/proto/handshake.proto)
+includes game data and add-on
+library metadata as well as the assigned role. A PF2E framework development
+campaign produced an authentication response of approximately 8.1 MiB compressed
+and a declared 53 MiB protobuf body, exceeding the original 16 MiB decompression
+limit. The client now uses independent limits throughout authentication,
+snapshots, watch mode and mutations:
+
+Validation of this correction completed a Release solution build with zero
+warnings or errors and passed all 261 automated regression tests. Synthetic
+fixtures cover a successful authentication response above the former 16 MiB
+limit, independent limits and exact boundaries, rejection diagnostics and
+configuration validation. With the new defaults, a read-only snapshot of the
+PF2E development campaign authenticated as GM, received `SetCampaignMsg`,
+enumerated one map with zero tokens and closed cleanly (exit code 0). Nonempty
+token enumeration in that campaign remains unverified. No live mutations or
+owner GUI verification were performed for this correction.
+
+## Environment-variable authentication
+
+Environment-variable authentication has been live validated by the owner
+against MapTool 1.18.9: the console authenticated as GM without prompting,
+retrieved the campaign snapshot, and disconnected cleanly.
+
+## Milestone 5.1 — Incoming chat
+
+Milestone 5.1 passed four focused chat tests and the complete 265-test
+regression suite. The Release build completed with zero warnings or errors and
+`git diff --check` passed. In owner-observed live PF2E watch validation, HTML
+combat cards rendered readable text with sender and numeric channel metadata.
+Attack names, traits, dice calculations, damage types and additional effects
+were preserved. Damage announcements were correlated with observed HP changes.
+Identical combat cards and damage announcements arrived on channels 8 and 2.
+Both are preserved. At this milestone native channel semantics still needed investigation before any filtering or deduplication. Milestone 6.3a later established the channel meanings and GUI-side filtering; see [chat delivery](docs/PROTOCOL.md#chat-delivery-and-confidentiality). The owner ended the manual watch with Ctrl+C and
+confirmed TCP disconnection. Agent-driven watch process cleanup requires a
+bounded run and verified process exit and disconnect.
+
+## Milestone 5.2a — Authoritative token inspection
+
+Live PF2E validation inspected two NPC tokens on the same map using one
+request. The matching response was 31,321 bytes compressed and 227,787 bytes
+decompressed, with an observed retrieval time of 8 ms. Authentication,
+inspection and TCP closure succeeded, and the process exited with code 0.
+Only token summary lines were retained from the live console output.
+The owner accepted Milestone 5.2a and confirmed manual live inspection.
+Milestone 5.2a passed nine focused inspection cases and all 274 automated
+regression tests. The Release solution build completed with zero warnings
+or errors.
+
+## Milestone 5.2 — Battlefield synchronization
+
+Milestone 5.2 uses hybrid synchronization: the watch cache maintains essential
+battlefield information, and authoritative inspection provides complete current
+token DTOs before gameplay decisions. Movement preview messages are recognized
+as transient information and leave committed coordinates untouched. Subsequent
+token replacements also reconcile movement reversions.
+
+Milestone 5.2 completed 28 focused inspection, cache and watch tests and the
+full 280-test regression suite. The Release build completed with zero warnings
+or errors and `git diff --check` passed. The cache changes were validated using
+synthetic protocol fixtures; live verification remains the accepted 5.2a
+read-only inspection.
+
+## Milestone 5.3 — Observation and diagnostics
+
+Owner live validation of Milestone 5.3 passed in normal and verbose modes
+against the PF2E development campaign. Normal mode summarized the initial
+snapshot and large properties, preserved meaningful changes and intermediate
+updates, suppressed unchanged assignments and movement previews, and showed
+committed movement, framework chat and encounter lifecycle changes. Verbose
+mode showed complete property values, unchanged assignments and transient
+movement previews. Both modes sustained their connections and disconnected
+cleanly with Ctrl+C. Temporary negative TempHP values were observed before
+the framework returned TempHP to zero and reduced regular HP; these are
+intermediate observations, not settled outcomes, and watch presentation does
+not calculate game-specific damage.
+Automated validation passed 39 focused cases and the full 287-test regression
+suite. The Release build completed with zero warnings or errors and
+`git diff --check` passed.
+
+## Milestone 5.4 — Cache reconciliation diagnostic
+
+Owner live validation passed against the PF2E development campaign. Five
+authoritative refreshes completed within one authenticated connection:
+the initial baseline reported zero differences; initiative advancement,
+movement, Haste and active effects reported three; movement, attacks and
+damage reported three; creature death and initiative removal reported zero;
+and token editing, initiative changes and token deletion reported zero.
+All six reported differences involved fields without incremental handlers:
+notes, gm_notes and gm_name. For both Watchmage and Goblin Chef, the values
+differed only between absent and empty string representations. The exact
+cause is unverified, and the owner accepted these metadata differences as
+non-blocking. No tracked gameplay-field discrepancies were reported.
+
+Live observations confirmed committed movement including negative
+coordinates, spell effects and large raw property changes, damage and
+intermediate temporary HP updates, initiative advancement and removal,
+creature death, token editing and deletion, repeated authoritative refreshes
+within one authenticated connection, and clean disconnection. The results
+support maintaining a working cache through native incoming events, fetching
+authoritative map state when needed, comparing and reconciling that cache,
+preserving complete underlying state, and leaving game-specific mechanics to
+the existing MapTool framework. No incremental handlers are planned solely
+to eliminate the observed metadata representation differences.
+
+At Milestone 5.4, token creation, deliberate changes to populated GM metadata and consecutive
+refreshes without intervening gameplay had not been explicitly demonstrated.
+They remain additional validation opportunities, not completion blockers.
+
+Subsequent Milestone 6.1 validation completed the quiet consecutive refresh scenario. Token creation and deliberate changes to populated GM metadata remain additional validation opportunities.
+
+## Milestone 6.1 — Persistent session foundation
+
+Automated verification passed 22 focused cases and all 301 regression tests,
+including the eight new persistent session cases. The Release solution build
+completed with zero warnings or errors and `git diff --check` passed.
+
+Owner live validation passed for repeated authoritative reconciliation with intervening gameplay, zero differences on repeated quiet refreshes, verbose observations, heartbeat maintenance, graceful cancellation and remote disconnection. The accepted absent-to-empty differences for notes, gm_notes and gm_name remain non-blocking. Committed as `6edaead68a12f6af262986f15d15741e222d2178`.
+
+The owner validation procedure used the [reconciliation commands](README.md#cache-reconciliation-diagnostic) against the PF2E development server.
+Observe normal gameplay events, press R repeatedly (including twice during a
+quiet interval), continue gameplay between requests, then press Q. Repeat
+with Ctrl+C to check cancellation and append `--verbose` to exercise verbose
+observations. For remote disconnection, use a fresh diagnostic connection and
+disconnect that client from the native server, if available, while it is
+waiting for input. The diagnostic reported connection loss and returned
+control to PowerShell without manual termination. The protocol API rejects
+snapshot and refresh requests after shutdown, as covered by simulated-server
+tests. Repeated refreshes without intervening gameplay returned zero
+differences, and gameplay continued between repeated reconciliations.
+
+## Milestone 6.2 — Interactive read-only commands
+
+Automated validation passed all 301 tests, including cache query independence,
+partial token misses, empty/absent results, invalid query inputs and
+inactive-session access. The focused persistent-session test also verifies
+that reads observe an incoming event and the replacement from an authoritative
+refresh. The Release build passed with zero warnings or errors and
+`git diff --check` passed.
+
+Codex autonomously performed and passed bounded live validation against
+`127.0.0.1:51234` using the distinct
+`MCP-ReadOnly` username and the existing session-scoped credential. One
+authentication and one TCP connection served help, status, map and token
+listing, single and multiple token inspection, initiative retrieval and an
+explicit refresh. The refresh reported a match; subsequent token and
+initiative queries worked. A missing token was reported with found tokens, an
+unknown command and unknown map were rejected, and status confirmed the
+session remained usable. `quit` produced the session's TCP-closed diagnostic
+and the launched client process exited. No campaign mutation was sent. The
+server also emitted unsupported `SetLiveTypingLabelMsg` traffic; existing
+cache coverage limitations apply.
+
+## Milestone 6.3a — Persistent token mutations and outbound chat
+
+All 309 automated tests passed, with a zero-warning, zero-error Release build.
+Controlled live verification used one authenticated GM session on the disposable
+development campaign. Four token mutations were confirmed by authoritative map
+responses (movement, property change and both restorations), followed by two
+confirmed no-op requests. The final explicit refresh matched the cache. The
+original coordinates and property value were restored. Four GM chat messages
+were transmitted; GUI display was not independently confirmed. The session
+maintained its heartbeat, quit successfully, and closed its TCP connection.
+The test process exited with code zero and the socket was observed in TIME_WAIT.
+
+Native channel meanings and GUI-side filtering were verified against pinned MapTool source and matching JAR. See [chat delivery](docs/PROTOCOL.md#chat-delivery-and-confidentiality).
+
+## Milestone 6.3b — Persistent initiative operations
+
+Automated validation passed 34 focused cases, including 30 new test cases, and
+all 339 regression tests. The Release build completed with zero warnings or
+errors and `git diff --check` passed.
+
+Controlled live validation used one authenticated GM connection on the
+development server. Ten mutations were authoritatively confirmed: one value
+change, both sort directions, both movement directions, holding and its
+restoration, participant removal and re-addition, and advancement. Two
+repeated requests were confirmed as no-ops. All five original initiative
+entries, their order, values and holding flags were restored; round 1 remained
+unchanged and the active entry advanced from index 0 (Big Boss Goblin) to
+index 1 (Goblin Chef). The initial explicit refresh reported an unexplained difference. This is a
+non-blocking observation for future integration and reliability validation.
+Its cause has not been investigated. The final explicit refresh matched the cache.
+Token listing confirmed all original tokens and coordinates remained present. Six test-action chat
+announcements and one completion announcement were transmitted on the native
+GM channel; GUI delivery was not independently confirmed. Heartbeat traffic
+continued, the client quit with exit code zero, and the TCP connection was
+observed in TIME_WAIT.
+
+## Codex-assisted live testing capability
+
+- [x] Establish Codex execution of the existing console application against the running development MapTool server.
+- [x] Support owner observation of live changes in the MapTool GUI.
+- [x] Verify interactive terminal confirmation and owner-scoped mutation authorization.
+- [x] Preserve explicit human authorization for campaign mutations.
+- [x] Collect authoritative baseline and result snapshots.
+- [x] Report protocol results separately from owner GUI observation.
+
+The mandatory live-testing and separate command/campaign authorization requirements remain in [AGENTS.md](AGENTS.md#live-development-server-testing).
+
+
+## Documentation restructuring maintenance
+
+The documentation was reorganized into seven files to support selective context retrieval while preserving mandatory safeguards, technical findings and historical evidence. The original three files contained an estimated 31,045 tokens and now contain 11,302. Selective milestone initialization is estimated at approximately 3,710 tokens. All 18 unique pinned upstream references were preserved, and all 86 checked internal links and heading references were valid. No implementation changes were made. Token counts are estimates and do not establish measured model allowance savings.

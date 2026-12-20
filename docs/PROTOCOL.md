@@ -1,0 +1,535 @@
+# Native MapTool protocol reference
+
+Established behaviour and limitations for MapTool 1.18.9. See [supported version](../README.md#supported-version), [architecture](ARCHITECTURE.md), [historical validation](../CHANGELOG.md) and [schema provenance](../third_party/maptool/1.18.9/provenance.md).
+
+## Contents
+
+- [Framing and message limits](#framing-and-message-limits)
+- [Authoritative token inspection](#authoritative-token-inspection)
+- [Watch cache and transient events](#watch-cache-and-transient-events)
+- [Persistent session lifecycle](#persistent-session-lifecycle)
+- [Map reconciliation](#map-reconciliation)
+- [Token mutations](#token-mutations)
+- [Initiative operations](#initiative-operations)
+  - [Shared verification and concurrency](#shared-verification-and-concurrency-limits)
+  - [Advance](#advance-initiative), [entry management](#initiative-entry-management), [value editing](#initiative-value-editing), [sorting](#sort-initiative), [reordering](#move-an-initiative-entry), [holding](#set-initiative-holding)
+  - [Cancellation and uncertain outcomes](#mutation-verification-cancellation-and-uncertain-outcomes), [persistent operations](#persistent-initiative-operations)
+- [Chat delivery and confidentiality](#chat-delivery-and-confidentiality)
+
+## Framing and message limits
+
+MapTool 1.18.9 uses a four-byte big-endian compressed frame length followed by
+Zstandard data. Its [`ConnectionSuccessfulMsg`](../third_party/maptool/1.18.9/proto/handshake.proto)
+includes game data and add-on
+library metadata as well as the assigned role. A PF2E framework development
+campaign produced an authentication response of approximately 8.1 MiB compressed
+and a declared 53 MiB protobuf body, exceeding the original 16 MiB decompression
+limit. The client now uses independent limits throughout authentication,
+snapshots, watch mode and mutations:
+
+| Limit | Default | Console option |
+| --- | --- | --- |
+| Compressed frame | 64 MiB | `--max-compressed-mib` |
+| Decompressed message | 128 MiB | `--max-decompressed-mib` |
+
+These defaults provide headroom for larger native campaign and game data
+messages. Both options accept whole MiB values from 1 to 256 and apply per
+connection, including outgoing payload checks. For example, append
+`--max-compressed-mib 96 --max-decompressed-mib 192` to a console command if
+the campaign requires larger limits. Library callers can pass a
+`MapToolMessageLimits` instance with byte values to `MapToolSession` or
+`MapToolFrameStream`. The existing explicit single-limit frame constructor
+continues to apply its supplied limit to both sizes. The authentication and
+snapshot timeout defaults are unchanged.
+
+The client rejects oversized compressed lengths before allocating the frame
+body and checks decompressed size incrementally before expanding the output
+buffer. Size failures identify the applicable limit and observed or declared
+size without including payload contents. These are per-message resource limits,
+not a total process memory budget. Compressed buffers, decoder working memory,
+decompressed buffers and protobuf objects may coexist, and parsing large
+campaigns can consume considerably more memory than their serialized size.
+Larger overrides increase resource exhaustion exposure, particularly when
+multiple sessions operate concurrently. Use limits appropriate to trusted
+development servers and available memory.
+
+## Authoritative token inspection
+
+The standalone inspection operation authenticates, reads the initial campaign and issues exactly one
+`GetZoneMsg` for the selected map. The response is a complete `PutZoneMsg`,
+which replaces that map in the operation's cache. Intervening supported
+updates are applied in arrival order. The operation then extracts the requested
+tokens, closes the connection and displays their native protobuf fields as
+readable JSON, including raw properties, states, coordinates, classification
+and optional attributes. Missing maps or token IDs produce a nonzero exit
+code, with any found tokens still displayed. Duplicate token IDs are collapsed.
+The protocol API `MapToolSession.InspectTokensAsync` returns the complete DTOs,
+the refreshed map, the reconciled cache and missing token IDs.
+
+MapTool 1.18.9 has no individual-token request. Batching tokens on the same map
+saves redundant map transfers. Its
+[server retrieval handler](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java#L811)
+returns the full zone to the requesting connection. A same-map broadcast can
+be indistinguishable from the response because the protocol has no request
+identifier. Inspection accepts the first matching map replacement after the
+request. This provides an authoritative observation with no atomicity or
+guaranteed request-response correlation. Subsequent changes can make the data
+stale. Stored properties may contain unevaluated expressions, and asset
+references do not include image bytes. A GM inspection can also contain hidden
+information. Apply game-specific perception and authorization separately.
+
+The snapshot timeout also bounds the map refresh by default, and the existing
+transport size limits apply. Diagnostics report compressed and decompressed
+response sizes (excluding the frame header) and retrieval time without
+printing the raw response. Each standalone inspection reauthenticates.
+
+## Watch cache and transient events
+
+Watch mode applies token create/edit/remove, selected token property/state and
+position updates, map create/rename/remove, and initiative-list/entry updates.
+It sends MapTool's 20-second heartbeat and processes messages in arrival order.
+Other message types are logged as unsupported because they may affect campaign
+state outside this cache subset. A disconnect marks the cached state as stale;
+automatic reconnection is not implemented.
+
+MapTool's `StartTokenMoveMsg`, `UpdateTokenMoveMsg`,
+`ToggleTokenMoveWaypointMsg`, and `StopTokenMoveMsg` represent transient move
+selection and path previews, not committed token coordinates. Persistent
+movement uses `UpdateTokenPropertyMsg` with `setXY`; MapTool's GUI drag
+completion can also send a full `PutTokenMsg`. `SetTokenLocationMsg` carries a
+screen location for the special `Table` client, which converts it to map
+coordinates before sending a token update.
+
+Milestone 5.2 uses hybrid synchronization: the watch cache maintains essential
+battlefield information, and authoritative inspection provides complete current
+token DTOs before gameplay decisions. Movement preview messages are recognized
+as transient information and leave committed coordinates untouched. Subsequent
+token replacements also reconcile movement reversions.
+
+The following native token operations are supported (33 of the 56 defined in
+MapTool 1.18.9):
+
+| Category | Operations |
+| --- | --- |
+| Properties and conditions | `setProperty`, `resetProperty`, `setState`, `setAllStates`, `setPropertyType` |
+| Identity and classification | `setName`, `setPC`, `setNPC` |
+| Position, layer and shape | `setX`, `setY`, `setXY`, `setLayer`, `setLayerShape`, `setShape`, `setSnapToGrid`, `setSnapToGridAndXY` |
+| Scale and facing | `setSnapToScale`, `setScaleX`, `setScaleY`, `setScaleXY`, `setFacing`, `removeFacing` |
+| Ownership | `clearAllOwners`, `setOwnedByAll`, `addOwner` |
+| Visibility and sight | `setVisible`, `setVisibleOnlyToOwner`, `setIsAlwaysVisible`, `setHasSight`, `setSightType` |
+| Terrain | `setTerrainModifier`, `setTerrainModifierOperation`, `setTerrainModifiersIgnored` |
+
+The cache removes Boolean-false state entries, applies bulk state updates to
+campaign-defined Boolean states (including absent states), and preserves
+unrelated numeric or Boolean health bar entries. Custom property names match
+case-insensitively and assignments retain the latest key spelling. Coordinate
+updates record prior coordinates even for repeated assignments. Native side
+effects such as PC sight, scale snapping, ownership modes, facing normalization
+and the terrain NONE override are preserved. Campaign property definition and
+map visibility updates are also applied.
+
+Unsupported persistent token operations and malformed supported arguments
+produce warnings with enum name, numeric ID, map ID, token ID and argument
+types. Argument values are omitted from these warnings. Malformed compound
+updates are rejected before any field is changed. Unknown operations retain
+their numeric identifier. Other unsupported message types continue to produce
+the general cache warning.
+
+Deferred operations include footprint, mask topology, image and portrait
+assets, layout, Z-order, flips, labels, GM and speech names, notes, opacity,
+halo colour, macro edits, and attached light source changes. Full map/token
+replacements and authoritative inspection can refresh these stored attributes.
+The cache does not calculate perception, pathfinding or framework mechanics.
+See the pinned
+[Token.updateProperty implementation](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java#L2707)
+for the native operation semantics.
+
+The reusable persistent session supports watch, reconciliation, interactive reads and mutations. Further incremental message coverage remains deferred. `SetLiveTypingLabelMsg` remains a deferred classification candidate pending native source verification.
+
+## Persistent session lifecycle
+
+The protocol library exposes `MapToolSession.OpenPersistentSessionAsync`.
+It authenticates once, receives the campaign snapshot and returns a
+`PersistentMapToolSession` that owns the connection and its in-memory cache.
+The existing watch and reconciliation diagnostic use this same session and
+receive loop. One-shot inspection and mutation commands remain available.
+
+- `GetCampaignSnapshot()` returns a detached, complete protobuf copy of the
+  working cache, serialized with incoming cache updates. Existing incremental
+  coverage limitations apply, and the working cache can differ from server state.
+  Previously obtained copies represent historical observations.
+- `RefreshMapAsync(mapId)` validates the cached map ID, requests a native
+  map refresh and returns the existing field-level comparison after replacing
+  the cached map. A second outstanding request is rejected.
+- `Completion` reports normal shutdown or the terminal connection/protocol
+  failure after socket cleanup. `IsActive` indicates whether operations can
+  be accepted. Cancellation of the opening token also stops the active session.
+- `DisposeAsync()` requests shutdown, waits for cleanup and is safe to repeat.
+  Observe `Completion` for unexpected failures. New snapshot and refresh
+  requests fail once cancellation or disconnection has been detected.
+
+One loop coordinates reads, heartbeat writes and map requests. It processes
+incoming events while awaiting a refresh response. There is no native response
+correlation ID or synchronization barrier. Refresh timeout, target removal
+during refresh, or connection failure ends the session to avoid reusing an
+ambiguous response. No automatic reconnection or durable cache is provided.
+Optional diagnostic and observation callbacks run synchronously on the session
+loop and can begin before the opening method returns. They should return
+promptly and avoid synchronously waiting for session operations. The legacy watch initialization callback
+receives its existing cache reference for diagnostic compatibility; retained
+references after shutdown describe historical state.
+
+Map, token and initiative commands read synchronized process-local cached
+observations. They do not automatically refresh and cached observations may
+not be fully current. `refresh` explicitly requests MapTool's authoritative
+map response, reconciles that map in the cache, and reports the field-level
+comparison. Query results are independent; inspection returns complete native
+token DTO copies and reports missing IDs alongside found tokens. Absent
+initiative data remains distinct from an empty initiative list. Interactive
+mode uses the persistent session's single receive loop and heartbeat. Existing
+one-shot commands remain available.
+
+Incremental cache coverage remains incomplete, so cached observations can be
+incomplete as well as not fully current. `SetLiveTypingLabelMsg` is a deferred
+candidate until its native source behaviour is verified. Refresh handling
+still has no native response correlation ID or synchronization barrier; a
+refresh timeout, target removal during refresh, or connection failure ends
+the session to avoid reusing an ambiguous response.
+
+## Map reconciliation
+
+The diagnostic sends one native GetZoneMsg per request, accepts the first
+matching PutZoneMsg and compares the cached zone immediately before applying
+that response through the existing cache replacement mechanism. Unrelated
+zones and intervening events are processed normally. Repeated comparisons
+use the reconciled cache as their baseline. It sends only read-only map
+requests and normal authentication/heartbeat traffic.
+
+The comparison covers known stored zone and token protobuf fields at the
+field level, with token identity matched by ID, individual raw property
+and state/bar keys, position including previous coordinates, classification,
+layer, ownership, visibility, sight, terrain modifiers, and initiative
+metadata and ordered entries (including repeated occurrences). Raw values
+are compared directly, preserving missing and empty values where represented
+by the schema. Owner and ignored-terrain collections and token membership
+are compared without regard to order. Protobuf maps use key/value equality.
+Other nested DTOs are compared as complete values; ordering within nested
+repeated fields remains significant and may require interpretation during
+live validation. Unknown protobuf fields, campaign-level fields outside
+the selected zone, transient movement previews, chat, external assets and
+framework interpretations are outside the comparison.
+
+Differences are labelled according to current incremental handler coverage.
+A field with no incremental handler can still be refreshed through complete
+token or map replacements. Large values are summarized in the console but
+retained in the comparison result. For example (illustrative synthetic data):
+
+```text
+Map map-a: 2 differences; authoritative map reconciled.
+  token token-a.x (tracked): "123" -> "999"
+  token token-a.gm_name (no incremental handler): <absent> -> "GM"
+```
+
+Responses have no native request correlation ID or revision number, so an
+unsolicited same-map PutZoneMsg can be indistinguishable from the requested
+response. Only one refresh is outstanding. The comparison is against the
+cache as of response processing, including intervening incoming events.
+Concurrent gameplay can produce apparent mismatches or obscure a gap;
+there is no atomic server snapshot or synchronization barrier. A timeout,
+connection loss or removal of the selected map during refresh terminates
+the diagnostic. Compare again after quiet periods when investigating gaps.
+Existing pinned upstream GetZoneMsg/PutZoneMsg behavior and limitations are
+documented in [authoritative token inspection](#authoritative-token-inspection).
+
+## Token mutations
+
+Absolute movement sends the native `setXY` operation and reports success after a targeted authoritative map refresh confirms the requested coordinates.
+
+The client provides a game-system-agnostic operation for setting one raw string
+property on an existing token. It sends MapTool 1.18.9's native
+`UpdateTokenPropertyMsg` with `setProperty`, then requests a targeted map
+refresh and reports success only when the returned token contains the exact
+requested value. Other token properties are preserved. The owner must confirm
+the displayed current and requested raw values before the command is sent; an
+absent property is shown as `<absent>`, while an empty string is shown as `<>`.
+
+MapTool treats the property name as a string key and this client treats
+the value as an uninterpreted string.
+
+Property values can contain spaces. Omit the value to set an empty string.
+Token changes use native setXY and setProperty commands. The session refreshes
+the map before proposing a change, skips an already satisfied request, and
+rechecks the target after confirmation. It verifies the result against
+authoritative map responses and reconciles the cache. Concurrent refreshes,
+mutations and chat requests are rejected during an outstanding operation.
+Heartbeats and incoming events share the connection and receive loop. An
+interrupted write or verification may leave the outcome uncertain. Reconcile
+before retrying. Native refreshes have no correlation ID or atomic compare-and-set.
+
+Reusable token mutation operations on `PersistentMapToolSession` are `MoveTokenAsync` and `SetTokenPropertyAsync`.
+
+## Initiative operations
+
+### Shared verification and concurrency limits
+
+The client obtains authoritative initiative state before presenting a proposal and again after approval. It aborts without transmitting if it observes an intervening change, then verifies the complete proposed list by authoritative map refresh and reconciles the cache after sending. Full-list updates (`UpdateInitiativeMsg`) replace the initiative list. Indexed updates (`UpdateTokenInitiativeMsg`) target occurrences, and multiple indexed writes can be partially applied. The native protocol has no revision or compare-and-swap field, so concurrent changes after the final pre-send refresh can still race with either update type. Direct updates bypass the local UI initiative paths and do not invoke `onInitiativeChangeRequest` or `onInitiativeChange`; operation-specific consequences are detailed below. No atomic concurrency protection is claimed.
+
+### Advance initiative
+
+`--advance-initiative --map-id <id>` prompts with the map, current round and
+active token, then the proposed round and next token. It reads an authoritative
+map state before presenting the proposal and refreshes again after confirmation.
+If the initiative list changed during confirmation, it aborts without sending
+an update. On confirmation it sends `UpdateInitiativeMsg` with a cloned full
+`InitiativeListDto`, changing only `current` and `round`, then verifies the
+authoritative list and reconciles the campaign cache.
+
+The pinned MapTool 1.18.9 [`InitiativeList`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java#L288)
+and [`InitiativePanel`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/tokenpanel/InitiativePanel.java#L620)
+implement these native advancement rules:
+
+- An empty list is a no-op.
+- For a non-empty list, round and current index are calculated independently
+  from the original values.
+- The round becomes 1 if it was negative. Otherwise, it increments when
+  the next index would reach or exceed the list length, and stays unchanged
+  in other cases.
+- The current index becomes 0 if it was negative or the next index would
+  reach or exceed the list length. Otherwise, it increments by one.
+- With two entries, (round, current) transitions from (-1, -1) to (1, 0),
+  from (5, -1) to (5, 0), and from (-1, 0) to (1, 1).
+- An initialized single-entry list stays at index 0 and increments its round.
+- Holding flags, entry state, ordering, NPC visibility and all other list data
+  are retained; holding entries are not skipped by the Next action.
+
+The UI Next action calls `InitiativeList.nextInitiative()`, which invokes the
+`onInitiativeChangeRequest` veto callbacks and then `onInitiativeChange` commit
+callbacks when a change proceeds. A headless `UpdateInitiativeMsg` replaces the
+list directly and does not call that local advancement method, so these
+framework callbacks are not triggered by this operation. In the pinned
+[`ServerMessageHandler`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java#L331)
+the update handler converts the DTO to an initiative list and assigns it to the
+zone directly.
+
+The [shared verification and concurrency limits](#shared-verification-and-concurrency-limits) apply to advancement.
+
+### Initiative entry management
+
+The console supports adding an existing map token with
+`--add-to-initiative --map-id <id> --token-id <id> --initiative-value <value>`
+and removing a token's initiative entry or entries with
+`--remove-from-initiative --map-id <id> --token-id <id>`. Both operations show
+the map and target token, current and proposed lists, active-entry and round
+changes, and require confirmation. They update only the initiative list; token
+objects and token properties remain unchanged.
+
+The pinned MapTool 1.18.9 token popup appends a new initiative entry. It does
+not check for an existing occurrence, so adding a token already listed appends
+a duplicate. New entries default to `holding=false`. The initiative value is
+the entry's optional string `state` (`TokenInitiativeDto.state`), not a numeric
+field on the map token. The MapTool entry editor trims its input; this client
+does the same and accepts the resulting value as a string.
+
+The token popup's Remove action removes every initiative occurrence for that
+token, processing duplicate indexes from last to first. Removing an entry
+before the active entry keeps the active token and shifts its index down.
+Removing the active entry selects the following entry when removing index 0,
+or the preceding entry at other indexes. Removing an entry after the active
+one leaves the active index unchanged. Removing the final active entry sets
+the current index to `-1`. These operations do not change the round. Adding to
+an empty or unstarted list appends the entry and leaves its current index and
+round unchanged. Removing a token absent from initiative is an authoritative
+no-op; a map token absent from the map is rejected.
+
+Add/remove use full-list `UpdateInitiativeMsg` updates and follow the shared verification and concurrency limits. Direct list updates bypass the local UI add/remove path.
+
+### Initiative value editing
+
+To edit an existing entry's value, use
+`--set-initiative-value --map-id <id> --token-id <id> --initiative-value <value>`.
+It requires that the token exist on the map and have at least one initiative
+entry. The display includes the current and proposed value and both initiative
+lists, with token names and IDs, and requires interactive confirmation.
+
+In the pinned MapTool 1.18.9 [`InitiativeList`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java)
+source, an entry's `state` is a string carried as an optional protobuf
+`StringValue`. The [`TokenPopupMenu`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/TokenPopupMenu.java)
+Set State action trims the entered text and stores it as-is; the client applies
+Java's same `String.trim()` boundary behavior. The edit does not parse, round
+or reformat the value, and does not sort the initiative list. MapTool's
+comparator parses numeric-looking state strings as Java `Double` values while
+sorting, but this edit operation does not invoke sorting. The client therefore
+accepts the native string representation, including values such as `13.11`, `14.1`,
+`14.11` and `14.2`; it does not impose integer-only validation or numeric
+formatting. The native operation also permits empty and nonnumeric strings.
+
+The popup finds every initiative index for the selected token and sets the
+state on each occurrence. This command follows that behavior: duplicate
+entries for the token all receive the requested state, each through an indexed
+`UpdateTokenInitiativeMsg` carrying that entry's existing holding flag. There
+is no duplicate selector because the native action targets all occurrences.
+Other entries, order, holding values, round and active index are preserved.
+The pinned [`ServerMessageHandler`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java)
+applies each message to its specified entry index. TokenInitiative state
+changes do not invoke the initiative advancement callbacks
+`onInitiativeChangeRequest` or `onInitiativeChange`.
+
+It sends one native indexed message per matching entry. A disconnect during a duplicate update may leave only some occurrences changed; the shared verification and concurrency limits apply.
+
+The owner also reports from prior MapTool usage that fractional initiative
+values are supported, including two decimal places such as `x.11`. The pinned
+source confirms initiative values are stored as strings and the sorting
+comparator attempts to parse numeric strings as doubles.
+
+### Sort initiative
+
+The operation follows MapTool 1.18.9 `InitiativeList.sort(boolean)`: numeric
+strings compare as Java `double` values, other strings compare ordinally, and
+null states sort below strings. Numeric/string category order follows the
+native comparator. Equal values retain their original order. Original state
+strings, duplicate entries, holding flags, round and the active entry are
+preserved. Sorting does not edit initiative values or use the campaign's
+reverse-sort preference. Editing a value remains a separate operation and
+does not sort automatically.
+
+The parser trims Java `String.trim()` boundary characters (U+0000 through
+U+0020). It accepts `f`, `F`, `d` and `D` suffixes on validated decimal
+numeric literals; hexadecimal suffixes are handled by the local hexadecimal
+parser. Invalid text such as `NaNf` remains a string. This does not claim full
+Java `Double.valueOf` equivalence: the hexadecimal parser accumulates its
+significand in `double`, so extreme significands may round differently, and
+hex exponents outside the `Int32` range remain strings. Exact decimal parsing
+rounding parity has not been exhaustively verified.
+
+Sorting uses full-list `UpdateInitiativeMsg` and follows the shared verification and concurrency limits.
+
+The behavior is based on the pinned [`InitiativeList.sort(boolean)` source](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java).
+
+### Move an initiative entry
+
+At the first or last entry boundary, the requested move is a no-op and sends no update. MapTool 1.18.9's native Move Up/Move Down operations swap
+the selected occurrence with its adjacent entry. Moving the active occurrence
+selects the entry it crossed; moving another occurrence preserves the active
+entry, adjusting its index if necessary. The round, values, holding flags,
+entry count and other list metadata are retained. The operation accepts no
+arbitrary destination index and never sorts automatically.
+
+Reordering uses full-list `UpdateInitiativeMsg` and follows the shared verification and concurrency limits. Behavior follows the
+pinned [`InitiativeList.moveToken(int, int)` source](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java).
+
+### Set initiative holding
+
+This operation follows MapTool 1.18.9's [`InitiativePanel` Hold action](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/tokenpanel/InitiativePanel.java#L645),
+which toggles the selected row. Each row represents one `TokenInitiative`
+occurrence, so duplicate entries for a token can be changed independently by
+index. The console accepts an explicit target value to make setting and
+clearing repeatable. Native [`InitiativeList.TokenInitiative.setHolding(boolean)`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java#L912)
+does nothing when the value already matches; otherwise it changes only the
+holding flag. It does not change initiative values, order, active entry or
+round. This is only the native holding flag; game-system Delay and Ready rules
+are outside the generic protocol library.
+
+The UI builds one indexed `UpdateTokenInitiativeMsg` with map ID, entry token
+ID, index, holding value and the entry's optional state string in
+[`ServerCommandClientImpl`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ServerCommandClientImpl.java#L514);
+the pinned [protocol schema](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/proto/message_types.proto#L333)
+defines those fields. The client preserves that entry's original optional
+initiative state string. Preserving the state matters because the server update
+handler applies both state and holding fields. The pinned
+[`ServerMessageHandler`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java#L311)
+uses the index when its token ID matches. If the index no longer matches, it
+falls back by token only when there is exactly one occurrence; an ambiguous
+duplicate is ignored. An out-of-range index is ignored and diagnosed by this
+client, which does not attempt fallback for that case. The handler broadcasts the message to clients, but that
+broadcast is not authoritative confirmation. This client refreshes the map
+and verifies the complete proposed initiative state before reporting success.
+
+The shared verification and concurrency limits apply to holding. A concurrent reorder involving duplicate occurrences can make the same token ID at the target index refer to a different occurrence. Direct protocol messages also bypass the native UI action's permission-based enablement; explicit console confirmation remains required. This operation does not add server-side authorization behavior.
+
+### Mutation verification, cancellation and uncertain outcomes
+
+All initiative mutations validate the embedded initiative map ID and required
+token membership against the authoritative map before presenting a proposal
+and again after approval. A missing target or inconsistent map identity
+prevents transmission, even if the initiative entries otherwise match.
+The initial refresh has a bounded timeout. Owner confirmation uses the caller's
+cancellation token, and approval starts a fresh verification deadline covering
+the pre-send refresh, transmission and authoritative verification.
+
+Cancellation before a mutation frame starts transmission leaves the campaign
+unchanged by that operation. If cancellation interrupts transmission or occurs
+after a mutation write but before authoritative verification, the session raises
+`InitiativeMutationInterruptedException`. Its `CompletedWrites` count describes
+frames written locally, and `WriteInProgress` indicates uncertain delivery of
+an additional frame. Neither indicates server acknowledgement. Duplicate value
+updates can be partially applied. The console reports the uncertainty and
+instructs the owner to reconcile authoritative state before retrying. The session closes the
+connection without automatically retrying or attempting rollback. An already
+verified result remains successful. Verification timeout and connection loss
+after transmission also require reconciliation.
+
+Console failures distinguish authentication, target validation, authoritative
+refresh and interrupted or unverified mutation outcomes. Diagnostics use
+controlled protocol messages and omit arbitrary exception content and credentials.
+
+### Persistent initiative operations
+
+Entry indices are zero-based. Initiative values retain native string semantics.
+Omit the value when adding a token to leave its initiative unset, or when
+setting initiative to assign an empty string.
+The reusable session methods are `AdvanceInitiativeAsync`,
+`AddTokenToInitiativeAsync`, `RemoveTokenFromInitiativeAsync`,
+`SetInitiativeValueAsync`, `SortInitiativeAsync`, `MoveInitiativeEntryAsync`
+and `SetInitiativeHoldingAsync`. They use the existing initiative planning
+and native message builders from Milestone 4.3. The confirmation contains
+detached current and proposed lists and map tokens. A fresh authoritative
+map read precedes the proposal; a satisfied request returns without sending
+a mutation. A further authoritative read after approval detects observable
+initiative or target membership changes. The session sends native updates
+through its existing single receive/write loop, then refreshes and verifies
+the entire initiative list. Duplicate value updates send indexed native
+messages in descending index order. Verification reconciles the cache.
+
+The same native limitations documented for the standalone initiative operations above
+apply, including framework callback bypasses, possible partial application
+of multiple indexed updates, and lack of atomic compare-and-set or refresh
+correlation. Interrupted or unsuccessful verification after submission is
+reported as an uncertain outcome; reconcile before retrying. Concurrent
+mutations, chat and explicit refreshes are rejected while an operation is
+outstanding. The one-shot commands remain available.
+
+## Chat delivery and confidentiality
+
+Watch mode receives MapTool `MessageMsg` values containing `TextMessageDto`
+metadata and the original message string. It preserves that string unchanged
+in the protocol event and displays a plain-text rendering in the console.
+Available metadata includes numeric channel, source, optional target and
+transforms. HTML presentation is reduced to text with entity decoding and
+line breaks for common headings, paragraphs, lists, rows and cells. Images and
+script/style contents are omitted. HTML, JavaScript and external resources are
+never executed or retrieved. This small extractor is not a browser or a full
+HTML parser, so unusual nesting and CSS layouts may not render exactly like
+MapTool. Plain-text content is retained as written. Watch mode remains limited
+to the supported incoming message subset.
+
+`PersistentMapToolSession.SendChatAsync` uses native channel 2 (GM),
+the authenticated username, no target or transform history, and HTML-escaped
+text. Completion indicates local transmission. The server forwards the supplied
+message to other clients, excluding the origin. Native GUI clients filter GM
+messages locally. This channel is unsuitable for confidential information.
+The server forwards the supplied sender field, so the session supplies its own
+authenticated username. There is no delivery acknowledgement.
+
+The native channel values are 0 (general), 1 (say), 2 (GM), 3 (self),
+4 (group), 5 (whisper), 6 (GM and self), 7 (everyone except self),
+8 (non-GM), and 9 (non-GM except self). Group and whisper carry a target;
+the GUI applies the relevant channel and recipient filtering. The earlier
+observations of channels 8 and 2 therefore represent distinct native channels.
+This milestone preserves existing incoming chat handling.
+
+Verified against the pinned MapTool 1.18.9 source and matching JAR:
+
+- [TextMessage.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/TextMessage.java)
+- [ServerCommandClientImpl.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ServerCommandClientImpl.java)
+- [ServerMessageHandler.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java)
+- [MapTool.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/MapTool.java)
