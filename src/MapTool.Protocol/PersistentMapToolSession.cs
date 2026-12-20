@@ -12,7 +12,7 @@ namespace MapTool.Protocol;
 public sealed partial class PersistentMapToolSession : IAsyncDisposable
 {
     private sealed record RefreshRequest(string MapId, TaskCompletionSource<MapCacheComparison> Result,
-        Action<MapCacheComparison>? OnComparison, Message? Command = null, CancellationToken Cancellation = default);
+        Action<MapCacheComparison>? OnComparison, Message? Command = null, CancellationToken Cancellation = default, IReadOnlyList<Message>? Commands = null);
 
     private readonly object gate = new();
     private readonly TcpClient client;
@@ -218,6 +218,9 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                     {
                         if (refresh.Command is not null)
                             await frames.WriteAsync(refresh.Command.ToByteArray(), refreshDeadline.Token);
+                        if (refresh.Commands is not null)
+                            foreach (var command in refresh.Commands)
+                                await frames.WriteAsync(command.ToByteArray(), refreshDeadline.Token);
                         if (refresh.MapId.Length == 0)
                         {
                             lock (gate)

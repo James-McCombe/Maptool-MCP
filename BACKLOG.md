@@ -125,7 +125,17 @@ Milestone 6 is approved for incremental implementation. Later integration priori
   Original coordinates and property value were restored. Four native GM chat
   messages were transmitted; owner GUI observation remains unverified.
   Final refresh matched and disconnect and process exit were confirmed.
-- [ ] 6.3b — Persistent initiative mutations.
+- [x] 6.3b — Persistent initiative mutations. All 339 automated tests passed,
+  including 34 focused persistent initiative and interactive parsing cases.
+  Release build completed with zero warnings or errors and diff check passed.
+  One authenticated live session confirmed all seven initiative operations,
+  ten mutations and two no-ops, with seven GM chat transmissions. Original
+  initiative membership, order, values and holding status were restored.
+  Round 1 was unchanged; the active entry advanced from Big Boss Goblin to
+  Goblin Chef. Final refresh matched the cache and TCP disconnect and process
+  exit were confirmed. The unexplained initial cache difference is a non-blocking
+  observation for future integration and reliability validation. Its cause was
+  not investigated. Owner GUI chat delivery remains unverified.
 - [ ] 6.3c — Combined live mutation validation.
 - [ ] 6.4 — Integration and reliability validation.
 

@@ -411,7 +411,8 @@ try
                 switch (parts[0].ToLowerInvariant())
                 {
                     case "help" when parts.Length == 1:
-                        Console.WriteLine("help | status | maps | tokens <map-id> | inspect <map-id> <token-id> [token-id ...] | initiative <map-id> | refresh <map-id> | move <map-id> <token-id> <x> <y> | set-property <map-id> <token-id> <property-name> <value> | chat <message> | quit"); break;
+                        Console.WriteLine("help | status | maps | tokens <map-id> | inspect <map-id> <token-id> [token-id ...] | initiative <map-id> | refresh <map-id> | move <map-id> <token-id> <x> <y> | set-property <map-id> <token-id> <property-name> <value> | chat <message> | quit");
+                        Console.WriteLine("advance-initiative <map-id> | add-to-initiative <map-id> <token-id> [initiative-value] | remove-from-initiative <map-id> <token-id> | set-initiative-value <map-id> <token-id> [initiative-value] | sort-initiative <map-id> <ascending|descending> | move-initiative-entry <map-id> <entry-index> <up|down> | set-initiative-holding <map-id> <entry-index> <true|false>"); break;
                     case "status" when parts.Length == 1:
                         Console.WriteLine($"Connected; cache available: {persistent.IsActive}; cached observations may not be fully current."); break;
                     case "maps" when parts.Length == 1:
@@ -455,6 +456,25 @@ try
                             changed.Confirmed ? $"Server confirmed property <{changed.ServerRawValue}>; command sent: {changed.CommandSent}." :
                             $"Property update unconfirmed; latest authoritative value <{changed.ServerRawValue}>.");
                         if (!changed.Confirmed && !changed.Cancelled) return 1;
+                        break;
+                    case "advance-initiative":
+                    case "add-to-initiative":
+                    case "remove-from-initiative":
+                    case "set-initiative-value":
+                    case "sort-initiative":
+                    case "move-initiative-entry":
+                    case "set-initiative-holding":
+                        var initiativeResult = await InteractiveCommandParser.ExecuteInitiativeAsync(persistent, line, parts,
+                            async (proposal, token) =>
+                            {
+                                Console.WriteLine($"{proposal.Operation} on {proposal.MapName} ({proposal.MapId})");
+                                PrintInitiativeSortState("Current", proposal.CurrentState, proposal.MapTokens);
+                                PrintInitiativeSortState("Proposed", proposal.ProposedState, proposal.MapTokens);
+                                return await ConfirmInteractiveAsync(token);
+                            }, cancelled.Token);
+                        Console.WriteLine(initiativeResult.ConcurrentChange ? OperationFailureDiagnostics.InitiativeTargetChanged :
+                            initiativeResult.Cancelled ? "Initiative change cancelled." :
+                            $"Server confirmed initiative; command sent: {initiativeResult.CommandSent}.");
                         break;
                     case "chat" when parts.Length >= 2:
                         await persistent.SendChatAsync(InteractiveCommandParser.Tail(line, 1), cancelled.Token);

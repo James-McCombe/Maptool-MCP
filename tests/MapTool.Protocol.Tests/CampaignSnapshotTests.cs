@@ -373,6 +373,164 @@ public sealed class CampaignSnapshotTests
         });
     }
     [TestMethod]
+    public async Task PersistentInitiativeOperationsReuseConnectionAndReconcile()
+    {
+        var campaign = CreateCampaign();
+        var zone = campaign.Zones[0];
+        zone.Initiative.Tokens[0].State = "20";
+        zone.Initiative.Tokens[1].State = "10";
+        zone.Initiative.Tokens.Add(new TokenInitiativeDto { TokenId = "token-b", State = "15" });
+        zone.Initiative.Current = 2;
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            async Task Refresh()
+            {
+                await AssertInitiativeRefreshAsync(frames, token);
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = zone } }.ToByteArray(), token);
+            }
+            await Refresh(); // Invalid index.
+            await Refresh(); // Cancelled.
+            await Refresh(); // Concurrent change before confirmation.
+            zone.Initiative.Round++;
+            await Refresh();
+            for (var operation = 0; operation < 8; operation++)
+            {
+                await Refresh();
+                await Refresh();
+                await ApplyInitiativeMutationAsync(frames, zone, token);
+                if (operation == 0) await ApplyInitiativeMutationAsync(frames, zone, token);
+                await frames.WriteAsync(new Message { RenameZoneMsg = new RenameZoneMsg
+                    { ZoneGuid = "map-b", Name = "Observed" } }.ToByteArray(), token);
+                await Refresh();
+            }
+            await Refresh(); // No-op.
+            await Refresh(); // Explicit refresh.
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password);
+            Task<bool> Approve(PersistentInitiativeConfirmation _, CancellationToken __)
+            {
+                Assert.ThrowsExactly<InvalidOperationException>(() => session.RefreshMapAsync("map-a"));
+                return Task.FromResult(true);
+            }
+            await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(() => session.MoveInitiativeEntryAsync("map-a", 99, InitiativeMoveDirection.Up, Approve));
+            Assert.IsTrue((await session.AdvanceInitiativeAsync("map-a", (_, _) => Task.FromResult(false))).Cancelled);
+            Assert.IsTrue((await session.AdvanceInitiativeAsync("map-a", Approve)).ConcurrentChange);
+            Assert.IsTrue((await session.SetInitiativeValueAsync("map-a", "token-b", "13.11", Approve)).Confirmed);
+            Assert.AreEqual(2, session.GetInitiative("map-a")!.Tokens.Count(e => e.State == "13.11"));
+            Assert.IsTrue((await session.AdvanceInitiativeAsync("map-a", Approve)).Confirmed);
+            Assert.AreEqual(8, session.GetInitiative("map-a")!.Round);
+            Assert.AreEqual(0, session.GetInitiative("map-a")!.Current);
+            Assert.IsTrue((await session.SortInitiativeAsync("map-a", InitiativeSortDirection.Ascending, Approve)).Confirmed);
+            Assert.AreEqual(1, session.GetInitiative("map-a")!.Current);
+            Assert.IsTrue((await session.SortInitiativeAsync("map-a", InitiativeSortDirection.Descending, Approve)).Confirmed);
+            Assert.AreEqual(0, session.GetInitiative("map-a")!.Current);
+            Assert.IsTrue((await session.MoveInitiativeEntryAsync("map-a", 2, InitiativeMoveDirection.Up, Approve)).Confirmed);
+            Assert.IsTrue((await session.SetInitiativeHoldingAsync("map-a", 0, true, Approve)).Confirmed);
+            Assert.IsTrue((await session.AddTokenToInitiativeAsync("map-a", "token-a", "12", Approve)).Confirmed);
+            Assert.IsTrue((await session.RemoveTokenFromInitiativeAsync("map-a", "token-a", Approve)).Confirmed);
+            Assert.AreEqual(2, session.GetInitiative("map-a")!.Tokens.Count);
+            Assert.IsTrue((await session.SetInitiativeHoldingAsync("map-a", 0, true, (_, _) => throw new AssertFailedException())).NoChange);
+            Assert.AreEqual("Observed", session.GetMaps()[1].Name);
+            Assert.AreEqual("17", session.InspectTokens("map-a", ["token-a"]).Tokens[0].Properties["HP"]);
+            Assert.IsTrue((await session.RefreshMapAsync("map-a")).Matches);
+            await session.DisposeAsync();
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => session.AdvanceInitiativeAsync("map-a", Approve));
+        });
+    }
+    [TestMethod]
+    public async Task PersistentInitiativeEmptyUnstartedAndInvalidTargets()
+    {
+        var campaign = CreateCampaign();
+        var zone = campaign.Zones[0];
+        zone.Initiative.Tokens.Clear();
+        zone.Initiative.Current = -1;
+        zone.Initiative.Round = -1;
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            async Task Refresh()
+            {
+                await AssertInitiativeRefreshAsync(frames, token);
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = zone } }.ToByteArray(), token);
+            }
+            await Refresh(); // Empty list.
+            await Refresh(); // Missing token.
+            await Refresh(); // Missing initiative entry.
+            await Refresh(); // Add baseline.
+            await Refresh();
+            await ApplyInitiativeMutationAsync(frames, zone, token);
+            await Refresh();
+            await Refresh(); // Start baseline.
+            var heartbeat = await CampaignSnapshotReader.ReadMessageAsync(frames, token);
+            Assert.AreEqual(Message.MessageTypeOneofCase.HeartbeatMsg, heartbeat.MessageTypeCase);
+            await frames.WriteAsync(new Message { HeartbeatMsg = new HeartbeatMsg { Data = "MCP-GM" } }.ToByteArray(), token);
+            await Refresh();
+            await ApplyInitiativeMutationAsync(frames, zone, token);
+            await Refresh();
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            var heartbeat = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var session = await new MapToolSession(message =>
+            {
+                if (message == "Heartbeat received.") heartbeat.TrySetResult();
+            }).OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM", AuthenticationTests.Fixtures.Vectors[0].Password);
+            Task<bool> Reject(PersistentInitiativeConfirmation _, CancellationToken __) => throw new AssertFailedException();
+            await Assert.ThrowsExactlyAsync<ArgumentException>(() => session.AdvanceInitiativeAsync("missing", Reject));
+            Assert.IsTrue((await session.AdvanceInitiativeAsync("map-a", Reject)).NoChange);
+            await Assert.ThrowsExactlyAsync<MutationTargetValidationException>(() => session.AddTokenToInitiativeAsync("map-a", "missing", "1", Reject));
+            await Assert.ThrowsExactlyAsync<MutationTargetValidationException>(() => session.SetInitiativeValueAsync("map-a", "token-a", "1", Reject));
+            Assert.IsTrue((await session.AddTokenToInitiativeAsync("map-a", "token-a", null, (_, _) => Task.FromResult(true))).Confirmed);
+            Assert.AreEqual(-1, session.GetInitiative("map-a")!.Current);
+            var started = await session.AdvanceInitiativeAsync("map-a", async (_, token) =>
+            {
+                Assert.ThrowsExactly<InvalidOperationException>(() => session.RefreshMapAsync("map-a"));
+                await heartbeat.Task.WaitAsync(token);
+                return true;
+            });
+            Assert.IsTrue(started.Confirmed);
+            Assert.AreEqual(1, session.GetInitiative("map-a")!.Round);
+            Assert.AreEqual(0, session.GetInitiative("map-a")!.Current);
+        }, TimeSpan.FromSeconds(45));
+    }
+    [TestMethod]
+    [DataRow("cancel")]
+    [DataRow("disconnect")]
+    [DataRow("timeout")]
+    public async Task PersistentInitiativeInterruptedAfterTransmissionIsUncertain(string ending)
+    {
+        var campaign = CreateCampaign();
+        using var cancellation = new CancellationTokenSource();
+        var transmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            for (var i = 0; i < 2; i++)
+            {
+                await AssertInitiativeRefreshAsync(frames, token);
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            }
+            await ApplyInitiativeMutationAsync(frames, campaign.Zones[0], token);
+            await AssertInitiativeRefreshAsync(frames, token);
+            transmitted.SetResult();
+            if (ending == "disconnect") return;
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, snapshotTimeout: TimeSpan.FromSeconds(2));
+            var operation = session.AdvanceInitiativeAsync("map-a", (_, _) => Task.FromResult(true), cancellation.Token);
+            await transmitted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            if (ending == "cancel") cancellation.Cancel();
+            await Assert.ThrowsExactlyAsync<PersistentInitiativeUncertainException>(() => operation);
+            Assert.IsFalse(session.IsActive);
+        });
+    }
+    [TestMethod]
     [DataRow("cancel")]
     [DataRow("disconnect")]
     [DataRow("timeout")]

@@ -23,14 +23,14 @@ public sealed partial class PersistentMapToolSession
     }
 
     private Task<MapCacheComparison> RequestAsync(string mapId, Message? command,
-        Action<MapCacheComparison>? onComparison, CancellationToken cancellation)
+        Action<MapCacheComparison>? onComparison, CancellationToken cancellation, IReadOnlyList<Message>? commands = null)
     {
         lock (gate)
         {
             EnsureActive();
             cancellation.ThrowIfCancellationRequested();
             pending = new RefreshRequest(mapId, new(TaskCreationOptions.RunContinuationsAsynchronously),
-                onComparison, command, cancellation);
+                onComparison, command, cancellation, commands);
             nextRequest.SetResult(pending);
             return pending.Result.Task;
         }

@@ -957,6 +957,63 @@ were transmitted; GUI display was not independently confirmed. The session
 maintained its heartbeat, quit successfully, and closed its TCP connection.
 The test process exited with code zero and the socket was observed in TIME_WAIT.
 
+## Milestone 6.3b — Persistent initiative operations
+
+The interactive session supports the following commands on its existing authenticated
+connection:
+
+- `advance-initiative <map-id>`
+- `add-to-initiative <map-id> <token-id> [initiative-value]`
+- `remove-from-initiative <map-id> <token-id>`
+- `set-initiative-value <map-id> <token-id> [initiative-value]`
+- `sort-initiative <map-id> <ascending|descending>`
+- `move-initiative-entry <map-id> <entry-index> <up|down>`
+- `set-initiative-holding <map-id> <entry-index> <true|false>`
+
+Entry indices are zero-based. Initiative values retain native string semantics.
+Omit the value when adding a token to leave its initiative unset, or when
+setting initiative to assign an empty string.
+The reusable session methods are `AdvanceInitiativeAsync`,
+`AddTokenToInitiativeAsync`, `RemoveTokenFromInitiativeAsync`,
+`SetInitiativeValueAsync`, `SortInitiativeAsync`, `MoveInitiativeEntryAsync`
+and `SetInitiativeHoldingAsync`. They use the existing initiative planning
+and native message builders from Milestone 4.3. The confirmation contains
+detached current and proposed lists and map tokens. A fresh authoritative
+map read precedes the proposal; a satisfied request returns without sending
+a mutation. A further authoritative read after approval detects observable
+initiative or target membership changes. The session sends native updates
+through its existing single receive/write loop, then refreshes and verifies
+the entire initiative list. Duplicate value updates send indexed native
+messages in descending index order. Verification reconciles the cache.
+
+The same native limitations documented for standalone initiative operations
+apply, including framework callback bypasses, possible partial application
+of multiple indexed updates, and lack of atomic compare-and-set or refresh
+correlation. Interrupted or unsuccessful verification after submission is
+reported as an uncertain outcome; reconcile before retrying. Concurrent
+mutations, chat and explicit refreshes are rejected while an operation is
+outstanding. The one-shot commands remain available.
+
+Automated validation passed 34 focused cases, including 30 new test cases, and
+all 339 regression tests. The Release build completed with zero warnings or
+errors and `git diff --check` passed.
+
+Controlled live validation used one authenticated GM connection on the
+development server using one authenticated connection. Ten mutations were authoritatively confirmed: one value
+change, both sort directions, both movement directions, holding and its
+restoration, participant removal and re-addition, and advancement. Two
+repeated requests were confirmed as no-ops. All five original initiative
+entries, their order, values and holding flags were restored; round 1 remained
+unchanged and the active entry advanced from index 0 (Big Boss Goblin) to
+index 1 (Goblin Chef). The initial explicit refresh reported an unexplained difference. This is a
+non-blocking observation for future integration and reliability validation.
+Its cause has not been investigated. The final explicit refresh matched the cache.
+Token listing confirmed all original tokens and coordinates remained present. Six test-action chat
+announcements and one completion announcement were transmitted on the native
+GM channel; GUI delivery was not independently confirmed. Heartbeat traffic
+continued, the client quit with exit code zero, and the TCP connection was
+observed in TIME_WAIT.
+
 ## Milestone 6.2 — Interactive read-only commands
 
 Start one authenticated interactive session with:
