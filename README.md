@@ -253,6 +253,58 @@ Watch supported campaign changes until Ctrl+C:
 dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --watch
 ```
 
+For detailed observation, including unchanged assignments and full property
+values, add `--verbose`:
+
+```powershell
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --watch --verbose
+```
+
+Normal watch mode summarizes stored property strings longer than 256 UTF-16
+code units, both in the initial watch snapshot and subsequent property
+updates or token replacements. Each summary reports the property name and
+original size. Short values remain readable, and verbose mode displays the
+complete strings. For example, a property change may be displayed as:
+
+```text
+Map map-a, token token-a, property update. HP "17" -> "10"
+Map map-a, token token-a, property update. Data [large value: 2048 UTF-16 code units] -> [large value: 2050 UTF-16 code units]
+```
+
+Unchanged supported token and initiative assignments, identical token
+replacements, and unchanged map name, visibility or campaign property
+definition assignments are omitted in normal mode. Verbose mode includes
+them with an `(unchanged)` marker. Missing properties are displayed as
+`<absent>`, while empty strings are displayed as `""`. A change in stored
+property key spelling or previous coordinates remains observable. Movement
+previews are informational in verbose mode and leave committed coordinates
+untouched in both modes. Warnings, connection lifecycle events and incoming
+chat remain visible, including duplicate chat announcements.
+
+Presentation uses the result of applying each incoming message to the cache.
+The cache retains full raw values, including JSON, and authoritative token
+inspection and standalone snapshots continue to display complete stored
+values. Every supported update is applied in arrival order. Temporary
+negative HP, adjustments, or intermediate initiative entries can occur
+during a framework action. They describe state observed at that moment and
+may differ from the settled gameplay outcome. There is no settling delay or
+game-specific interpretation.
+
+Owner live validation of Milestone 5.3 passed in normal and verbose modes
+against the PF2E development campaign. Normal mode summarized the initial
+snapshot and large properties, preserved meaningful changes and intermediate
+updates, suppressed unchanged assignments and movement previews, and showed
+committed movement, framework chat and encounter lifecycle changes. Verbose
+mode showed complete property values, unchanged assignments and transient
+movement previews. Both modes sustained their connections and disconnected
+cleanly with Ctrl+C. Temporary negative TempHP values were observed before
+the framework returned TempHP to zero and reduced regular HP; these are
+intermediate observations, not settled outcomes, and watch presentation does
+not calculate game-specific damage.
+Automated validation passed 39 focused cases and the full 287-test regression
+suite. The Release build completed with zero warnings or errors and
+`git diff --check` passed.
+
 Move a token after snapshot verification and interactive confirmation:
 
 ```powershell
@@ -390,7 +442,8 @@ See the pinned
 for the native operation semantics.
 
 Persistent bidirectional sessions and further synchronization coverage remain
-deferred. Milestones 5.3 and 5.4 remain pending.
+deferred. Milestone 5.3 observation presentation is complete, including owner
+live validation. Milestone 5.4 remains pending.
 
 Milestone 5.2 completed 28 focused inspection, cache and watch tests and the
 full 280-test regression suite. The Release build completed with zero warnings

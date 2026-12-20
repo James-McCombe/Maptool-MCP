@@ -6,7 +6,7 @@ namespace MapTool.Protocol.Snapshots;
 
 public static class CampaignSnapshotPrinter
 {
-    public static void Print(CampaignDto campaign, TextWriter output)
+    public static void Print(CampaignDto campaign, TextWriter output, Func<string, string>? propertyDisplay = null)
     {
         output.WriteLine($"Campaign: {campaign.Name} (ID: {campaign.Id})");
         foreach (var map in campaign.Zones)
@@ -15,7 +15,10 @@ public static class CampaignSnapshotPrinter
             foreach (var token in map.Tokens)
             {
                 output.WriteLine($"    Token: {token.Name} (ID: {token.Id}) | X={token.X}, Y={token.Y} | Layer={token.Layer}");
-                output.WriteLine($"      Raw properties: {JsonSerializer.Serialize(token.Properties)}");
+                var properties = propertyDisplay is null
+                    ? JsonSerializer.Serialize(token.Properties)
+                    : JsonSerializer.Serialize(token.Properties.ToDictionary(pair => pair.Key, pair => propertyDisplay(pair.Value)));
+                output.WriteLine($"      {(propertyDisplay is null ? "Raw properties" : "Properties (display summarized)")}: {properties}");
             }
             var initiative = map.Initiative;
             initiative ??= new InitiativeListDto();

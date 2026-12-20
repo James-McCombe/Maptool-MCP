@@ -12,7 +12,80 @@ public sealed class CampaignStateCache(CampaignDto campaign)
     /// <returns>A state-change description, or null for unsupported/non-state messages.</returns>
     public string? Apply(Message message) => Apply(message, out _);
 
-    public string? Apply(Message message, out bool warning)
+    public string? Apply(Message message, out bool warning) => ApplyCore(message, out warning, true);
+
+    /// <summary>Applies every message in order and reports change status without filtering it.</summary>
+    public CampaignObservation Observe(Message message)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        // The cache may retain DTOs from the incoming message and mutate them on later updates.
+        // Keep the observation independent so a retained event still describes its original data.
+        var original = message.Clone();
+        // Only capture the affected record. Protobuf clones retain immutable property strings.
+        var before = ObservationTarget(message) switch
+        {
+            TokenDto token => token.Clone(),
+            InitiativeListDto initiative => initiative.Clone(),
+            var target => target
+        };
+        var description = ApplyCore(message, out var warning, false);
+        var after = ObservationTarget(message);
+        var unchanged = !warning && before is not null && before.Equals(after);
+        var properties = new List<ObservedProperty>();
+        if (!warning && before is TokenDto previous && after is TokenDto current)
+        {
+            if (message.UpdateTokenPropertyMsg is { } update &&
+                update.Property is TokenUpdateDto.SetProperty or TokenUpdateDto.ResetProperty &&
+                update.Values.Count > 0)
+            {
+                var key = update.Values[0].StringValue;
+                var oldKey = previous.Properties.Keys.FirstOrDefault(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
+                var newKey = current.Properties.Keys.FirstOrDefault(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
+                properties.Add(new ObservedProperty(key, oldKey is null ? null : previous.Properties[oldKey],
+                    newKey is null ? null : current.Properties[newKey], oldKey));
+            }
+            else if (message.MessageTypeCase is Message.MessageTypeOneofCase.PutTokenMsg or Message.MessageTypeOneofCase.EditTokenMsg)
+            {
+                foreach (var key in previous.Properties.Keys.Union(current.Properties.Keys))
+                {
+                    var oldValue = previous.Properties.GetValueOrDefault(key);
+                    var newValue = current.Properties.GetValueOrDefault(key);
+                    if (oldValue != newValue) properties.Add(new ObservedProperty(key, oldValue, newValue));
+                }
+            }
+        }
+        return new CampaignObservation(original, description ??
+            $"Unhandled {message.MessageTypeCase}; campaign cache may be incomplete for this operation.",
+            warning || description is null, unchanged, properties);
+    }
+
+    private object? ObservationTarget(Message message)
+    {
+        switch (message.MessageTypeCase)
+        {
+            case Message.MessageTypeOneofCase.UpdateTokenPropertyMsg:
+                var update = message.UpdateTokenPropertyMsg;
+                return FindZone(update.ZoneGuid)?.Tokens.FirstOrDefault(t => t.Id == update.TokenGuid);
+            case Message.MessageTypeOneofCase.PutTokenMsg:
+                return FindZone(message.PutTokenMsg.ZoneGuid)?.Tokens.FirstOrDefault(t => t.Id == message.PutTokenMsg.Token.Id);
+            case Message.MessageTypeOneofCase.EditTokenMsg:
+                return FindZone(message.EditTokenMsg.ZoneGuid)?.Tokens.FirstOrDefault(t => t.Id == message.EditTokenMsg.Token.Id);
+            case Message.MessageTypeOneofCase.UpdateInitiativeMsg:
+                return FindZone(message.UpdateInitiativeMsg.List?.ZoneId ?? "")?.Initiative;
+            case Message.MessageTypeOneofCase.UpdateTokenInitiativeMsg:
+                return FindZone(message.UpdateTokenInitiativeMsg.ZoneGuid)?.Initiative;
+            case Message.MessageTypeOneofCase.RenameZoneMsg:
+                return FindZone(message.RenameZoneMsg.ZoneGuid)?.Name;
+            case Message.MessageTypeOneofCase.SetZoneVisibilityMsg:
+                return FindZone(message.SetZoneVisibilityMsg.ZoneGuid)?.IsVisible;
+            case Message.MessageTypeOneofCase.UpdateCampaignMsg:
+                return Campaign.Properties;
+            default:
+                return null;
+        }
+    }
+
+    private string? ApplyCore(Message message, out bool warning, bool includePropertyDetails)
     {
         warning = false;
         ArgumentNullException.ThrowIfNull(message);
@@ -43,12 +116,12 @@ public sealed class CampaignStateCache(CampaignDto campaign)
             case Message.MessageTypeOneofCase.PutTokenMsg:
             {
                 var update = message.PutTokenMsg;
-                return UpsertToken(update.ZoneGuid, update.Token, "created/replaced");
+                return UpsertToken(update.ZoneGuid, update.Token, "created/replaced", includePropertyDetails);
             }
             case Message.MessageTypeOneofCase.EditTokenMsg:
             {
                 var update = message.EditTokenMsg;
-                return UpsertToken(update.ZoneGuid, update.Token, "edited/replaced");
+                return UpsertToken(update.ZoneGuid, update.Token, "edited/replaced", includePropertyDetails);
             }
             case Message.MessageTypeOneofCase.RemoveTokenMsg:
                 return RemoveToken(message.RemoveTokenMsg.ZoneGuid, message.RemoveTokenMsg.TokenGuid);
@@ -58,7 +131,7 @@ public sealed class CampaignStateCache(CampaignDto campaign)
                 return string.Join(" ", update.TokenGuid.Select(id => RemoveToken(update.ZoneGuid, id)));
             }
             case Message.MessageTypeOneofCase.UpdateTokenPropertyMsg:
-                return ApplyTokenUpdate(message.UpdateTokenPropertyMsg, out warning);
+                return ApplyTokenUpdate(message.UpdateTokenPropertyMsg, out warning, includePropertyDetails);
             case Message.MessageTypeOneofCase.StartTokenMoveMsg:
             case Message.MessageTypeOneofCase.UpdateTokenMoveMsg:
             case Message.MessageTypeOneofCase.ToggleTokenMoveWaypointMsg:
@@ -87,13 +160,13 @@ public sealed class CampaignStateCache(CampaignDto campaign)
             case Message.MessageTypeOneofCase.UpdateInitiativeMsg:
                 return ApplyInitiative(message.UpdateInitiativeMsg);
             case Message.MessageTypeOneofCase.UpdateTokenInitiativeMsg:
-                return ApplyTokenInitiative(message.UpdateTokenInitiativeMsg);
+                return ApplyTokenInitiative(message.UpdateTokenInitiativeMsg, out warning);
             default:
                 return null;
         }
     }
 
-    private string UpsertToken(string mapId, TokenDto updated, string operation)
+    private string UpsertToken(string mapId, TokenDto updated, string operation, bool includePropertyDetails)
     {
         var zone = FindZone(mapId);
         if (zone is null) return $"Map {mapId}: token {updated.Id} {operation} ignored because map is not cached.";
@@ -102,7 +175,7 @@ public sealed class CampaignStateCache(CampaignDto campaign)
         if (index >= 0) zone.Tokens[index] = updated;
         else zone.Tokens.Add(updated);
         var details = $"name '{previous?.Name ?? "<none>"}' -> '{updated.Name}', position ({previous?.X.ToString() ?? "?"},{previous?.Y.ToString() ?? "?"}) -> ({updated.X},{updated.Y}), layer '{previous?.Layer ?? "?"}' -> '{updated.Layer}'";
-        if (previous is not null)
+        if (includePropertyDetails && previous is not null)
         {
             var propertyChanges = previous.Properties.Keys.Union(updated.Properties.Keys)
                 .Where(key => previous.Properties.GetValueOrDefault(key) != updated.Properties.GetValueOrDefault(key))
@@ -123,7 +196,7 @@ public sealed class CampaignStateCache(CampaignDto campaign)
         return $"Map {mapId}, token {tokenId}: removed '{token.Name}'.";
     }
 
-    private string ApplyTokenUpdate(UpdateTokenPropertyMsg message, out bool warning)
+    private string ApplyTokenUpdate(UpdateTokenPropertyMsg message, out bool warning, bool includePropertyDetails)
     {
         var values = message.Values;
         var context = $"Map {message.ZoneGuid}, token {message.TokenGuid}";
@@ -188,11 +261,11 @@ public sealed class CampaignStateCache(CampaignDto campaign)
                 var before = matchingKeys.Length == 0 ? "<absent>" : token.Properties[matchingKeys[0]];
                 foreach (var existing in matchingKeys) token.Properties.Remove(existing);
                 if (message.Property == TokenUpdateDto.ResetProperty)
-                    return $"{context}, property {key}: '{before}' -> <absent>.";
+                    return includePropertyDetails ? $"{context}, property {key}: '{before}' -> <absent>." : $"{context}, property update.";
                 var after = values[1].StringValue;
                 // Native CaseInsensitiveHashMap replaces the raw key spelling on assignment.
                 token.Properties[key] = after;
-                return $"{context}, property {key}: '{before}' -> '{after}'.";
+                return includePropertyDetails ? $"{context}, property {key}: '{before}' -> '{after}'." : $"{context}, property update.";
             }
             case TokenUpdateDto.SetState:
             {
@@ -324,8 +397,9 @@ public sealed class CampaignStateCache(CampaignDto campaign)
         return $"Map {zone.Id}: initiative {before} -> {after}.";
     }
 
-    private string ApplyTokenInitiative(UpdateTokenInitiativeMsg message)
+    private string ApplyTokenInitiative(UpdateTokenInitiativeMsg message, out bool warning)
     {
+        warning = true;
         var zone = FindZone(message.ZoneGuid);
         var initiative = zone?.Initiative;
         if (zone is null || initiative is null) return $"Map {message.ZoneGuid}, token {message.TokenGuid}: initiative update ignored because no list is cached.";
@@ -341,6 +415,7 @@ public sealed class CampaignStateCache(CampaignDto campaign)
             index = matches[0];
         }
         var entry = initiative.Tokens[index];
+        warning = false;
         var before = $"holding={entry.Holding}, state='{entry.State ?? "<none>"}'";
         entry.Holding = message.IsHolding;
         entry.State = message.State;

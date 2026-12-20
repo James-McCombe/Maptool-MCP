@@ -17,6 +17,7 @@ var compressedLimitMiB = MapToolMessageLimits.DefaultCompressedBytes / MiB;
 var decompressedLimitMiB = MapToolMessageLimits.DefaultDecompressedBytes / MiB;
 var authOnly = false;
 var watch = false;
+var verbose = false;
 var inspectTokens = false;
 var tokenIds = new List<string>();
 var moveToken = false;
@@ -95,6 +96,7 @@ for (var i = 0; i < args.Length; i++)
         case "--y" when i + 1 < args.Length: hasY = int.TryParse(args[++i], out y); valid &= hasY; break;
         case "--auth-only": authOnly = true; break;
         case "--watch": watch = true; break;
+        case "--verbose": verbose = true; break;
         case "--inspect-tokens": inspectTokens = true; break;
         case "--move-token": moveToken = true; break;
         case "--set-token-property": setTokenProperty = true; break;
@@ -117,7 +119,7 @@ for (var i = 0; i < args.Length; i++)
         default: valid = false; break;
     }
 }
-if (!valid || (authOnly && watch) || (new[] { inspectTokens, moveToken, setTokenProperty, advanceInitiative, addToInitiative, removeFromInitiative, setInitiativeValue, sortInitiative, moveInitiativeEntry, setInitiativeHolding }.Count(mode => mode) > 1) ||
+if (!valid || (verbose && !watch) || (authOnly && watch) || (new[] { inspectTokens, moveToken, setTokenProperty, advanceInitiative, addToInitiative, removeFromInitiative, setInitiativeValue, sortInitiative, moveInitiativeEntry, setInitiativeHolding }.Count(mode => mode) > 1) ||
     (inspectTokens && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || tokenIds.Count == 0 ||
         tokenIds.Any(string.IsNullOrWhiteSpace) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
     (sortInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId))) ||
@@ -361,16 +363,22 @@ try
     }
     if (watch)
     {
+        var formatter = new WatchConsoleFormatter(verbose);
         await session.WatchCampaignAsync(host, port, username, password,
             cache =>
             {
-                CampaignSnapshotPrinter.Print(cache.Campaign, Console.Out);
+                formatter.PrintInitialSnapshot(cache.Campaign, Console.Out);
                 Console.WriteLine("Campaign cache initialized. Monitoring changes; press Ctrl+C to disconnect.");
             },
             change => Console.WriteLine($"[{DateTimeOffset.Now:HH:mm:ss}] {change}"),
             warning => Console.Error.WriteLine($"[{DateTimeOffset.Now:HH:mm:ss}] WARNING: {warning}"),
             cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds),
-            chat => Console.WriteLine(ChatConsoleFormatter.Format(chat)));
+            chat => Console.WriteLine(ChatConsoleFormatter.Format(chat)),
+            observation =>
+            {
+                var line = formatter.Format(observation);
+                if (line is not null) Console.WriteLine($"[{DateTimeOffset.Now:HH:mm:ss}] {line}");
+            });
         Console.WriteLine("Watch stopped. Connection closed.");
         return 0;
     }
@@ -394,7 +402,7 @@ catch (Exception e)
 }
 
 static void PrintUsage() => Console.Error.WriteLine(
-    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--max-compressed-mib <1-256>] [--max-decompressed-mib <1-256>] [--auth-only | --watch | --inspect-tokens --map-id <id> --token-id <id> [--token-id <id> ...] | --advance-initiative --map-id <id> | --sort-initiative --map-id <id> [--sort-direction descending|ascending] | --move-initiative-entry --map-id <id> --entry-index <index> --direction up|down | --set-initiative-holding --map-id <id> --entry-index <index> --holding true|false | --add-to-initiative --map-id <id> --token-id <id> --initiative-value <value> | --set-initiative-value --map-id <id> --token-id <id> --initiative-value <value> | --remove-from-initiative --map-id <id> --token-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
+    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--max-compressed-mib <1-256>] [--max-decompressed-mib <1-256>] [--auth-only | --watch [--verbose] | --inspect-tokens --map-id <id> --token-id <id> [--token-id <id> ...] | --advance-initiative --map-id <id> | --sort-initiative --map-id <id> [--sort-direction descending|ascending] | --move-initiative-entry --map-id <id> --entry-index <index> --direction up|down | --set-initiative-holding --map-id <id> --entry-index <index> --holding true|false | --add-to-initiative --map-id <id> --token-id <id> --initiative-value <value> | --set-initiative-value --map-id <id> --token-id <id> --initiative-value <value> | --remove-from-initiative --map-id <id> --token-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
     "Set MAPTOOL_GM_PASSWORD in the process environment or enter the GM password interactively. Snapshot mode is default; --auth-only preserves authentication mode; --watch monitors supported changes; mutation modes request confirmation then verify authoritative server state.");
 
 static string ReadPassword(CancellationToken cancellationToken)

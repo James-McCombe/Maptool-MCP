@@ -165,6 +165,67 @@ public sealed class CampaignSnapshotTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task WatchObservationPresentationPreservesMessagesAndChat(bool verbose)
+    {
+        var large = new string('q', 1000);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, CreateCampaign(), token);
+            foreach (var value in new[] { "-2", "-2", "0", "5" })
+                await frames.WriteAsync(TokenPropertyCommand.Create("map-a", "token-a", "HP", value).ToByteArray(), token);
+            await frames.WriteAsync(TokenPropertyCommand.Create("map-a", "token-a", "Data", large).ToByteArray(), token);
+            await frames.WriteAsync(new Message { UpdateTokenPropertyMsg = new UpdateTokenPropertyMsg
+            {
+                ZoneGuid = "map-a", TokenGuid = "token-a", Property = TokenUpdateDto.SetImageAsset,
+                Values = { new TokenPropertyValueDto { StringValue = "private-argument" } }
+            }}.ToByteArray(), token);
+            // Identical chat messages must both reach the presentation callback.
+            var chat = new Message { MessageMsg = new MessageMsg { Message = new TextMessageDto { Message = "Damage announcement" } } };
+            await frames.WriteAsync(chat.ToByteArray(), token);
+            await frames.WriteAsync(chat.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            using var stop = new CancellationTokenSource();
+            var formatter = new WatchConsoleFormatter(verbose);
+            var observations = new List<CampaignObservation>();
+            var output = new List<string>();
+            var warnings = new List<string>();
+            var chats = new List<string>();
+            CampaignStateCache? cache = null;
+            await new MapToolSession().WatchCampaignAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, initialized => cache = initialized,
+                _ => Assert.Fail("Structured observations replace the legacy callback."), warnings.Add,
+                stop.Token, onChatMessage: chat =>
+                {
+                    chats.Add(ChatConsoleFormatter.Format(chat));
+                    if (chats.Count == 2) stop.Cancel();
+                },
+                onObservation: observation =>
+                {
+                    observations.Add(observation);
+                    if (formatter.Format(observation) is { } line) output.Add(line);
+                });
+            Assert.IsNotNull(cache);
+            Assert.AreEqual(5, observations.Count);
+            CollectionAssert.AreEqual(new[] { "-2", "-2", "0", "5", large },
+                observations.Select(observation => observation.Properties[0].After).ToArray());
+            Assert.AreEqual(verbose ? 5 : 4, output.Count);
+            Assert.AreEqual("5", cache.Campaign.Zones[0].Tokens[0].Properties["HP"]);
+            Assert.AreEqual(large, cache.Campaign.Zones[0].Tokens[0].Properties["Data"]);
+            Assert.AreEqual(1, warnings.Count);
+            StringAssert.Contains(warnings[0], "SetImageAsset");
+            Assert.IsFalse(warnings[0].Contains("private-argument"));
+            Assert.AreEqual(2, chats.Count);
+            Assert.AreEqual(chats[0], chats[1]);
+            StringAssert.Contains(chats[0], "Damage announcement");
+            StringAssert.Contains(output[^1], verbose ? large : "1000 UTF-16 code units");
+        });
+    }
+
+    [TestMethod]
     public async Task WatchRoutesPersistentWarningsAndMovementPreviewsSeparately()
     {
         await WithServerAsync(async (frames, stream, token) =>

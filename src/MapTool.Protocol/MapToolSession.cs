@@ -1109,11 +1109,14 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
     }
 
     /// <summary>Authenticates and monitors the initial campaign until cancellation or connection loss.</summary>
+    /// <remarks>When supplied, onObservation replaces the legacy text state-change callback.
+    /// Warnings and chat continue through their dedicated callbacks.</remarks>
     public async Task WatchCampaignAsync(string host, int port, string username, string password,
         Action<CampaignStateCache> onInitialized, Action<string> onStateChange,
         Action<string> onUnhandled, CancellationToken cancellationToken = default,
         TimeSpan? snapshotTimeout = null,
-        Action<MapTool.Protocol.Chat.IncomingChatMessage>? onChatMessage = null)
+        Action<MapTool.Protocol.Chat.IncomingChatMessage>? onChatMessage = null,
+        Action<CampaignObservation>? onObservation = null)
     {
         ArgumentNullException.ThrowIfNull(onInitialized);
         ArgumentNullException.ThrowIfNull(onStateChange);
@@ -1140,7 +1143,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             var cache = new CampaignStateCache(campaign);
             cacheInitialized = true;
             onInitialized(cache);
-            await WatchMessagesAsync(stream, username, cache, onStateChange, onUnhandled, cancellationToken, onChatMessage);
+            await WatchMessagesAsync(stream, username, cache, onStateChange, onUnhandled, cancellationToken, onChatMessage, onObservation);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1170,7 +1173,8 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
 
     private async Task WatchMessagesAsync(Stream stream, string username, CampaignStateCache cache,
         Action<string> onStateChange, Action<string> onUnhandled, CancellationToken cancellationToken,
-        Action<MapTool.Protocol.Chat.IncomingChatMessage>? onChatMessage)
+        Action<MapTool.Protocol.Chat.IncomingChatMessage>? onChatMessage,
+        Action<CampaignObservation>? onObservation)
     {
         var frames = new MapToolFrameStream(stream, messageLimits);
         using var heartbeat = new PeriodicTimer(TimeSpan.FromSeconds(20));
@@ -1199,6 +1203,13 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                         else onChatMessage(chat);
                         break;
                     default:
+                        if (onObservation is not null)
+                        {
+                            var observation = cache.Observe(message);
+                            if (observation.Warning) onUnhandled(observation.Description);
+                            else onObservation(observation);
+                            break;
+                        }
                         var change = cache.Apply(message, out var warning);
                         if (change is null)
                             onUnhandled($"Unhandled {message.MessageTypeCase}; campaign cache may be incomplete for this operation.");
