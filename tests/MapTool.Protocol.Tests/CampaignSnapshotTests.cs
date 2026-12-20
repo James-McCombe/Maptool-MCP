@@ -1368,12 +1368,18 @@ public sealed class CampaignSnapshotTests
         await WithServerAsync(async (frames, stream, token) =>
         {
             await SendInspectionBaselineAsync(frames, campaign, token);
-            // Each authoritative target validation requests one map read.
-            for (var i = 0; i < 3; i++)
+            // Three invalid targets, an explicit refresh and two pre-mutation reads.
+            for (var i = 0; i < 6; i++)
             {
                 await AssertInspectionRequestAsync(frames, token);
                 await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
             }
+            Assert.AreEqual(TokenMovementCommand.Create("map-a", "token-a", 600, 500),
+                await CampaignSnapshotReader.ReadMessageAsync(frames, token));
+            campaign.Zones[0].Tokens[0].X = 600;
+            campaign.Zones[0].Tokens[0].Y = 500;
+            await AssertInspectionRequestAsync(frames, token);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
             Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
         }, async port =>
         {
@@ -1381,20 +1387,26 @@ public sealed class CampaignSnapshotTests
                 AuthenticationTests.Fixtures.Vectors[0].Password);
             var commands = new Queue<string>(["move map-a token-a nope 1", "sort-initiative map-a invalid",
                 "tokens missing", "move map-a missing 1 2", "move-initiative-entry map-a 99 up", "add-to-initiative map-a missing",
-                "tokens map-a", "status", "quit"]);
+                "tokens map-a", "status", "refresh map-a", "move map-a token-a 600 500", "quit"]);
             var errors = new List<string>();
             var executed = new List<string>();
             var code = await InteractiveConsoleLifecycle.RunAsync(session, _ => Task.FromResult<string?>(commands.Dequeue()),
                 async (line, token) =>
                 {
-                    var result = await InteractiveCommands.ExecuteAsync(session, line, _ => throw new AssertFailedException(), token, errors.Add);
+                    var result = await InteractiveCommands.ExecuteAsync(session, line, _ =>
+                    {
+                        Assert.AreEqual("move map-a token-a 600 500", line);
+                        return Task.FromResult(true);
+                    }, token, errors.Add);
+                    if (line == "move map-a token-a 600 500")
+                        Assert.AreEqual(600, session.GetTokens("map-a")[0].X);
                     executed.Add(line);
                     return result;
                 }, errors.Add, CancellationToken.None);
             Assert.AreEqual(0, code);
             Assert.AreEqual(0, commands.Count);
             CollectionAssert.AreEqual(new[] { "move map-a token-a nope 1", "sort-initiative map-a invalid",
-                "tokens map-a", "status", "quit" }, executed);
+                "tokens map-a", "status", "refresh map-a", "move map-a token-a 600 500", "quit" }, executed);
             Assert.AreEqual(6, errors.Count);
             StringAssert.Contains(errors[0], "integer");
             StringAssert.Contains(errors[1], "Invalid initiative");
@@ -1430,6 +1442,70 @@ public sealed class CampaignSnapshotTests
             await Assert.ThrowsAsync<OperationCanceledException>(() => console);
             Assert.IsTrue(session.Completion.IsCompletedSuccessfully);
             Assert.IsFalse(session.IsActive);
+        });
+    }
+
+    [TestMethod]
+    [DataRow("cancel")]
+    [DataRow("disconnect")]
+    [DataRow("protocol")]
+    public async Task InteractiveMutationVerificationTerminationPreservesUncertainty(string ending)
+    {
+        var campaign = CreateCampaign();
+        using var stop = new CancellationTokenSource();
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            for (var i = 0; i < 2; i++)
+            {
+                await AssertInspectionRequestAsync(frames, token);
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            }
+            Assert.AreEqual(TokenMovementCommand.Create("map-a", "token-a", 600, 500),
+                await CampaignSnapshotReader.ReadMessageAsync(frames, token));
+            await AssertInspectionRequestAsync(frames, token);
+            await frames.WriteAsync(new Message { RenameZoneMsg = new RenameZoneMsg
+                { ZoneGuid = "map-b", Name = "During verification" } }.ToByteArray(), token);
+            if (ending == "disconnect") return;
+            if (ending == "protocol")
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg() }.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            var observed = false;
+            var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, stop.Token, onStateChange: _ =>
+                {
+                    observed = true;
+                    if (ending == "cancel") stop.Cancel();
+                });
+            var reads = 0;
+            var console = InteractiveConsoleLifecycle.RunAsync(session,
+                _ => { reads++; return Task.FromResult<string?>("move map-a token-a 600 500"); },
+                (line, token) => InteractiveCommands.ExecuteAsync(session, line, _ => Task.FromResult(true), token),
+                _ => throw new AssertFailedException(), stop.Token);
+            var error = await Assert.ThrowsExactlyAsync<TokenMutationUncertainException>(() => console);
+            Assert.AreEqual(1, error.CompletedWrites);
+            Assert.IsFalse(error.WriteInProgress);
+            Assert.AreEqual(1, reads);
+            Assert.IsTrue(observed);
+            Assert.IsFalse(session.IsActive);
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.GetCampaignSnapshot());
+            if (ending == "cancel")
+            {
+                AssertCancellationOrTimeout(ending, error, stop.Token);
+                Assert.IsTrue(session.Completion.IsCompletedSuccessfully);
+            }
+            else if (ending == "disconnect")
+            {
+                Assert.IsInstanceOfType<MapToolSession.MapToolConnectionLostException>(error.InnerException);
+                Assert.IsTrue(session.Completion.IsFaulted);
+            }
+            else
+            {
+                Assert.IsInstanceOfType<InvalidDataException>(error.InnerException);
+                Assert.IsTrue(session.Completion.IsFaulted);
+            }
         });
     }
 
@@ -1508,6 +1584,227 @@ public sealed class CampaignSnapshotTests
             Assert.ThrowsExactly<InvalidOperationException>(() => session.GetCampaignSnapshot());
             Assert.ThrowsExactly<InvalidOperationException>(() => session.RefreshMapAsync("map-a"));
         });
+    }
+
+    [TestMethod]
+    [DataRow("refresh")]
+    [DataRow("chat")]
+    [DataRow("property")]
+    [DataRow("cancel")]
+    [DataRow("heartbeat")]
+    public async Task PersistentRequestsProgressDuringBufferedEvents(string operation)
+    {
+        var campaign = CreateCampaign();
+        var zone = campaign.Zones[0].Clone();
+        zone.Tokens[0].Properties["HP"] = "25";
+        campaign.Zones[0].Tokens[0].Properties["HP"] = "25";
+        const int burstLength = 32;
+        using var burst = new MemoryStream();
+        var bufferedFrames = new MapToolFrameStream(burst);
+        Message Rename(int index) => new() { RenameZoneMsg = new RenameZoneMsg
+            { ZoneGuid = "map-b", Name = $"Burst {index}" } };
+        for (var i = 1; i <= burstLength; i++)
+            await bufferedFrames.WriteAsync(Rename(i).ToByteArray());
+        burst.Position = 0;
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var stop = new CancellationTokenSource();
+        var observations = new List<string>();
+        var writeObservationCounts = new List<int>();
+        var heartbeatClock = new ManualHeartbeatTimeProvider();
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await opened.Task.WaitAsync(token);
+            await frames.WriteAsync(Rename(0).ToByteArray(), token);
+            if (operation == "heartbeat")
+            {
+                var heartbeat = await CampaignSnapshotReader.ReadMessageAsync(frames, token);
+                Assert.AreEqual("MCP-GM", heartbeat.HeartbeatMsg.Data);
+            }
+            if (operation == "chat")
+            {
+                var chat = await CampaignSnapshotReader.ReadMessageAsync(frames, token);
+                Assert.AreEqual("during burst", chat.MessageMsg.Message.Message);
+            }
+            else
+            {
+                await AssertInspectionRequestAsync(frames, token);
+                if (operation != "cancel")
+                    await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = zone } }.ToByteArray(), token);
+                if (operation == "property")
+                {
+                    await AssertInspectionRequestAsync(frames, token);
+                    await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = zone } }.ToByteArray(), token);
+                    Assert.AreEqual(TokenPropertyCommand.Create("map-a", "token-a", "hp", "18"),
+                        await CampaignSnapshotReader.ReadMessageAsync(frames, token));
+                    zone.Tokens[0].Properties["HP"] = "18";
+                    await AssertInspectionRequestAsync(frames, token);
+                    await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = zone } }.ToByteArray(), token);
+                }
+            }
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port);
+            using var stream = new BufferedEventStream(client.GetStream(), burst, () =>
+            {
+                blocked.SetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Test did not release the burst.");
+            }, () => writeObservationCounts.Add(observations.Count));
+            await using var session = new PersistentMapToolSession(client, new MapToolFrameStream(stream), "MCP-GM",
+                new CampaignStateCache(campaign), TimeSpan.FromSeconds(5), stop.Token, null, change =>
+                {
+                    observations.Add(change);
+                    if (operation == "cancel" && observations.Count == 5) stop.Cancel();
+                    if (observations.Count == burstLength + 1) drained.SetResult();
+                }, null, null, null, heartbeatClock);
+            opened.SetResult();
+            await blocked.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Task request;
+            try
+            {
+                request = operation switch
+                {
+                    "chat" => session.SendChatAsync("during burst"),
+                    "property" => session.SetTokenPropertyAsync("map-a", "token-a", "hp", "18", (proposal, _) =>
+                    {
+                        Assert.IsTrue(proposal.CurrentValueExists);
+                        Assert.AreEqual("25", proposal.CurrentRawValue);
+                        return Task.FromResult(true);
+                    }),
+                    _ => session.RefreshMapAsync("map-a")
+                };
+                Assert.ThrowsExactly<InvalidOperationException>(() => session.RefreshMapAsync("map-a"));
+                if (operation == "heartbeat") heartbeatClock.Tick();
+            }
+            finally { release.Set(); }
+            if (operation == "cancel")
+            {
+                await Assert.ThrowsAsync<OperationCanceledException>(() => request);
+                await session.Completion;
+                Assert.AreEqual(5, observations.Count);
+                Assert.IsFalse(session.IsActive);
+                Assert.ThrowsExactly<InvalidOperationException>(() => session.GetCampaignSnapshot());
+            }
+            else
+            {
+                await request;
+                await drained.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.AreEqual($"Burst {burstLength}", session.GetMaps()[1].Name);
+                for (var i = 0; i <= burstLength; i++)
+                    StringAssert.EndsWith(observations[i], $"-> 'Burst {i}'.");
+                if (request is Task<TokenPropertyResult> property)
+                {
+                    Assert.IsTrue(property.Result.Confirmed);
+                    Assert.AreEqual("18", property.Result.ServerRawValue);
+                }
+            }
+            var requestIndex = operation == "heartbeat" ? 1 : 0;
+            if (operation == "heartbeat") Assert.AreEqual(1, writeObservationCounts[0]);
+            var requestObservationCount = writeObservationCounts[requestIndex];
+            Assert.IsTrue(requestObservationCount is >= 1 and <= 2,
+                $"Request must be written during the buffered burst, observed {requestObservationCount} events before transmission.");
+        });
+    }
+
+    [TestMethod]
+    public async Task BufferedMapEventCannotSatisfyNewRefresh()
+    {
+        var campaign = CreateCampaign();
+        var original = campaign.Zones[0].Clone();
+        var unsolicited = original.Clone();
+        unsolicited.Tokens[0].X = 999;
+        using var burst = new MemoryStream();
+        await new MapToolFrameStream(burst).WriteAsync(new Message
+            { PutZoneMsg = new PutZoneMsg { Zone = unsolicited } }.ToByteArray());
+        burst.Position = 0;
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await opened.Task.WaitAsync(token);
+            await frames.WriteAsync(new Message { RenameZoneMsg = new RenameZoneMsg
+                { ZoneGuid = "map-b", Name = "First event" } }.ToByteArray(), token);
+            await AssertInspectionRequestAsync(frames, token);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = original } }.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port);
+            using var stream = new BufferedEventStream(client.GetStream(), burst, () =>
+            {
+                blocked.SetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Test did not release the burst.");
+            }, () => { });
+            await using var session = new PersistentMapToolSession(client, new MapToolFrameStream(stream), "MCP-GM",
+                new CampaignStateCache(campaign), TimeSpan.FromSeconds(5), CancellationToken.None,
+                null, null, null, null, null);
+            opened.SetResult();
+            await blocked.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Task<MapCacheComparison> refresh;
+            try { refresh = session.RefreshMapAsync("map-a"); }
+            finally { release.Set(); }
+            var comparison = await refresh;
+            Assert.IsFalse(comparison.Matches);
+            Assert.AreEqual(original, session.GetCampaignSnapshot().Zones[0]);
+            Assert.AreEqual("First event", session.GetMaps()[1].Name);
+        });
+    }
+
+    // The first event arrives over TCP. Subsequent frames are synchronously readable,
+    // guaranteeing that receive and a queued request are both ready on each turn.
+    private sealed class BufferedEventStream(Stream inner, MemoryStream burst, Action beforeBurst, Action frameWrite) : MemoryStream
+    {
+        private int readCalls;
+        private int writeCalls;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (++readCalls == 3) beforeBurst();
+            if (readCalls >= 3 && burst.Position < burst.Length)
+                return await burst.ReadAsync(buffer, cancellationToken);
+            await inner.ReadExactlyAsync(buffer, cancellationToken);
+            return buffer.Length;
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (++writeCalls % 2 == 1) frameWrite();
+            return inner.WriteAsync(buffer, cancellationToken);
+        }
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+    }
+
+    // A manually triggered PeriodicTimer tick makes the heartbeat, request and
+    // receive tasks simultaneously ready without waiting for wall-clock time.
+    private sealed class ManualHeartbeatTimeProvider : TimeProvider
+    {
+        private TimerCallback? callback;
+        private object? state;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Assert.AreEqual(TimeSpan.FromSeconds(20), dueTime);
+            Assert.AreEqual(dueTime, period);
+            this.callback = callback;
+            this.state = state;
+            return new ManualTimer();
+        }
+
+        public void Tick() => callback!(state);
+
+        private sealed class ManualTimer : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+            public void Dispose() { }
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 
     [TestMethod]

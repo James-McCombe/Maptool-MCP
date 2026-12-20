@@ -31,7 +31,8 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
     internal PersistentMapToolSession(TcpClient client, MapToolFrameStream frames, string username,
         CampaignStateCache cache, TimeSpan refreshTimeout, CancellationToken cancellationToken,
         Action<string>? diagnostic, Action<string>? onStateChange, Action<string>? onUnhandled,
-        Action<IncomingChatMessage>? onChatMessage, Action<CampaignObservation>? onObservation)
+        Action<IncomingChatMessage>? onChatMessage, Action<CampaignObservation>? onObservation,
+        TimeProvider? heartbeatTimeProvider = null)
     {
         this.client = client;
         this.username = username;
@@ -40,7 +41,8 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
         this.diagnostic = diagnostic;
         lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         token = lifetime.Token;
-        Completion = RunAsync(frames, username, onStateChange, onUnhandled, onChatMessage, onObservation);
+        Completion = RunAsync(frames, username, onStateChange, onUnhandled, onChatMessage, onObservation,
+            heartbeatTimeProvider ?? TimeProvider.System);
     }
 
     /// <summary>Completes after socket cleanup; faults on unexpected disconnection or protocol failure.</summary>
@@ -157,12 +159,13 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
 
     private async Task RunAsync(MapToolFrameStream frames, string username,
         Action<string>? onStateChange, Action<string>? onUnhandled,
-        Action<IncomingChatMessage>? onChatMessage, Action<CampaignObservation>? onObservation)
+        Action<IncomingChatMessage>? onChatMessage, Action<CampaignObservation>? onObservation,
+        TimeProvider heartbeatTimeProvider)
     {
         Exception? failure = null;
         try
         {
-            await WatchMessagesAsync(frames, username, onStateChange, onUnhandled, onChatMessage, onObservation);
+            await WatchMessagesAsync(frames, username, onStateChange, onUnhandled, onChatMessage, onObservation, heartbeatTimeProvider);
         }
         catch (OperationCanceledException e)
         {
@@ -204,15 +207,18 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
 
     private async Task WatchMessagesAsync(MapToolFrameStream frames, string username,
         Action<string>? onStateChange, Action<string>? onUnhandled,
-        Action<IncomingChatMessage>? onChatMessage, Action<CampaignObservation>? onObservation)
+        Action<IncomingChatMessage>? onChatMessage, Action<CampaignObservation>? onObservation,
+        TimeProvider heartbeatTimeProvider)
     {
-        using var heartbeat = new PeriodicTimer(TimeSpan.FromSeconds(20));
+        using var heartbeat = new PeriodicTimer(TimeSpan.FromSeconds(20), heartbeatTimeProvider);
         var receive = CampaignSnapshotReader.ReadMessageAsync(frames, token);
         var tick = heartbeat.WaitForNextTickAsync(token).AsTask();
         var idle = Task.Delay(Timeout.Infinite, token);
         RefreshRequest? refresh = null;
         CancellationTokenSource? refreshDeadline = null;
         Task? deadline = null;
+        var preferRequest = false;
+        var receivePredatesRefresh = false;
         try
         {
             diagnostic?.Invoke("Campaign watch active; sending MapTool keepalive every 20 seconds.");
@@ -220,12 +226,19 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
             {
                 // This loop alone writes frames and reads responses. The request signal carries no protocol traffic.
                 var request = nextRequest.Task;
-                var ready = await Task.WhenAny(tick, receive, refresh is null ? request : idle, deadline ?? idle);
+                var availableRequest = refresh is null ? request : idle;
+                // When both are ready, alternate between incoming messages and queued
+                // operations. Heartbeats retain priority and an already failed read
+                // must be observed before another operation is sent.
+                var ready = preferRequest && !receive.IsFaulted && !receive.IsCanceled
+                    ? await Task.WhenAny(tick, availableRequest, receive, deadline ?? idle)
+                    : await Task.WhenAny(tick, receive, availableRequest, deadline ?? idle);
                 token.ThrowIfCancellationRequested();
                 if (deadline is { IsCompleted: true })
                     throw RefreshCancellation(refresh!, new OperationCanceledException(refreshDeadline!.Token));
                 if (ready == request)
                 {
+                    preferRequest = false;
                     refresh = await request;
                     lock (gate)
                     {
@@ -261,6 +274,9 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                             deadline = null;
                             continue;
                         }
+                        // A frame already decoded before the request cannot be its response.
+                        // Process it in order as an event, even if it is a same-map PutZone.
+                        receivePredatesRefresh = receive.IsCompletedSuccessfully;
                         await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = refresh.MapId } }.ToByteArray(),
                             refreshDeadline.Token);
                     }
@@ -274,11 +290,12 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                 if (ready == receive)
                 {
                     var message = await receive;
+                    preferRequest = true;
                     if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg && message.PutZoneMsg.Zone is null)
                         throw new InvalidDataException("Received a PutZoneMsg without a zone.");
                     lock (gate)
                     {
-                        if (refresh is not null && message.PutZoneMsg?.Zone is { } zone && zone.Id == refresh.MapId)
+                        if (refresh is not null && !receivePredatesRefresh && message.PutZoneMsg?.Zone is { } zone && zone.Id == refresh.MapId)
                         {
                             token.ThrowIfCancellationRequested();
                             if (refreshDeadline!.IsCancellationRequested)
@@ -305,6 +322,7 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                             HandleMessage(message, onStateChange, onUnhandled, onChatMessage, onObservation);
                         }
                     }
+                    receivePredatesRefresh = false;
                     receive = CampaignSnapshotReader.ReadMessageAsync(frames, token);
                 }
                 else

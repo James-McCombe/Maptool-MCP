@@ -180,16 +180,22 @@ receive loop. One-shot inspection and mutation commands remain available.
   the caller token in the operation failure. Cancellation before queuing a
   request can leave the session active. Session shutdown invalidates the cache.
 
-One loop coordinates reads, heartbeat writes and map requests. It processes
-incoming events while awaiting a refresh response. There is no native response
-correlation ID or synchronization barrier. Refresh timeout, target removal
-during refresh, or connection failure ends the session to avoid reusing an
+One loop coordinates reads, heartbeat writes and map requests. When incoming
+frames and a queued operation are both ready, it alternates between them,
+with heartbeat priority and cancellation and active refresh deadline checks.
+Cache events remain in arrival order. An already decoded message preceding a
+refresh request is processed as an event, including a same-map replacement.
+Incoming events continue while awaiting a refresh response. There is no native
+response correlation ID or synchronization barrier. Refresh timeout, target
+removal during refresh, or connection failure ends the session to avoid reusing an
 ambiguous response. No automatic reconnection or durable cache is provided.
 Optional diagnostic and observation callbacks run synchronously on the session
 loop and can begin before the opening method returns. They should return
-promptly and avoid synchronously waiting for session operations. The legacy watch initialization callback
-receives its existing cache reference for diagnostic compatibility; retained
-references after shutdown describe historical state.
+promptly and avoid synchronously waiting for session operations. The scheduling
+guarantee is measured in loop turns; decoding, cache reconciliation, writes and
+synchronous callbacks must complete before another turn can run. The legacy
+watch initialization callback receives its existing cache reference for
+diagnostic compatibility; retained references after shutdown describe historical state.
 
 Map, token and initiative commands read synchronized process-local cached
 observations. They do not automatically refresh and cached observations may
@@ -211,9 +217,9 @@ the session to avoid reusing an ambiguous response.
 ## Map reconciliation
 
 The diagnostic sends one native GetZoneMsg per request, accepts the first
-matching PutZoneMsg and compares the cached zone immediately before applying
-that response through the existing cache replacement mechanism. Unrelated
-zones and intervening events are processed normally. Repeated comparisons
+matching PutZoneMsg eligible to be its response and compares the cached zone
+immediately before applying that response through the existing cache replacement
+mechanism. Unrelated zones and intervening events are processed normally. Repeated comparisons
 use the reconciled cache as their baseline. It sends only read-only map
 requests and normal authentication/heartbeat traffic.
 

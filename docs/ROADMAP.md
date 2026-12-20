@@ -232,6 +232,52 @@ Keep operations predictable and composable, with stable identifiers, compact
 structured outputs and optional detail, and explicit success, failure or
 uncertain outcomes. Prefer game-system-independent primitives where practical.
 
+### Capability Discovery and Registry (Future proposal)
+
+This proposal requires separate owner approval before implementation. The
+proposed MapTool MCP builds on the connected, headless MapTool client, which
+maintains the operational campaign state needed for efficient interaction.
+Through its authenticated connection it can retrieve detailed native objects
+and framework information on demand, subject to supported protocol semantics
+and authorization. Focused procedural queries and operations should answer
+routine questions without requiring AI consumers to retrieve complete token
+or campaign JSON objects.
+
+AI consumers could discover available MCP capabilities progressively. Each
+capability description could provide its purpose, arguments, results,
+permissions and limitations. A registry could support selective retrieval of
+individual descriptions and contracts without loading the entire registry
+into the AI context.
+
+Illustrative discovery operations include the following.
+
+- List capabilities by category.
+- Describe a capability.
+- Retrieve its argument and result contract.
+- Discover related capabilities.
+
+Future AI skills could reference the registry and explain how to combine
+capabilities into reusable workflows. The proposal assigns responsibilities
+as follows.
+
+- **MapTool MCP** handles native MapTool connectivity, campaign state and cache,
+  focused information retrieval, protocol operations, mutation verification,
+  and framework and add-on discovery.
+- **Specialized MCPs** handle domain-specific interpretation where appropriate,
+  PF2E or other ruleset integration, and NPC and campaign memory integration.
+- **AI skills** provide guidance on which capabilities to discover, when and
+  how to use them, and workflows and orchestration patterns.
+
+The existing MapTool framework remains responsible for its established
+mechanics. Keep PF2E rules engine functionality outside MapTool MCP.
+
+> The MCP owns operational knowledge and capability execution. AI consumers
+> discover and orchestrate those capabilities through focused interfaces and
+> reusable skills. Detailed native information is retrieved only when required.
+
+The registry design, discovery operations and any supporting skills remain
+future proposals requiring separate owner approval.
+
 ## AI Combat Controller
 
 Develop AI-assisted creature turns using authoritative MapTool state and game-system rules.

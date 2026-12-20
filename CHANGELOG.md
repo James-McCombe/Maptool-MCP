@@ -1,5 +1,83 @@
 # Milestone history and validation
 
+## Milestone 6.4c ? Receive-loop fairness and final integration verification
+
+The original independent audit classified F7 as a low-severity reliability
+risk. When a receive task and an operation request were both ready,
+`Task.WhenAny` preferred the receive task. Continuously buffered input could
+delay queued operations indefinitely, before their refresh deadline began.
+The audit requested a simulated traffic reproduction, bounded scheduling
+fairness with preserved event ordering, and refresh, chat and mutation
+progress alongside heartbeat maintenance.
+
+A deterministic simulated TCP burst reproduced the finding. Before the fix,
+refresh, chat and property mutation requests waited for all 33 events;
+cancellation during the burst stopped the session before the queued refresh
+was sent. Ready receive and operation tasks now alternate when both are
+eligible. Heartbeats keep priority, and cancellation and active refresh
+deadlines are checked before processing another turn. One loop owns reads,
+writes and ordered cache updates. A map replacement already decoded before
+sending a refresh request is applied as an event and cannot prematurely
+complete that request. No new native message semantics or correlation
+mechanism are introduced. The internal heartbeat time provider allows tests
+to trigger the existing 20-second tick deterministically.
+
+Six new F7 cases exercise queued refresh, chat, differently cased property
+mutation, cancellation, heartbeat priority and a pre-request buffered map
+replacement. Requests progress during the burst, cache event order is
+preserved, and authoritative refresh coordination remains serialized.
+Scheduling fairness bounds receive-loop turns. Large frame decoding,
+reconciliation, writes and synchronous observation or diagnostic callbacks
+still take their existing processing time; callbacks must return promptly.
+The existing terminal handling of callback and protocol exceptions remains.
+
+F9 was the coverage finding for differently cased property authorization
+and concurrency checks, historical results after disconnection or subsequent
+changes, unexpected post-transmission failures, interruption between indexed
+initiative writes, definite pre-write failures, cancellation versus timeouts,
+recoverable validation errors, console input termination and sustained
+inbound traffic. The earlier remediation tests cover these contracts:
+
+- `PersistentPropertyLookupIsCaseInsensitiveAndRechecksConcurrentValue` and
+  `PersistentPropertyRejectsConcurrentChangeDuringConfirmationWithDifferentNameCase`.
+- `PersistentMutationClassifiesTransmissionFailures` covers size rejection,
+  first and partial writes, verification write failures, and malformed
+  protocol or application responses with local transmission progress retained.
+- `PersistentMutationPreservesHistoricalObservation` covers movement, properties
+  and initiative, including disconnection, intervening events, no-op and decline.
+- `PersistentQueuedMutationCancellationPreventsFirstWrite`,
+  `PersistentCancellationDuringMutationWriteRetainsUncertainty` and the
+  persistent interrupted mutation tests exercise cancellation, timeout and
+  disconnect across transmission and verification.
+- `PersistentCombinedOperationsPreserveStateAndClassifyInterruption` exercises
+  interleaved refresh, movement, chat, initiative and property operations,
+  unrelated map updates, heartbeats and uncertain interruption.
+- `InteractiveConsoleObservesTerminationAndDrainsPendingInput`,
+  `InteractiveConsoleCtrlCCancelsOutstandingOperationAndDisposes` and
+  `InteractiveConsoleDoesNotRecoverFromProtocolFailure` exercise the session
+  and console lifecycle together.
+
+Three additional F9 cases run the interactive console through an approved
+simulated mutation, a concurrent incoming event and cancellation, remote
+EOF or malformed protocol during verification. They assert preserved uncertainty,
+cache invalidation, terminal completion and no subsequent command. The existing
+console recovery test now continues from invalid targets through a cached query,
+explicit refresh and successful mutation on the same session before clean quit.
+No separate production defect was found in these integration paths.
+
+Validation: 10 focused cases passed (nine new cases and one extended case). Milestone 6.4
+is complete.
+The complete regression suite passed all 393 tests (384 baseline plus nine),
+with zero failures or skips. The Release solution build succeeded with zero
+warnings and errors. `git diff --check` passed. The earlier broader focused
+run passed 104 tests before the final pre-request map replacement guard was
+added; the full regression suite includes the final guard and its test.
+
+The channel-2 GM/player GUI visibility observation in 6.4b.4 remains the
+owner-observed evidence. No additional live server work was needed or
+performed. Native refresh correlation and atomicity limitations remain as
+recorded in the [protocol documentation](docs/PROTOCOL.md#persistent-session-lifecycle).
+
 ## Milestone 6.4b.4 ? Cancellation and interactive console lifecycle
 
 Remediated reliability audit findings F4, F6 and F8. The persistent receive

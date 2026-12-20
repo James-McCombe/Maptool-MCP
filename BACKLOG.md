@@ -40,6 +40,10 @@ argument and target validation failures permit further commands. F7 remains
 open as a separate receive-loop fairness investigation. See
 [validation history](CHANGELOG.md#milestone-64b4--cancellation-and-interactive-console-lifecycle).
 
+Milestone 6.4c completed F7 receive-loop fairness and F9 integration verification.
+The existing channel-2 GUI visibility evidence applies to final integration
+verification. See [validation history](CHANGELOG.md#milestone-64c--receive-loop-fairness-and-final-integration-verification).
+
 The client now authenticates once and accepts interactive commands while continuously watching incoming events. The shared persistent session supports explicitly identified maps/tokens, inspection, movement, refresh, initiative and clean disconnect; one-shot commands remain available. Eventual MCP reuse remains deferred.
 
 Established operation requirements and remaining milestone validation:
