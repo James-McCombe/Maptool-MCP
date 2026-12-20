@@ -1,5 +1,38 @@
 # Milestone history and validation
 
+## Milestone 6.4b.2 — Transmission and uncertainty classification
+
+Remediated reliability audit findings F2 and F5. Persistent token and
+initiative mutations reuse the standalone initiative transmission tracker
+and the frame stream's write-start notification. A failure before the
+first mutation frame starts writing is definite. Persistent uncertainty
+exceptions retain the original failure and report completed and planned
+local mutation writes and uncertain delivery of an in-progress frame.
+Authoritative verification still establishes the operation's result.
+Missing mandatory zones are rejected explicitly, and unexpected comparison,
+application-processing and observation exceptions during verification retain
+the uncertain outcome. Terminal protocol failures invalidate the session
+cache and no mutation is automatically retried.
+
+Seventeen new deterministic cases exercise size rejection, queued
+cancellation, first-frame and partial indexed-update failure, refresh
+transmission failure after all mutation writes, malformed zones, duplicate
+token identifiers, application frame failures and observation callback
+exceptions. The loopback fixtures verify terminal cache inaccessibility,
+expected frame counts and EOF without retries. The queued cancellation
+fixture observes the existing request signal while holding the receive
+loop at an established boundary. No production test hooks were added.
+Findings F3 and F4 remain separate remediation work.
+
+Validation: 19 focused tests passed, including two existing standalone
+transmission cancellation tests. The complete regression suite passed all
+362 tests (345 baseline plus 17 new cases). The Release build succeeded with
+zero warnings and errors, and `git diff --check` passed. No live campaign
+verification or mutations were performed. Serialization and compression
+exceptions share the pre-write path with size rejection but were not
+independently fault-injected. Native server application remains distinct
+from local transmission progress.
+
 ## Milestone 6.4b.1 — Native property matching correctness
 
 Remediated reliability audit finding F1. Persistent and standalone property

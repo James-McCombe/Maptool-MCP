@@ -12,7 +12,8 @@ namespace MapTool.Protocol;
 public sealed partial class PersistentMapToolSession : IAsyncDisposable
 {
     private sealed record RefreshRequest(string MapId, TaskCompletionSource<MapCacheComparison> Result,
-        Action<MapCacheComparison>? OnComparison, Message? Command = null, CancellationToken Cancellation = default, IReadOnlyList<Message>? Commands = null);
+        Action<MapCacheComparison>? OnComparison, Message? Command = null, CancellationToken Cancellation = default, IReadOnlyList<Message>? Commands = null,
+        InitiativeMutationTransmission? Transmission = null);
 
     private readonly object gate = new();
     private readonly TcpClient client;
@@ -217,10 +218,15 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                     try
                     {
                         if (refresh.Command is not null)
-                            await frames.WriteAsync(refresh.Command.ToByteArray(), refreshDeadline.Token);
+                        {
+                            if (refresh.Transmission is not null)
+                                await refresh.Transmission.WriteFrameAsync(frames, refresh.Command, refreshDeadline.Token);
+                            else
+                                await frames.WriteAsync(refresh.Command.ToByteArray(), refreshDeadline.Token);
+                        }
                         if (refresh.Commands is not null)
                             foreach (var command in refresh.Commands)
-                                await frames.WriteAsync(command.ToByteArray(), refreshDeadline.Token);
+                                await refresh.Transmission!.WriteFrameAsync(frames, command, refreshDeadline.Token);
                         if (refresh.MapId.Length == 0)
                         {
                             lock (gate)
@@ -238,9 +244,9 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                         await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = refresh.MapId } }.ToByteArray(),
                             refreshDeadline.Token);
                     }
-                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    catch (OperationCanceledException e) when (!token.IsCancellationRequested)
                     {
-                        throw new TimeoutException("Timed out sending the targeted map refresh.");
+                        throw new TimeoutException("Timed out sending the targeted map refresh.", e);
                     }
                     diagnostic?.Invoke($"Requested authoritative map {refresh.MapId}.");
                     continue;
@@ -248,6 +254,8 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                 if (ready == receive)
                 {
                     var message = await receive;
+                    if (message.MessageTypeCase == Message.MessageTypeOneofCase.PutZoneMsg && message.PutZoneMsg.Zone is null)
+                        throw new InvalidDataException("Received a PutZoneMsg without a zone.");
                     lock (gate)
                     {
                         if (refresh is not null && message.PutZoneMsg?.Zone is { } zone && zone.Id == refresh.MapId)

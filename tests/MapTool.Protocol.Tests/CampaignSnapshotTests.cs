@@ -789,6 +789,222 @@ public sealed class CampaignSnapshotTests
         });
     }
     [TestMethod]
+    [DataRow(false, "size")]
+    [DataRow(true, "size")]
+    [DataRow(false, "first-write")]
+    [DataRow(true, "first-write")]
+    [DataRow(true, "partial-write")]
+    [DataRow(false, "refresh-write")]
+    [DataRow(true, "refresh-write")]
+    [DataRow(false, "missing-zone")]
+    [DataRow(true, "missing-zone")]
+    [DataRow(false, "duplicate-token")]
+    [DataRow(true, "duplicate-token")]
+    [DataRow(false, "application")]
+    [DataRow(true, "application")]
+    [DataRow(false, "observation")]
+    [DataRow(true, "observation")]
+    public async Task PersistentMutationClassifiesTransmissionFailures(bool initiative, string failure)
+    {
+        var campaign = CreateCampaign();
+        var zone = campaign.Zones[0];
+        // Setting the value updates both occurrences in separate indexed frames.
+        if (initiative) zone.Initiative.Tokens.Add(new TokenInitiativeDto { TokenId = "token-a" });
+        var mutationCount = initiative ? 2 : 1;
+        var receivedMutations = 0;
+        var callbackFailure = new ApplicationException("Test observation failure.");
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                await AssertInspectionRequestAsync(frames, token);
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = zone } }.ToByteArray(), token);
+            }
+
+            var expectedWrites = failure switch
+            {
+                "size" or "first-write" => 0,
+                "partial-write" => 1,
+                _ => mutationCount
+            };
+            for (var i = 0; i < expectedWrites; i++)
+            {
+                var command = await CampaignSnapshotReader.ReadMessageAsync(frames, token);
+                Assert.AreEqual(initiative ? Message.MessageTypeOneofCase.UpdateTokenInitiativeMsg :
+                    Message.MessageTypeOneofCase.UpdateTokenPropertyMsg, command.MessageTypeCase);
+                receivedMutations++;
+            }
+            if (failure is "missing-zone" or "duplicate-token" or "application" or "observation")
+            {
+                await AssertInspectionRequestAsync(frames, token);
+                Message response;
+                if (failure == "missing-zone") response = new Message { PutZoneMsg = new PutZoneMsg() };
+                else if (failure == "duplicate-token")
+                {
+                    var malformed = zone.Clone();
+                    malformed.Tokens.Add(malformed.Tokens[0].Clone());
+                    response = new Message { PutZoneMsg = new PutZoneMsg { Zone = malformed } };
+                }
+                else if (failure == "application") response = new Message { PlayerConnectedMsg = new PlayerConnectedMsg() };
+                else response = new Message { RenameZoneMsg = new RenameZoneMsg { ZoneGuid = "map-b", Name = "Observed" } };
+                await frames.WriteAsync(response.ToByteArray(), token);
+            }
+            if (failure is "first-write" or "partial-write")
+            {
+                var header = new byte[4];
+                await stream.ReadExactlyAsync(header, token);
+                Assert.IsTrue(System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header) > 0);
+            }
+            // Any retry or further frame would violate the expected terminal outcome.
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port);
+            var failWrite = failure switch
+            {
+                "first-write" => 6,
+                "partial-write" => 8,
+                "refresh-write" => 5 + mutationCount * 2,
+                _ => -1
+            };
+            using var stream = new MutationFaultStream(client.GetStream(), failWrite);
+            var frames = new MapToolFrameStream(stream, failure == "size" ? 1024 : MapToolFrameStream.DefaultMaximumMessageBytes);
+            await using var session = new PersistentMapToolSession(client, frames, "MCP-GM",
+                new CampaignStateCache(campaign), TimeSpan.FromSeconds(3), CancellationToken.None,
+                _ => { }, null, null, null, _ => throw callbackFailure);
+            var value = failure == "size" ? new string('x', 2048) : "18";
+            Task operation = initiative
+                ? session.SetInitiativeValueAsync("map-a", "token-a", value, (_, _) => Task.FromResult(true))
+                : session.SetTokenPropertyAsync("map-a", "token-a", "HP", value, (_, _) => Task.FromResult(true));
+            if (failure == "size")
+            {
+                var error = await Assert.ThrowsExactlyAsync<MutationTransmissionFailedException>(() => operation);
+                Assert.IsInstanceOfType<MessageSizeLimitException>(error.InnerException!.InnerException);
+                var diagnostic = OperationFailureDiagnostics.Describe(error, true, initiative);
+                StringAssert.Contains(diagnostic, "No mutation frame was sent.");
+                StringAssert.Contains(diagnostic, "Outgoing uncompressed message size limit exceeded");
+                Assert.AreEqual(4, stream.WriteCalls);
+            }
+            else
+            {
+                Exception error;
+                int completed;
+                bool inProgress;
+                if (initiative)
+                {
+                    var uncertain = await Assert.ThrowsExactlyAsync<PersistentInitiativeUncertainException>(() => operation);
+                    error = uncertain;
+                    completed = uncertain.CompletedWrites;
+                    Assert.AreEqual(mutationCount, uncertain.PlannedWrites);
+                    inProgress = uncertain.WriteInProgress;
+                }
+                else
+                {
+                    var uncertain = await Assert.ThrowsExactlyAsync<TokenMutationUncertainException>(() => operation);
+                    error = uncertain;
+                    completed = uncertain.CompletedWrites;
+                    Assert.AreEqual(mutationCount, uncertain.PlannedWrites);
+                    inProgress = uncertain.WriteInProgress;
+                }
+                Assert.AreEqual(failure == "first-write" ? 0 : failure == "partial-write" ? 1 : mutationCount, completed);
+                Assert.AreEqual(failure is "first-write" or "partial-write", inProgress);
+                var diagnostic = OperationFailureDiagnostics.Describe(error, true, initiative);
+                StringAssert.Contains(diagnostic, $"Completed local mutation writes: {completed} of {mutationCount}.");
+                Assert.AreEqual(inProgress, diagnostic.Contains("Delivery of the current frame is uncertain."));
+                Assert.IsNotNull(error.InnerException);
+                if (failure == "missing-zone") Assert.IsInstanceOfType<InvalidDataException>(error.InnerException);
+                if (failure == "duplicate-token") Assert.IsInstanceOfType<ArgumentException>(error.InnerException);
+                if (failure == "application") Assert.IsInstanceOfType<NullReferenceException>(error.InnerException);
+                if (failure == "observation") Assert.AreSame(callbackFailure, error.InnerException);
+                if (failWrite > 0) Assert.AreEqual(failWrite, stream.WriteCalls);
+            }
+            Assert.IsFalse(session.IsActive);
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.GetCampaignSnapshot());
+            await Assert.ThrowsAsync<Exception>(() => session.Completion);
+        });
+        Assert.AreEqual(failure is "size" or "first-write" ? 0 : failure == "partial-write" ? 1 : mutationCount,
+            receivedMutations);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PersistentQueuedMutationCancellationPreventsFirstWrite(bool initiative)
+    {
+        var campaign = CreateCampaign();
+        using var caller = new CancellationTokenSource();
+        using var release = new ManualResetEventSlim();
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                await AssertInspectionRequestAsync(frames, token);
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            }
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port);
+            using var stream = new MutationFaultStream(client.GetStream(), -1, () =>
+            {
+                blocked.SetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(5)))
+                    throw new TimeoutException("Test did not release the receive loop.");
+            });
+            await using var session = new PersistentMapToolSession(client, new MapToolFrameStream(stream), "MCP-GM",
+                new CampaignStateCache(campaign), TimeSpan.FromSeconds(5), CancellationToken.None,
+                null, null, null, null, null);
+            Task operation = initiative
+                ? session.SetInitiativeValueAsync("map-a", "token-a", "18", (_, _) => Task.FromResult(true), caller.Token)
+                : session.SetTokenPropertyAsync("map-a", "token-a", "HP", "18", (_, _) => Task.FromResult(true), caller.Token);
+            try
+            {
+                await blocked.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                // The receive loop is paused just after reconciling the second refresh.
+                // Observe its existing request signal to cancel only after the mutation is queued.
+                var field = typeof(PersistentMapToolSession).GetField("nextRequest",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                var signal = field.GetValue(session)!;
+                var queued = (Task)signal.GetType().GetProperty("Task")!.GetValue(signal)!;
+                await queued.WaitAsync(TimeSpan.FromSeconds(3));
+                caller.Cancel();
+            }
+            finally { release.Set(); }
+            var error = await Assert.ThrowsExactlyAsync<MutationTransmissionFailedException>(() => operation);
+            Assert.IsInstanceOfType<TimeoutException>(error.InnerException);
+            Assert.IsInstanceOfType<OperationCanceledException>(error.InnerException!.InnerException);
+            Assert.AreEqual(4, stream.WriteCalls);
+            Assert.IsFalse(session.IsActive);
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.GetCampaignSnapshot());
+        });
+    }
+
+    private sealed class MutationFaultStream(Stream inner, int failWrite, Action? beforeThirdRead = null) : MemoryStream
+    {
+        public int WriteCalls { get; private set; }
+
+        private int readCalls;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (++readCalls == 5) beforeThirdRead?.Invoke();
+            await inner.ReadExactlyAsync(buffer, cancellationToken);
+            return buffer.Length;
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (++WriteCalls == failWrite) throw new IOException("Test frame write failure.");
+            return inner.WriteAsync(buffer, cancellationToken);
+        }
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+    }
+
+    [TestMethod]
     [DataRow("cancel")]
     [DataRow("disconnect")]
     [DataRow("dispose")]

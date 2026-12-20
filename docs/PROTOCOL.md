@@ -495,8 +495,24 @@ messages in descending index order. Verification reconciles the cache.
 The same native limitations documented for the standalone initiative operations above
 apply, including framework callback bypasses, possible partial application
 of multiple indexed updates, and lack of atomic compare-and-set or refresh
-correlation. Interrupted or unsuccessful verification after submission is
-reported as an uncertain outcome; reconcile before retrying. Concurrent
+correlation. Persistent token and initiative mutations track native mutation
+frames through serialization, compression and frame-size validation to the
+transport's write-start notification. Failures before the first write starts
+are definite pre-transmission failures. A queued operation that fails before
+writing raises `MutationTransmissionFailedException` (ordinary cancellation
+may propagate directly). Once a write starts, exceptions preventing
+authoritative verification raise `TokenMutationUncertainException` or
+`PersistentInitiativeUncertainException` with the original failure retained
+in the exception chain.
+
+`CompletedWrites` counts fully written local mutation frames, `PlannedWrites`
+describes the total planned frames, and `WriteInProgress` indicates uncertain
+delivery of an additional frame. A partial sequence may have completed local
+writes even when no further frame started. Completion of every local write
+does not establish server acknowledgement or application. Authoritative
+verification remains required. Refresh frames and chat do not count as
+mutation writes. Protocol processing failures terminate the session and make
+its cache inaccessible. Reconcile before retrying uncertain outcomes. Concurrent
 mutations, chat and explicit refreshes are rejected while an operation is
 outstanding. The one-shot commands remain available.
 

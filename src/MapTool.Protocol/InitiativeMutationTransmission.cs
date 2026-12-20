@@ -30,15 +30,22 @@ internal sealed class InitiativeMutationTransmission
     public bool WriteInProgress { get; private set; }
     public bool MayHaveTransmitted => CompletedWrites > 0 || WriteInProgress;
 
-    public async Task WriteAsync(MapToolFrameStream frames, Message message, CancellationToken token)
+    // Persistent operations classify failures at the request boundary; standalone
+    // initiative operations retain their existing cancellation exception.
+    internal async Task WriteFrameAsync(MapToolFrameStream frames, Message message, CancellationToken token)
     {
         var payload = message.ToByteArray();
         token.ThrowIfCancellationRequested();
+        await frames.WriteAsync(payload, token, () => WriteInProgress = true);
+        CompletedWrites++;
+        WriteInProgress = false;
+    }
+
+    public async Task WriteAsync(MapToolFrameStream frames, Message message, CancellationToken token)
+    {
         try
         {
-            await frames.WriteAsync(payload, token, () => WriteInProgress = true);
-            CompletedWrites++;
-            WriteInProgress = false;
+            await WriteFrameAsync(frames, message, token);
         }
         catch (OperationCanceledException e) when (WriteInProgress)
         {

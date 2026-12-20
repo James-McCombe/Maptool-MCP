@@ -11,7 +11,25 @@ public sealed record PersistentInitiativeResult(CampaignStateCache Cache, bool C
     bool CommandSent, bool NoChange, bool ConcurrentChange);
 
 public sealed class PersistentInitiativeUncertainException(Exception inner)
-    : IOException("Initiative mutation outcome is uncertain; reconcile authoritative state before retrying.", inner);
+    : IOException("Initiative mutation outcome is uncertain; reconcile authoritative state before retrying.", inner)
+{
+    internal PersistentInitiativeUncertainException(Exception inner, InitiativeMutationTransmission transmission,
+        int plannedWrites) : this(inner)
+    {
+        CompletedWrites = transmission.CompletedWrites;
+        PlannedWrites = plannedWrites;
+        WriteInProgress = transmission.WriteInProgress;
+    }
+
+    /// <summary>Number of mutation frames fully written locally, without server acknowledgement.</summary>
+    public int CompletedWrites { get; }
+
+    /// <summary>Number of mutation frames planned for the operation, if supplied by the session.</summary>
+    public int? PlannedWrites { get; }
+
+    /// <summary>Whether the delivery of an additional mutation frame is uncertain.</summary>
+    public bool WriteInProgress { get; }
+}
 
 public sealed partial class PersistentMapToolSession
 {
@@ -93,10 +111,10 @@ public sealed partial class PersistentMapToolSession
     }
 
     private async Task<ZoneDto> ReadAuthoritativeZoneAsync(string mapId, IReadOnlyList<Message>? commands,
-        CancellationToken cancellation)
+        CancellationToken cancellation, InitiativeMutationTransmission? transmission = null)
     {
         ZoneDto? result = null;
-        await RequestAsync(mapId, null, _ => result = FindMap(mapId).Clone(), cancellation, commands);
+        await RequestAsync(mapId, null, _ => result = FindMap(mapId).Clone(), cancellation, commands, transmission);
         return result!;
     }
 
@@ -136,9 +154,10 @@ public sealed partial class PersistentMapToolSession
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
             deadline.CancelAfter(TimeSpan.FromSeconds(10));
             cancellation.Token.ThrowIfCancellationRequested();
+            var transmission = new InitiativeMutationTransmission();
             try
             {
-                var server = await ReadAuthoritativeZoneAsync(mapId, commands, deadline.Token);
+                var server = await ReadAuthoritativeZoneAsync(mapId, commands, deadline.Token, transmission);
                 while (!Matches(server.Initiative))
                 {
                     await Task.Delay(200, deadline.Token);
@@ -146,9 +165,13 @@ public sealed partial class PersistentMapToolSession
                 }
                 return Result(true, false, true, false, false);
             }
-            catch (Exception e)
+            catch (Exception e) when (transmission.MayHaveTransmitted)
             {
-                throw new PersistentInitiativeUncertainException(e);
+                throw new PersistentInitiativeUncertainException(e, transmission, commands.Count);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                throw new MutationTransmissionFailedException(e);
             }
         }
         finally { EndMutation(); }

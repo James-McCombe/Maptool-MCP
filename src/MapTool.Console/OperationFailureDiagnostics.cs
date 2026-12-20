@@ -12,6 +12,11 @@ public static class OperationFailureDiagnostics
     public const string InitiativeUnverified = "Campaign state may have changed, possibly partially. Reconcile authoritative state before retrying.";
     public const string InitiativeTargetChanged = "Initiative state, map identity or target membership changed while awaiting confirmation. No mutation was sent. Review the current authoritative state before retrying.";
 
+    private static string TransmissionProgress(int completedWrites, int? plannedWrites, bool writeInProgress)
+        => $"Completed local mutation writes: {completedWrites}" +
+            (plannedWrites is int count ? $" of {count}." : ".") +
+            (writeInProgress ? " Delivery of the current frame is uncertain." : "");
+
     public static string Describe(Exception error, bool authenticated, bool initiativeOperation)
     {
         var diagnostic = error switch
@@ -21,8 +26,11 @@ public static class OperationFailureDiagnostics
                     ? "Initiative mutation interrupted during transmission. Delivery of the current frame is uncertain."
                     : "Initiative mutation cancelled before authoritative verification.") +
                 $" Completed local mutation writes: {interrupted.CompletedWrites}. {InitiativeUnverified}",
-            PersistentInitiativeUncertainException => $"Initiative mutation outcome is uncertain. {InitiativeUnverified}",
-            TokenMutationUncertainException => "Token mutation outcome is uncertain. Reconcile authoritative state before retrying.",
+            PersistentInitiativeUncertainException initiative =>
+                $"Initiative mutation outcome is uncertain. {TransmissionProgress(initiative.CompletedWrites, initiative.PlannedWrites, initiative.WriteInProgress)} {InitiativeUnverified}",
+            TokenMutationUncertainException token =>
+                $"Token mutation outcome is uncertain. {TransmissionProgress(token.CompletedWrites, token.PlannedWrites, token.WriteInProgress)} Reconcile authoritative state before retrying.",
+            MutationTransmissionFailedException => "Mutation failed before transmission. No mutation frame was sent.",
             OperationCanceledException => initiativeOperation
                 ? "Initiative operation cancelled before mutation transmission."
                 : "Cancelled.",
@@ -57,6 +65,9 @@ public static class OperationFailureDiagnostics
         if (error is InitiativeRefreshException or MapToolSession.MapToolConnectionLostException &&
             error.InnerException is MessageSizeLimitException sizeFailure)
             diagnostic += $" {sizeFailure.Message}";
+        if (error is MutationTransmissionFailedException &&
+            error.InnerException is MapToolSession.MapToolConnectionLostException { InnerException: MessageSizeLimitException outgoingSize })
+            diagnostic += $" {outgoingSize.Message}";
         return diagnostic;
     }
 }

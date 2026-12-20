@@ -23,14 +23,15 @@ public sealed partial class PersistentMapToolSession
     }
 
     private Task<MapCacheComparison> RequestAsync(string mapId, Message? command,
-        Action<MapCacheComparison>? onComparison, CancellationToken cancellation, IReadOnlyList<Message>? commands = null)
+        Action<MapCacheComparison>? onComparison, CancellationToken cancellation, IReadOnlyList<Message>? commands = null,
+        InitiativeMutationTransmission? transmission = null)
     {
         lock (gate)
         {
             EnsureActive();
             cancellation.ThrowIfCancellationRequested();
             pending = new RefreshRequest(mapId, new(TaskCreationOptions.RunContinuationsAsynchronously),
-                onComparison, command, cancellation, commands);
+                onComparison, command, cancellation, commands, transmission);
             nextRequest.SetResult(pending);
             return pending.Result.Task;
         }
@@ -44,10 +45,10 @@ public sealed partial class PersistentMapToolSession
     }
 
     private async Task<TokenDto?> ReadAuthoritativeTokenAsync(string mapId, string tokenId,
-        Message? command, CancellationToken cancellation)
+        Message? command, CancellationToken cancellation, InitiativeMutationTransmission? transmission = null)
     {
         TokenDto? result = null;
-        await RequestAsync(mapId, command, _ => result = FindToken(mapId, tokenId), cancellation);
+        await RequestAsync(mapId, command, _ => result = FindToken(mapId, tokenId), cancellation, transmission: transmission);
         return result;
     }
 
@@ -59,9 +60,10 @@ public sealed partial class PersistentMapToolSession
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation, token);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
         cancellation.ThrowIfCancellationRequested();
+        var transmission = new InitiativeMutationTransmission();
         try
         {
-            var server = await ReadAuthoritativeTokenAsync(mapId, tokenId, command, deadline.Token);
+            var server = await ReadAuthoritativeTokenAsync(mapId, tokenId, command, deadline.Token, transmission);
             while (!matches(server))
             {
                 try { await Task.Delay(200, deadline.Token); }
@@ -71,9 +73,13 @@ public sealed partial class PersistentMapToolSession
             }
             return server;
         }
-        catch (Exception e) when (e is OperationCanceledException or TimeoutException or IOException or InvalidDataException or InvalidOperationException)
+        catch (Exception e) when (transmission.MayHaveTransmitted)
         {
-            throw new TokenMutationUncertainException(e);
+            throw new TokenMutationUncertainException(e, transmission);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            throw new MutationTransmissionFailedException(e);
         }
     }
     public async Task<TokenMoveResult> MoveTokenAsync(string mapId, string tokenId, int x, int y,
