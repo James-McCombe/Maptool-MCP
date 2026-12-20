@@ -163,7 +163,8 @@ var authenticated = false;
 var initiativeOperation = advanceInitiative || sortInitiative || moveInitiativeEntry || setInitiativeHolding ||
     addToInitiative || removeFromInitiative || setInitiativeValue;
 using var cancelled = new CancellationTokenSource();
-Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancelled.Cancel(); };
+ConsoleCancelEventHandler cancelHandler = (_, e) => { e.Cancel = true; cancelled.Cancel(); };
+Console.CancelKeyPress += cancelHandler;
 try
 {
     var password = PasswordResolver.Resolve(environmentPassword, () => ReadPassword(cancelled.Token));
@@ -273,8 +274,8 @@ try
         var result = await session.SortInitiativeAsync(host, port, username, password, mapId, sortDirection,
             (request, token) =>
             {
-                PrintInitiativeSortState("Current", request.CurrentState, request.MapTokens);
-                PrintInitiativeSortState("Proposed", request.ProposedState, request.MapTokens);
+                InteractiveCommands.PrintInitiativeSortState("Current", request.CurrentState, request.MapTokens);
+                InteractiveCommands.PrintInitiativeSortState("Proposed", request.ProposedState, request.MapTokens);
                 return Task.FromResult(ReadConfirmation(token));
             }, cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds));
         if (result.Cancelled) { Console.WriteLine("Initiative sorting cancelled. No update was sent."); return 0; }
@@ -290,8 +291,8 @@ try
             (request, token) =>
             {
                 Console.WriteLine($"Map {request.MapName} (ID: {request.MapId}); moving entry {request.EntryIndex} {request.Direction.ToString().ToLowerInvariant()}");
-                PrintInitiativeSortState("Current", request.CurrentState, request.MapTokens);
-                PrintInitiativeSortState("Proposed", request.ProposedState, request.MapTokens);
+                InteractiveCommands.PrintInitiativeSortState("Current", request.CurrentState, request.MapTokens);
+                InteractiveCommands.PrintInitiativeSortState("Proposed", request.ProposedState, request.MapTokens);
                 return Task.FromResult(ReadConfirmation(token));
             }, cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds));
         if (result.Cancelled) { Console.WriteLine("Initiative entry movement cancelled. No update was sent."); return 0; }
@@ -307,8 +308,8 @@ try
             (request, token) =>
             {
                 Console.WriteLine($"Map {request.MapName} (ID: {request.MapId}); setting holding for entry {request.EntryIndex} to {request.Holding.ToString().ToLowerInvariant()}");
-                PrintInitiativeSortState("Current", request.CurrentState, request.MapTokens);
-                PrintInitiativeSortState("Proposed", request.ProposedState, request.MapTokens);
+                InteractiveCommands.PrintInitiativeSortState("Current", request.CurrentState, request.MapTokens);
+                InteractiveCommands.PrintInitiativeSortState("Proposed", request.ProposedState, request.MapTokens);
                 return Task.FromResult(ReadConfirmation(token));
             }, cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds));
         if (result.Cancelled) { Console.WriteLine("Initiative holding change cancelled. No update was sent."); return 0; }
@@ -396,98 +397,13 @@ try
             onUnhandled: warning => Console.Error.WriteLine($"WARNING: {warning}"));
         authenticated = true;
         Console.WriteLine("Interactive session ready. Type help for commands; quit to disconnect.");
-        while (persistent.IsActive)
+        return await InteractiveConsoleLifecycle.RunAsync(persistent, token =>
         {
             Console.Write("maptool> ");
-            var input = Console.In.ReadLineAsync(cancelled.Token).AsTask();
-            if (await Task.WhenAny(input, persistent.Completion) != input)
-                await persistent.Completion;
-            var line = await input;
-            if (line is null) return 0;
-            var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 0) continue;
-            try
-            {
-                switch (parts[0].ToLowerInvariant())
-                {
-                    case "help" when parts.Length == 1:
-                        Console.WriteLine("help | status | maps | tokens <map-id> | inspect <map-id> <token-id> [token-id ...] | initiative <map-id> | refresh <map-id> | move <map-id> <token-id> <x> <y> | set-property <map-id> <token-id> <property-name> <value> | chat <message> | quit");
-                        Console.WriteLine("advance-initiative <map-id> | add-to-initiative <map-id> <token-id> [initiative-value] | remove-from-initiative <map-id> <token-id> | set-initiative-value <map-id> <token-id> [initiative-value] | sort-initiative <map-id> <ascending|descending> | move-initiative-entry <map-id> <entry-index> <up|down> | set-initiative-holding <map-id> <entry-index> <true|false>"); break;
-                    case "status" when parts.Length == 1:
-                        Console.WriteLine($"Connected; cache available: {persistent.IsActive}; cached observations may not be fully current."); break;
-                    case "maps" when parts.Length == 1:
-                        foreach (var map in persistent.GetMaps()) Console.WriteLine($"{map.Name} (ID: {map.Id})"); break;
-                    case "tokens" when parts.Length == 2:
-                        foreach (var token in persistent.GetTokens(parts[1])) Console.WriteLine($"{token.Name} (ID: {token.Id}) at ({token.X}, {token.Y})"); break;
-                    case "inspect" when parts.Length >= 3:
-                        var result = persistent.InspectTokens(parts[1], parts.Skip(2));
-                        foreach (var token in result.Tokens) TokenInspectionPrinter.Print(token, Console.Out);
-                        foreach (var missing in result.MissingTokenIds) Console.Error.WriteLine($"Token {missing} was not found in cached map {parts[1]}."); break;
-                    case "initiative" when parts.Length == 2:
-                        var initiative = persistent.GetInitiative(parts[1]);
-                        if (initiative is null) Console.WriteLine("No initiative list is present."); else PrintInitiative(initiative);
-                        break;
-                    case "refresh" when parts.Length == 2:
-                        var comparison = await persistent.RefreshMapAsync(parts[1]);
-                        Console.WriteLine($"Authoritative map refresh completed. {comparison}"); break;
-                    case "move" when parts.Length == 5 && int.TryParse(parts[3], out var moveX) && int.TryParse(parts[4], out var moveY):
-                        var move = await persistent.MoveTokenAsync(parts[1], parts[2], moveX, moveY,
-                            async (proposal, token) =>
-                            {
-                                Console.WriteLine($"Map {proposal.MapId}; token {proposal.TokenName} ({proposal.TokenId})");
-                                Console.WriteLine($"Current coordinates: ({proposal.CurrentX}, {proposal.CurrentY}); requested: ({proposal.RequestedX}, {proposal.RequestedY})");
-                                return await ConfirmInteractiveAsync(token);
-                            }, cancelled.Token);
-                        Console.WriteLine(move.Cancelled ? "Move cancelled." :
-                            move.Confirmed ? $"Server confirmed coordinates ({move.ServerX}, {move.ServerY}); command sent: {move.CommandSent}." :
-                            $"Move unconfirmed; latest authoritative coordinates ({move.ServerX}, {move.ServerY}).");
-                        if (!move.Confirmed && !move.Cancelled) return 1;
-                        break;
-                    case "set-property" when parts.Length >= 4:
-                        var property = InteractiveCommandParser.Tail(line, 4);
-                        var changed = await persistent.SetTokenPropertyAsync(parts[1], parts[2], parts[3], property,
-                            async (proposal, token) =>
-                            {
-                                Console.WriteLine($"Map {proposal.MapId}; token {proposal.TokenName} ({proposal.TokenId})");
-                                Console.WriteLine($"Property {proposal.PropertyName}: current {(proposal.CurrentValueExists ? $"<{proposal.CurrentRawValue}>" : "<absent>")}; requested <{proposal.RequestedRawValue}>");
-                                return await ConfirmInteractiveAsync(token);
-                            }, cancelled.Token);
-                        Console.WriteLine(changed.Cancelled ? "Property update cancelled." :
-                            changed.Confirmed ? $"Server confirmed property <{changed.ServerRawValue}>; command sent: {changed.CommandSent}." :
-                            $"Property update unconfirmed; latest authoritative value <{changed.ServerRawValue}>.");
-                        if (!changed.Confirmed && !changed.Cancelled) return 1;
-                        break;
-                    case "advance-initiative":
-                    case "add-to-initiative":
-                    case "remove-from-initiative":
-                    case "set-initiative-value":
-                    case "sort-initiative":
-                    case "move-initiative-entry":
-                    case "set-initiative-holding":
-                        var initiativeResult = await InteractiveCommandParser.ExecuteInitiativeAsync(persistent, line, parts,
-                            async (proposal, token) =>
-                            {
-                                Console.WriteLine($"{proposal.Operation} on {proposal.MapName} ({proposal.MapId})");
-                                PrintInitiativeSortState("Current", proposal.CurrentState, proposal.MapTokens);
-                                PrintInitiativeSortState("Proposed", proposal.ProposedState, proposal.MapTokens);
-                                return await ConfirmInteractiveAsync(token);
-                            }, cancelled.Token);
-                        Console.WriteLine(initiativeResult.ConcurrentChange ? OperationFailureDiagnostics.InitiativeTargetChanged :
-                            initiativeResult.Cancelled ? "Initiative change cancelled." :
-                            $"Server confirmed initiative; command sent: {initiativeResult.CommandSent}.");
-                        break;
-                    case "chat" when parts.Length >= 2:
-                        await persistent.SendChatAsync(InteractiveCommandParser.Tail(line, 1), cancelled.Token);
-                        Console.WriteLine("GM chat transmitted.");
-                        break;
-                    case "quit" when parts.Length == 1: return 0;
-                    default: Console.Error.WriteLine("Unknown command or invalid arguments. Type help for usage."); break;
-                }
-            }
-            catch (ArgumentException error) { Console.Error.WriteLine(error.Message); }
-        }
-        await persistent.Completion;
-        return 0;
+            return InteractiveConsoleInput.ReadLineAsync(token);
+        }, (line, commandToken) => InteractiveCommands.ExecuteAsync(persistent, line,
+            token => Task.FromResult(ReadConfirmation(token)), commandToken),
+            error => Console.Error.WriteLine(error), cancelled.Token);
     }
 
     var campaign = await session.AuthenticateGmAsync(host, port, username, password, cancelled.Token,
@@ -507,28 +423,11 @@ catch (Exception e)
     Console.Error.WriteLine(OperationFailureDiagnostics.Describe(e, authenticated, initiativeOperation));
     return 1;
 }
-
-static async Task<bool> ConfirmInteractiveAsync(CancellationToken token)
-{
-    if (!Console.IsInputRedirected) return ReadConfirmation(token);
-    Console.Write("Send this change to MapTool? [y/N] ");
-    return string.Equals(await Console.In.ReadLineAsync(token), "y", StringComparison.OrdinalIgnoreCase);
-}
+finally { Console.CancelKeyPress -= cancelHandler; }
 
 static void PrintUsage() => Console.Error.WriteLine(
     "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--interactive | --watch | ...existing modes...]\n" +
     "Set MAPTOOL_GM_PASSWORD in the process environment or enter the GM password interactively. Snapshot mode is default; --auth-only preserves authentication mode; --watch monitors supported changes; mutation modes request confirmation then verify authoritative server state.");
-
-static void PrintInitiative(InitiativeListDto initiative)
-{
-    Console.WriteLine($"Initiative: round {initiative.Round}, active entry {initiative.Current}");
-    if (initiative.Tokens.Count == 0) { Console.WriteLine("  <empty>"); return; }
-    for (var index = 0; index < initiative.Tokens.Count; index++)
-    {
-        var entry = initiative.Tokens[index];
-        Console.WriteLine($"  {(index == initiative.Current ? "*" : " ")} {index}: token {entry.TokenId}, value={(entry.State is null ? "<unset>" : $"<{entry.State}>")}, holding={entry.Holding}");
-    }
-}
 
 static string ReadPassword(CancellationToken cancellationToken)
 {
@@ -603,18 +502,6 @@ static void PrintInitiativeChange(InitiativeEntryChangeConfirmation request)
         var proposedValue = request.ProposedState.Tokens.First(entry => string.Equals(entry.TokenId, request.TokenId, StringComparison.OrdinalIgnoreCase)).State;
         Console.WriteLine($"Proposed initiative value: <{proposedValue}>");
         Console.WriteLine($"Matching duplicate entries will all receive the new value: {currentValues.Length}");
-    }
-}
-
-static void PrintInitiativeSortState(string label, InitiativeListDto state, IReadOnlyList<TokenDto> mapTokens)
-{
-    var active = state.Current >= 0 && state.Current < state.Tokens.Count ? state.Tokens[state.Current].TokenId : null;
-    Console.WriteLine($"{label} initiative: round {state.Round}, current entry {state.Current}, active token {active ?? "<none>"}");
-    for (var i = 0; i < state.Tokens.Count; i++)
-    {
-        var entry = state.Tokens[i];
-        var token = mapTokens.FirstOrDefault(item => string.Equals(item.Id, entry.TokenId, StringComparison.OrdinalIgnoreCase));
-        Console.WriteLine($"  {i}{(i == state.Current ? " (active)" : "")}: {token?.Name ?? "<missing token>"} (ID: {entry.TokenId}) | value={(entry.State is null ? "<unset>" : $"<{entry.State}>")} | holding={entry.Holding}");
     }
 }
 

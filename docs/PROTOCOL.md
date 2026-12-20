@@ -175,6 +175,10 @@ receive loop. One-shot inspection and mutation commands remain available.
 - `DisposeAsync()` requests shutdown, waits for cleanup and is safe to repeat.
   Observe `Completion` for unexpected failures. New snapshot and refresh
   requests fail once cancellation or disconnection has been detected.
+- Operation cancellation is distinguished from a refresh or verification
+  deadline. A caller-cancelled outstanding refresh ends the session, preserving
+  the caller token in the operation failure. Cancellation before queuing a
+  request can leave the session active. Session shutdown invalidates the cache.
 
 One loop coordinates reads, heartbeat writes and map requests. It processes
 incoming events while awaiting a refresh response. There is no native response
@@ -511,7 +515,13 @@ writing raises `MutationTransmissionFailedException` (ordinary cancellation
 may propagate directly). Once a write starts, exceptions preventing
 authoritative verification raise `TokenMutationUncertainException` or
 `PersistentInitiativeUncertainException` with the original failure retained
-in the exception chain.
+in the exception chain. Caller cancellation before the first mutation write
+propagates as cancellation. After possible transmission, the uncertainty
+exception retains cancellation or timeout as its cause. Cancellation while
+awaiting authoritative verification cannot establish a confirmed result.
+A previously captured verified result retains the existing result contract,
+as does the token verification path that returns its last unconfirmed
+authoritative observation when its polling deadline expires.
 
 `CompletedWrites` counts fully written local mutation frames, `PlannedWrites`
 describes the total planned frames, and `WriteInProgress` indicates uncertain
@@ -544,7 +554,10 @@ text. Completion indicates local transmission. The server forwards the supplied
 message to other clients, excluding the origin. Native GUI clients filter GM
 messages locally. This channel is unsuitable for confidential information.
 The server forwards the supplied sender field, so the session supplies its own
-authenticated username. There is no delivery acknowledgement.
+authenticated username. There is no delivery acknowledgement. The owner
+observed one channel-2 test in Milestone 6.4b.4 in the GM GUI and confirmed
+its absence in an independent player GUI. This is a visibility observation
+under the tested conditions. See [validation history](../CHANGELOG.md#milestone-64b4--cancellation-and-interactive-console-lifecycle).
 
 The native channel values are 0 (general), 1 (say), 2 (GM), 3 (self),
 4 (group), 5 (whisper), 6 (GM and self), 7 (everyone except self),

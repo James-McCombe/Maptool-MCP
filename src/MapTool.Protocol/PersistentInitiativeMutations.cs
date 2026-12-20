@@ -119,12 +119,13 @@ public sealed partial class PersistentMapToolSession
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
         ArgumentNullException.ThrowIfNull(confirm);
+        cancellationToken.ThrowIfCancellationRequested();
         BeginMutation();
         try
         {
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
             lock (gate) mapId = FindMap(mapId).Id;
-            var baseline = (await ReadMutationSnapshotAsync(mapId, null, cancellation.Token))!;
+            var baseline = (await ReadMutationSnapshotAsync(mapId, null, cancellation.Token, callerCancellation: cancellationToken))!;
             var before = baseline.Campaign.Zones.First(z => z.Id == mapId);
             if (!HasValidInitiative(before))
                 throw new MutationTargetValidationException("The map has no valid authoritative initiative list.");
@@ -135,7 +136,7 @@ public sealed partial class PersistentMapToolSession
             var request = new PersistentInitiativeConfirmation(mapId, before.Name, operation,
                 before.Initiative.Clone(), proposed.Clone(), before.Tokens.Select(t => t.Clone()).ToArray());
             if (!await confirm(request, cancellation.Token)) return new(baseline, false, true, false, false, false);
-            var recheck = (await ReadMutationSnapshotAsync(mapId, null, cancellation.Token))!;
+            var recheck = (await ReadMutationSnapshotAsync(mapId, null, cancellation.Token, callerCancellation: cancellationToken))!;
             var latest = recheck.Campaign.Zones.First(z => z.Id == mapId);
             if (!HasValidInitiative(latest) || !InitiativeAdvancement.Equivalent(before.Initiative, latest.Initiative))
                 return new(recheck, false, false, false, false, true);
@@ -150,22 +151,30 @@ public sealed partial class PersistentMapToolSession
             try
             {
                 bool CaptureVerified(ZoneDto zone) => Matches(zone.Initiative);
-                var server = await ReadMutationSnapshotAsync(mapId, null, deadline.Token, commands, transmission, CaptureVerified);
+                var server = await ReadMutationSnapshotAsync(mapId, null, deadline.Token, commands, transmission, CaptureVerified, cancellationToken);
                 while (server is null)
                 {
                     await Task.Delay(200, deadline.Token);
-                    server = await ReadMutationSnapshotAsync(mapId, null, deadline.Token, capture: CaptureVerified);
+                    server = await ReadMutationSnapshotAsync(mapId, null, deadline.Token, capture: CaptureVerified, callerCancellation: cancellationToken);
                 }
                 return new(server, true, false, true, false, false);
             }
             catch (Exception e) when (transmission.MayHaveTransmitted)
             {
-                throw new PersistentInitiativeUncertainException(e, transmission, commands.Count);
+                throw new PersistentInitiativeUncertainException(ClassifyVerificationCancellation(e, cancellationToken, cancellation.Token, deadline.Token), transmission, commands.Count);
+            }
+            catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested && !cancellation.IsCancellationRequested && deadline.IsCancellationRequested)
+            {
+                throw new MutationTransmissionFailedException(new TimeoutException("Timed out before mutation transmission.", e));
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 throw new MutationTransmissionFailedException(e);
             }
+        }
+        catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested && e.CancellationToken != cancellationToken)
+        {
+            throw new OperationCanceledException(e.Message, e, cancellationToken);
         }
         finally { EndMutation(); }
     }

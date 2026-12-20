@@ -17,6 +17,13 @@ public static class OperationFailureDiagnostics
             (plannedWrites is int count ? $" of {count}." : ".") +
             (writeInProgress ? " Delivery of the current frame is uncertain." : "");
 
+    private static string InterruptionCause(Exception? error) => error switch
+    {
+        OperationCanceledException => " Operation cancelled.",
+        TimeoutException => " Operation timed out.",
+        _ => ""
+    };
+
     public static string Describe(Exception error, bool authenticated, bool initiativeOperation)
     {
         var diagnostic = error switch
@@ -65,6 +72,8 @@ public static class OperationFailureDiagnostics
         if (error is InitiativeRefreshException or MapToolSession.MapToolConnectionLostException &&
             error.InnerException is MessageSizeLimitException sizeFailure)
             diagnostic += $" {sizeFailure.Message}";
+        if (error is PersistentInitiativeUncertainException or TokenMutationUncertainException or MutationTransmissionFailedException)
+            diagnostic += InterruptionCause(error.InnerException);
         if (error is MutationTransmissionFailedException &&
             error.InnerException is MapToolSession.MapToolConnectionLostException { InnerException: MessageSizeLimitException outgoingSize })
             diagnostic += $" {outgoingSize.Message}";

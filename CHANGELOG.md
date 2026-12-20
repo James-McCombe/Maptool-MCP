@@ -1,5 +1,53 @@
 # Milestone history and validation
 
+## Milestone 6.4b.4 ? Cancellation and interactive console lifecycle
+
+Remediated reliability audit findings F4, F6 and F8. The persistent receive
+loop previously treated cancellation of its linked refresh deadline as a
+timeout even when the caller had cancelled. Requests now retain the original
+caller token separately from linked deadlines. Cancellation before mutation
+transmission remains definite, and cancellation during or after a possible
+write retains the existing uncertainty exception and local transmission
+progress. Actual deadlines retain timeout classification. A cancelled
+outstanding refresh still invalidates the session. The console diagnostics
+identify cancellation and timeout as causes of uncertain outcomes. Existing
+verified and unconfirmed historical result contracts are preserved.
+
+Interactive input now uses cancellable terminal key polling with basic
+line entry and backspace editing. The lifecycle coordinates input with
+session completion, cancels and drains pending input, observes failures
+and awaits socket cleanup. Normal quit and Ctrl+C use the same shutdown
+path. Command syntax and known map, token, index and target validation
+failures permit subsequent commands. Protocol integrity failures,
+disconnection, uncertainty and unexpected errors retain terminal handling.
+Native terminal line history and cursor navigation are limitations of the
+new basic input reader. Interactive mode continues to require a terminal.
+
+Ten new deterministic loopback cases cover cancellation before baseline
+completion and during a mutation write, pending console input on remote EOF
+(including simultaneous input failure), invalid syntax and identifiers
+followed by valid commands, Ctrl+C during a refresh, normal quit and
+terminal protocol errors. The two existing queued-cancellation cases now
+assert cancellation with the original token. Existing post-transmission
+cancellation and timeout cases assert the retained cause and diagnostics.
+The fixtures preserve F2 transmission tracking and F3 result observation
+coverage. F7 remains a separate receive-loop fairness investigation.
+
+Validation: 19 focused tests passed with zero failures or skips. The complete
+regression suite passed all 384 tests (374 baseline plus 10 new cases), with
+zero failures or skips. The Release solution build succeeded with zero
+warnings and errors. `git diff --check` passed.
+
+Separate live chat observation: the client authenticated as GM using
+`MCP-ChatVisibility-64b4` and transmitted one existing native channel-2
+message, "Milestone 6.4b.4 channel 2 visibility test". The owner confirmed
+the message appeared in the GM GUI and was absent from the independent player
+GUI. The test client quit with exit code 0, reported TCP closure and its
+local connection was observed in `TIME_WAIT`. Native delivery has no
+acknowledgement, and GUI visibility does not establish confidentiality.
+No channel changes, token or initiative mutations, campaign saves or
+macro operations were performed.
+
 ## Milestone 6.4b.3 ? Verified result preservation
 
 Remediated reliability audit finding F3. Persistent token and initiative

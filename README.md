@@ -344,7 +344,12 @@ comparison. Query results are independent; inspection returns complete native
 token DTO copies and reports missing IDs alongside found tokens. Absent
 initiative data remains distinct from an empty initiative list. Interactive
 mode uses the persistent session's single receive loop and heartbeat. Existing
-one-shot commands remain available.
+one-shot commands remain available. Invalid command syntax, missing identifiers
+and recoverable target validation errors are reported at the prompt so another
+command can be entered. Protocol failures and uncertain mutation outcomes end
+the interactive operation. Remote disconnection is reported while waiting
+for input. Ctrl+C cancels the session, and `quit` disconnects cleanly.
+Interactive mode requires a terminal.
 
 The session also supports these token mutations and outbound chat commands:
 

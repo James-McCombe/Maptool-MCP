@@ -13,7 +13,7 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
 {
     private sealed record RefreshRequest(string MapId, TaskCompletionSource<MapCacheComparison> Result,
         Action<MapCacheComparison>? OnComparison, Message? Command = null, CancellationToken Cancellation = default, IReadOnlyList<Message>? Commands = null,
-        InitiativeMutationTransmission? Transmission = null);
+        InitiativeMutationTransmission? Transmission = null, CancellationToken CallerCancellation = default);
 
     private readonly object gate = new();
     private readonly TcpClient client;
@@ -135,14 +135,15 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
     // or invalidate the session. Current-state queries still require an active session.
     private async Task<CampaignStateCache?> ReadMutationSnapshotAsync(string mapId, Message? command,
         CancellationToken cancellation, IReadOnlyList<Message>? commands = null,
-        InitiativeMutationTransmission? transmission = null, Func<ZoneDto, bool>? capture = null)
+        InitiativeMutationTransmission? transmission = null, Func<ZoneDto, bool>? capture = null,
+        CancellationToken callerCancellation = default)
     {
         CampaignStateCache? result = null;
         await RequestAsync(mapId, command, _ =>
         {
             if (capture is null || capture(FindMap(mapId)))
                 result = new CampaignStateCache(cache.Campaign.Clone());
-        }, cancellation, commands, transmission);
+        }, cancellation, commands, transmission, callerCancellation);
         return result;
     }
 
@@ -163,8 +164,10 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
         {
             await WatchMessagesAsync(frames, username, onStateChange, onUnhandled, onChatMessage, onObservation);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        catch (OperationCanceledException e)
         {
+            failure = pending?.CallerCancellation.IsCancellationRequested == true && e.CancellationToken != pending.CallerCancellation
+                ? new OperationCanceledException(e.Message, e, pending.CallerCancellation) : e;
             diagnostic?.Invoke("Watch cancelled; closing the TCP connection.");
         }
         catch (Exception e)
@@ -188,7 +191,8 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                 CloseClient(client);
                 if (pending is not null)
                 {
-                    if (failure is null) pending.Result.TrySetCanceled(token);
+                    if (failure is null || failure is OperationCanceledException && !pending.CallerCancellation.IsCancellationRequested)
+                        pending.Result.TrySetCanceled(token);
                     else pending.Result.TrySetException(failure);
                     pending = null;
                 }
@@ -219,7 +223,7 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                 var ready = await Task.WhenAny(tick, receive, refresh is null ? request : idle, deadline ?? idle);
                 token.ThrowIfCancellationRequested();
                 if (deadline is { IsCompleted: true })
-                    throw new TimeoutException("Timed out awaiting the targeted map refresh; closing the session.");
+                    throw RefreshCancellation(refresh!, new OperationCanceledException(refreshDeadline!.Token));
                 if (ready == request)
                 {
                     refresh = await request;
@@ -260,9 +264,9 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                         await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = refresh.MapId } }.ToByteArray(),
                             refreshDeadline.Token);
                     }
-                    catch (OperationCanceledException e) when (!token.IsCancellationRequested)
+                    catch (OperationCanceledException e) when (!token.IsCancellationRequested && refresh is not null && refreshDeadline?.IsCancellationRequested == true)
                     {
-                        throw new TimeoutException("Timed out sending the targeted map refresh.", e);
+                        throw RefreshCancellation(refresh, e);
                     }
                     diagnostic?.Invoke($"Requested authoritative map {refresh.MapId}.");
                     continue;
@@ -276,6 +280,9 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                     {
                         if (refresh is not null && message.PutZoneMsg?.Zone is { } zone && zone.Id == refresh.MapId)
                         {
+                            token.ThrowIfCancellationRequested();
+                            if (refreshDeadline!.IsCancellationRequested)
+                                throw RefreshCancellation(refresh, new OperationCanceledException(refreshDeadline.Token));
                             var comparison = MapCacheComparer.Compare(cache.Campaign.Zones.FirstOrDefault(z => z.Id == refresh.MapId), zone);
                             cache.Apply(message);
                             refreshDeadline!.Cancel();
@@ -310,14 +317,18 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                             HeartbeatMsg = new HeartbeatMsg { Data = username }
                         }.ToByteArray(), refreshDeadline?.Token ?? token);
                     }
-                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    catch (OperationCanceledException e) when (!token.IsCancellationRequested && refresh is not null && refreshDeadline?.IsCancellationRequested == true)
                     {
-                        throw new TimeoutException("Timed out awaiting the targeted map refresh; closing the session.");
+                        throw RefreshCancellation(refresh, e);
                     }
                     diagnostic?.Invoke("Heartbeat sent.");
                     tick = heartbeat.WaitForNextTickAsync(token).AsTask();
                 }
             }
+        }
+        catch (OperationCanceledException e) when (!token.IsCancellationRequested && refresh?.CallerCancellation.IsCancellationRequested != true)
+        {
+            throw new InvalidOperationException("Unexpected cancellation in the session receive loop.", e);
         }
         finally
         {
@@ -330,6 +341,15 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
             try { await receive; }
             catch (Exception) when (token.IsCancellationRequested) { }
         }
+    }
+
+    private Exception RefreshCancellation(RefreshRequest refresh, OperationCanceledException error)
+    {
+        if (refresh.CallerCancellation.IsCancellationRequested)
+            return new OperationCanceledException("The caller cancelled the refresh.", error, refresh.CallerCancellation);
+        if (token.IsCancellationRequested)
+            return new OperationCanceledException("The session is stopping.", error, token);
+        return new TimeoutException("Timed out awaiting the targeted map refresh; closing the session.", error);
     }
 
     private void HandleMessage(Message message, Action<string>? onStateChange, Action<string>? onUnhandled,

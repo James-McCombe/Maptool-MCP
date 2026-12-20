@@ -31,13 +31,23 @@ Current-state queries still require an active session. Findings F4, F6, F7
 and F8 remain outside this remediation. See
 [validation history](CHANGELOG.md#milestone-64b3--verified-result-preservation).
 
+Milestone 6.4b.4 remediation: findings F4 (cancellation versus timeout),
+F6 (interactive session termination reporting) and F8 (recoverable command
+validation) are implemented and validated. Caller cancellation retains its classification
+and token, while actual deadlines retain timeout classification. Interactive
+input is cancellable, terminal session failures are observed, and known
+argument and target validation failures permit further commands. F7 remains
+open as a separate receive-loop fairness investigation. See
+[validation history](CHANGELOG.md#milestone-64b4--cancellation-and-interactive-console-lifecycle).
+
 The client now authenticates once and accepts interactive commands while continuously watching incoming events. The shared persistent session supports explicitly identified maps/tokens, inspection, movement, refresh, initiative and clean disconnect; one-shot commands remain available. Eventual MCP reuse remains deferred.
 
 Established operation requirements and remaining milestone validation:
 
 - Preserve the distinction between command transmission, observed effects and authoritative verification; serialize operations where response correlation requires it.
 - [x] Validate interleaved mutation and query sequences against the disposable development campaign through one authenticated session.
-- [ ] Obtain owner confirmation of native GUI observation, including GM chat delivery.
+- [x] Obtain owner confirmation of native GM/player chat visibility. The single channel-2 test in 6.4b.4 was visible in the GM GUI and absent from the player GUI.
+- [ ] Obtain any remaining owner confirmation of native GUI observation.
 
 - [ ] Deferred candidate: classify `SetLiveTypingLabelMsg` as a transient
   event after verifying its native source behaviour.
@@ -46,7 +56,7 @@ The future capabilities in [roadmap](docs/ROADMAP.md) do not change the establis
 scope of Milestones 6.2, 6.3 or 6.4 and need separate owner approval before
 implementation.
 
-Milestone 6.3b recorded an unexplained initial cache difference accepted as non-blocking for that milestone. It did not recur in 6.3c, whose initial and final cache comparisons and final baseline comparison matched. Retain the earlier observation for future reliability validation because its cause remains unknown. Owner GUI chat delivery remains unverified.
+Milestone 6.3b recorded an unexplained initial cache difference accepted as non-blocking for that milestone. It did not recur in 6.3c, whose initial and final cache comparisons and final baseline comparison matched. Retain the earlier observation for future reliability validation because its cause remains unknown. Owner GUI chat visibility was subsequently observed in 6.4b.4.
 
 ## Initiative reliability considerations
 

@@ -745,7 +745,8 @@ public sealed class CampaignSnapshotTests
             var operation = session.AdvanceInitiativeAsync("map-a", (_, _) => Task.FromResult(true), cancellation.Token);
             await transmitted.Task.WaitAsync(TimeSpan.FromSeconds(3));
             if (ending == "cancel") cancellation.Cancel();
-            await Assert.ThrowsExactlyAsync<PersistentInitiativeUncertainException>(() => operation);
+            var error = await Assert.ThrowsExactlyAsync<PersistentInitiativeUncertainException>(() => operation);
+            AssertCancellationOrTimeout(ending, error, cancellation.Token);
             Assert.IsFalse(session.IsActive);
         });
     }
@@ -784,10 +785,105 @@ public sealed class CampaignSnapshotTests
                 }, cancellation.Token);
             await transmitted.Task.WaitAsync(TimeSpan.FromSeconds(3));
             if (ending == "cancel") cancellation.Cancel();
-            await Assert.ThrowsExactlyAsync<TokenMutationUncertainException>(() => operation);
+            var error = await Assert.ThrowsExactlyAsync<TokenMutationUncertainException>(() => operation);
+            AssertCancellationOrTimeout(ending, error, cancellation.Token);
             Assert.IsFalse(session.IsActive);
         });
     }
+    private static void AssertCancellationOrTimeout(string ending, Exception error, CancellationToken caller)
+    {
+        if (ending == "cancel")
+        {
+            Assert.IsInstanceOfType<OperationCanceledException>(error.InnerException);
+            Assert.AreEqual(caller, ((OperationCanceledException)error.InnerException!).CancellationToken);
+            StringAssert.Contains(OperationFailureDiagnostics.Describe(error, true, error is PersistentInitiativeUncertainException), "Operation cancelled.");
+        }
+        else if (ending == "timeout")
+        {
+            Assert.IsInstanceOfType<TimeoutException>(error.InnerException);
+            StringAssert.Contains(OperationFailureDiagnostics.Describe(error, true, error is PersistentInitiativeUncertainException), "Operation timed out.");
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PersistentCancellationBeforeBaselineCompletesIsDefinite(bool alreadyCancelled)
+    {
+        using var caller = new CancellationTokenSource();
+        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, CreateCampaign(), token);
+            if (!alreadyCancelled)
+            {
+                await AssertInspectionRequestAsync(frames, token);
+                requested.SetResult();
+            }
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password);
+            if (alreadyCancelled) caller.Cancel();
+            var operation = session.MoveTokenAsync("map-a", "token-a", 600, 500,
+                (_, _) => throw new AssertFailedException(), caller.Token);
+            if (!alreadyCancelled)
+            {
+                await requested.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                caller.Cancel();
+            }
+            var error = await Assert.ThrowsAsync<OperationCanceledException>(() => operation);
+            Assert.AreEqual(caller.Token, error.CancellationToken);
+            Assert.AreEqual(alreadyCancelled, session.IsActive);
+            if (!alreadyCancelled) await session.Completion;
+        });
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PersistentCancellationDuringMutationWriteRetainsUncertainty(bool initiative)
+    {
+        var campaign = CreateCampaign();
+        using var caller = new CancellationTokenSource();
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                await AssertInspectionRequestAsync(frames, token);
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            }
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port);
+            using var stream = new MutationFaultStream(client.GetStream(), -1, cancelWrite: caller);
+            await using var session = new PersistentMapToolSession(client, new MapToolFrameStream(stream), "MCP-GM",
+                new CampaignStateCache(campaign), TimeSpan.FromSeconds(5), CancellationToken.None,
+                null, null, null, null, null);
+            if (initiative)
+            {
+                var error = await Assert.ThrowsExactlyAsync<PersistentInitiativeUncertainException>(() =>
+                    session.SetInitiativeValueAsync("map-a", "token-a", "18", (_, _) => Task.FromResult(true), caller.Token));
+                Assert.IsTrue(error.WriteInProgress);
+                Assert.AreEqual(0, error.CompletedWrites);
+                AssertCancellationOrTimeout("cancel", error, caller.Token);
+            }
+            else
+            {
+                var error = await Assert.ThrowsExactlyAsync<TokenMutationUncertainException>(() =>
+                    session.SetTokenPropertyAsync("map-a", "token-a", "HP", "18", (_, _) => Task.FromResult(true), caller.Token));
+                Assert.IsTrue(error.WriteInProgress);
+                Assert.AreEqual(0, error.CompletedWrites);
+                AssertCancellationOrTimeout("cancel", error, caller.Token);
+            }
+            Assert.IsFalse(session.IsActive);
+            await session.Completion;
+        });
+    }
+
     [TestMethod]
     [DataRow(false, "size")]
     [DataRow(true, "size")]
@@ -973,9 +1069,8 @@ public sealed class CampaignSnapshotTests
                 caller.Cancel();
             }
             finally { release.Set(); }
-            var error = await Assert.ThrowsExactlyAsync<MutationTransmissionFailedException>(() => operation);
-            Assert.IsInstanceOfType<TimeoutException>(error.InnerException);
-            Assert.IsInstanceOfType<OperationCanceledException>(error.InnerException!.InnerException);
+            var error = await Assert.ThrowsAsync<OperationCanceledException>(() => operation);
+            Assert.AreEqual(caller.Token, error.CancellationToken);
             Assert.AreEqual(4, stream.WriteCalls);
             Assert.IsFalse(session.IsActive);
             Assert.ThrowsExactly<InvalidOperationException>(() => session.GetCampaignSnapshot());
@@ -1202,7 +1297,7 @@ public sealed class CampaignSnapshotTests
         }
     }
 
-    private sealed class MutationFaultStream(Stream inner, int failWrite, Action? beforeThirdRead = null) : MemoryStream
+    private sealed class MutationFaultStream(Stream inner, int failWrite, Action? beforeThirdRead = null, CancellationTokenSource? cancelWrite = null) : MemoryStream
     {
         public int WriteCalls { get; private set; }
 
@@ -1218,10 +1313,155 @@ public sealed class CampaignSnapshotTests
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
             if (++WriteCalls == failWrite) throw new IOException("Test frame write failure.");
+            if (WriteCalls == 5 && cancelWrite is not null)
+            {
+                cancelWrite.Cancel();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
             return inner.WriteAsync(buffer, cancellationToken);
         }
 
         public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task InteractiveConsoleObservesTerminationAndDrainsPendingInput(bool inputFaults)
+    {
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inputExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inputFailure = new InvalidOperationException("Input failure.");
+        await WithServerAsync(async (frames, _, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, CreateCampaign(), token);
+            await reading.Task.WaitAsync(token);
+            // EOF while the console is waiting for a line.
+        }, async port =>
+        {
+            var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password);
+            async Task<string?> Read(CancellationToken token)
+            {
+                reading.SetResult();
+                try { await Task.Delay(Timeout.Infinite, token); }
+                catch (OperationCanceledException) when (inputFaults) { throw inputFailure; }
+                finally { inputExited.SetResult(); }
+                return null;
+            }
+            var console = InteractiveConsoleLifecycle.RunAsync(session, Read, (_, _) => throw new AssertFailedException(),
+                _ => throw new AssertFailedException(), CancellationToken.None);
+            if (inputFaults)
+                Assert.AreSame(inputFailure, await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => console));
+            else
+                await Assert.ThrowsExactlyAsync<MapToolSession.MapToolConnectionLostException>(() => console);
+            Assert.IsTrue(inputExited.Task.IsCompletedSuccessfully);
+            Assert.IsTrue(session.Completion.IsFaulted);
+            Assert.IsFalse(session.IsActive);
+        });
+    }
+
+    [TestMethod]
+    public async Task InteractiveConsoleRecoversFromInvalidCommandsAndValidationThenQuits()
+    {
+        var campaign = CreateCampaign();
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            // Each authoritative target validation requests one map read.
+            for (var i = 0; i < 3; i++)
+            {
+                await AssertInspectionRequestAsync(frames, token);
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            }
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password);
+            var commands = new Queue<string>(["move map-a token-a nope 1", "sort-initiative map-a invalid",
+                "tokens missing", "move map-a missing 1 2", "move-initiative-entry map-a 99 up", "add-to-initiative map-a missing",
+                "tokens map-a", "status", "quit"]);
+            var errors = new List<string>();
+            var executed = new List<string>();
+            var code = await InteractiveConsoleLifecycle.RunAsync(session, _ => Task.FromResult<string?>(commands.Dequeue()),
+                async (line, token) =>
+                {
+                    var result = await InteractiveCommands.ExecuteAsync(session, line, _ => throw new AssertFailedException(), token, errors.Add);
+                    executed.Add(line);
+                    return result;
+                }, errors.Add, CancellationToken.None);
+            Assert.AreEqual(0, code);
+            Assert.AreEqual(0, commands.Count);
+            CollectionAssert.AreEqual(new[] { "move map-a token-a nope 1", "sort-initiative map-a invalid",
+                "tokens map-a", "status", "quit" }, executed);
+            Assert.AreEqual(6, errors.Count);
+            StringAssert.Contains(errors[0], "integer");
+            StringAssert.Contains(errors[1], "Invalid initiative");
+            StringAssert.Contains(errors[2], "map");
+            StringAssert.Contains(errors[3], "token");
+            StringAssert.Contains(errors[4], "index");
+            StringAssert.Contains(errors[5], "target token");
+            Assert.IsTrue(session.Completion.IsCompletedSuccessfully);
+            Assert.IsFalse(session.IsActive);
+        });
+    }
+
+    [TestMethod]
+    public async Task InteractiveConsoleCtrlCCancelsOutstandingOperationAndDisposes()
+    {
+        using var stop = new CancellationTokenSource();
+        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, CreateCampaign(), token);
+            await AssertInspectionRequestAsync(frames, token);
+            requested.SetResult();
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, stop.Token);
+            var console = InteractiveConsoleLifecycle.RunAsync(session, _ => Task.FromResult<string?>("refresh map-a"),
+                (line, token) => InteractiveCommands.ExecuteAsync(session, line, _ => throw new AssertFailedException(), token),
+                _ => throw new AssertFailedException(), stop.Token);
+            await requested.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            stop.Cancel();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => console);
+            Assert.IsTrue(session.Completion.IsCompletedSuccessfully);
+            Assert.IsFalse(session.IsActive);
+        });
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task InteractiveConsoleDoesNotRecoverFromProtocolFailure(bool duplicateToken)
+    {
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, CreateCampaign(), token);
+            await AssertInspectionRequestAsync(frames, token);
+            var zone = CreateCampaign().Zones[0];
+            zone.Tokens.Add(zone.Tokens[0].Clone());
+            var response = duplicateToken ? new PutZoneMsg { Zone = zone } : new PutZoneMsg();
+            await frames.WriteAsync(new Message { PutZoneMsg = response }.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password);
+            var reads = 0;
+            var console = InteractiveConsoleLifecycle.RunAsync(session,
+                _ => { reads++; return Task.FromResult<string?>("refresh map-a"); },
+                (line, token) => InteractiveCommands.ExecuteAsync(session, line, _ => throw new AssertFailedException(), token),
+                _ => throw new AssertFailedException(), CancellationToken.None);
+            if (duplicateToken) await Assert.ThrowsExactlyAsync<ArgumentException>(() => console);
+            else await Assert.ThrowsExactlyAsync<InvalidDataException>(() => console);
+            Assert.AreEqual(1, reads);
+            Assert.IsTrue(session.Completion.IsFaulted);
+            Assert.IsFalse(session.IsActive);
+        });
     }
 
     [TestMethod]
