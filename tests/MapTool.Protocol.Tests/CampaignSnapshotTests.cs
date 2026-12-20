@@ -216,6 +216,8 @@ public sealed class CampaignSnapshotTests
     public async Task PersistentSessionProcessesEventsAndCoordinatesRepeatedRefreshes()
     {
         var campaign = CreateCampaign();
+        campaign.Zones[1].Initiative = new InitiativeListDto { ZoneId = "map-b" };
+        campaign.Zones.Add(new ZoneDto { Id = "map-c", Name = "No initiative" });
         var refreshed = campaign.Zones[0].Clone();
         refreshed.Tokens[0].X = 999;
         refreshed.Tokens[0].Properties["HP"] = "12";
@@ -241,7 +243,30 @@ public sealed class CampaignSnapshotTests
                     if (observation.Message.RenameZoneMsg is not null) observed.TrySetResult();
                 });
             Assert.IsTrue(session.IsActive);
+            var maps = session.GetMaps();
+            Assert.AreEqual(3, maps.Count);
+            Assert.AreEqual("map-a", maps[0].Id);
+            var tokens = session.GetTokens("MAP-A");
+            Assert.AreEqual("token-a", tokens[0].Id);
+            Assert.ThrowsExactly<ArgumentException>(() => session.GetTokens("missing-map"));
+            Assert.ThrowsExactly<ArgumentException>(() => session.GetTokens(" "));
+            Assert.ThrowsExactly<ArgumentException>(() => session.InspectTokens("map-a", Array.Empty<string>()));
+            var inspection = session.InspectTokens("map-a", new[] { "token-a", "missing", "token-b" });
+            Assert.AreEqual(2, inspection.Tokens.Count);
+            CollectionAssert.AreEqual(new[] { "missing" }, inspection.MissingTokenIds.ToArray());
+            inspection.Tokens[0].Name = "detached";
+            Assert.AreNotEqual("detached", session.InspectTokens("map-a", new[] { "token-a" }).Tokens[0].Name);
+            var initiativeSnapshot = session.GetInitiative("map-a");
+            Assert.IsNotNull(initiativeSnapshot);
+            initiativeSnapshot!.Round = 999;
+            Assert.AreNotEqual(999, session.GetInitiative("map-a")!.Round);
+            var emptyMap = session.GetTokens("map-b");
+            Assert.AreEqual(0, emptyMap.Count);
+            Assert.IsNotNull(session.GetInitiative("map-b"));
+            Assert.AreEqual(0, session.GetInitiative("map-b")!.Tokens.Count);
+            Assert.IsNull(session.GetInitiative("map-c"));
             await observed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.AreEqual("Changed", session.GetMaps()[1].Name, "A read after the incoming event must observe the updated cache.");
             var snapshot = session.GetCampaignSnapshot();
             Assert.AreEqual("Changed", snapshot.Zones[1].Name);
             snapshot.Zones[0].Tokens[0].X = -1;
@@ -254,11 +279,13 @@ public sealed class CampaignSnapshotTests
             Assert.AreEqual(1, result.Differences.Count);
             Assert.AreEqual("token token-a.x", result.Differences[0].Field);
             Assert.AreEqual(refreshed, session.GetCampaignSnapshot().Zones[0]);
+            Assert.AreEqual(999, session.GetTokens("map-a")[0].X, "A read after authoritative reconciliation must observe the replacement map.");
             Assert.IsTrue((await session.RefreshMapAsync("map-a")).Matches);
             await session.DisposeAsync();
             await session.Completion;
             Assert.IsFalse(session.IsActive);
             Assert.ThrowsExactly<InvalidOperationException>(() => session.GetCampaignSnapshot());
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.GetMaps());
             Assert.ThrowsExactly<InvalidOperationException>(() => session.RefreshMapAsync("map-a"));
         });
     }

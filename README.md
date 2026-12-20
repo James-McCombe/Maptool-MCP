@@ -904,6 +904,57 @@ Automated verification passed 22 focused cases and all 301 regression tests,
 including the eight new persistent session cases. The Release solution build
 completed with zero warnings or errors and `git diff --check` passed.
 
+## Milestone 6.2 — Interactive read-only commands
+
+Start one authenticated interactive session with:
+
+```powershell
+dotnet run --project .\src\MapTool.Console --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-ReadOnly --interactive
+```
+
+The password comes from `MAPTOOL_GM_PASSWORD` or the existing masked prompt.
+At `maptool>`, use `help`, `status`, `maps`, `tokens <map-id>`,
+`inspect <map-id> <token-id> [token-id ...]`, `initiative <map-id>`,
+`refresh <map-id>`, or `quit`. Run `maps` first and use an identifier it
+returns in later commands.
+
+Map, token and initiative commands read synchronized process-local cached
+observations. They do not automatically refresh and cached observations may
+not be fully current. `refresh` explicitly requests MapTool's authoritative
+map response, reconciles that map in the cache, and reports the field-level
+comparison. Query results are independent; inspection returns complete native
+token DTO copies and reports missing IDs alongside found tokens. Absent
+initiative data remains distinct from an empty initiative list. Interactive
+mode uses the persistent session's single receive loop and heartbeat, and is
+read-only. Existing one-shot and mutation commands remain separate.
+
+Incremental cache coverage remains incomplete, so cached observations can be
+incomplete as well as not fully current. `SetLiveTypingLabelMsg` is a deferred
+candidate until its native source behaviour is verified. Refresh handling
+still has no native response correlation ID or synchronization barrier; a
+refresh timeout, target removal during refresh, or connection failure ends
+the session to avoid reusing an ambiguous response.
+
+Automated validation passed all 301 tests, including cache query independence,
+partial token misses, empty/absent results, invalid query inputs and
+inactive-session access. The focused persistent-session test also verifies
+that reads observe an incoming event and the replacement from an authoritative
+refresh. The Release build passed with zero warnings or errors and
+`git diff --check` passed.
+
+Codex autonomously performed and passed bounded live validation against
+`127.0.0.1:51234` using the distinct
+`MCP-ReadOnly` username and the existing session-scoped credential. One
+authentication and one TCP connection served help, status, map and token
+listing, single and multiple token inspection, initiative retrieval and an
+explicit refresh. The refresh reported a match; subsequent token and
+initiative queries worked. A missing token was reported with found tokens, an
+unknown command and unknown map were rejected, and status confirmed the
+session remained usable. `quit` produced the session's TCP-closed diagnostic
+and the launched client process exited. No campaign mutation was sent. The
+server also emitted unsupported `SetLiveTypingLabelMsg` traffic; existing
+cache coverage limitations apply.
+
 ### Owner validation completed
 
 Use the reconciliation commands below against the PF2E development server.

@@ -111,7 +111,14 @@ Milestone 6 is approved for incremental implementation. Later integration priori
   cancellation and remote disconnection. The accepted absent-to-empty
   differences for notes, gm_notes and gm_name remain non-blocking. Committed
   as `6edaead68a12f6af262986f15d15741e222d2178`.
-- [ ] 6.2 — Interactive read-only commands.
+- [x] 6.2 — Interactive read-only commands. Implemented detached map, token and
+  initiative queries and an interactive console session with help, status,
+  maps, tokens, inspect, initiative, explicit refresh and quit. All 301 tests
+  passed, the Release build had zero warnings or errors, and diff check passed.
+  Live validation used one `MCP-ReadOnly` authentication/connection for the
+  complete read-only command sequence; refresh matched, invalid commands did
+  not end the session, and quit closed the TCP connection and client process.
+  No campaign mutations were sent.
 - [ ] 6.3 — Existing verified mutation operations within a persistent session.
 - [ ] 6.4 — Integration and reliability validation.
 

@@ -57,6 +57,56 @@ public sealed class PersistentMapToolSession : IAsyncDisposable
         }
     }
 
+    /// <summary>Returns independent map summaries from the synchronized cache.</summary>
+    public IReadOnlyList<MapSummary> GetMaps()
+    {
+        lock (gate)
+        {
+            EnsureActive();
+            return cache.Campaign.Zones.Select(z => new MapSummary(z.Id, z.Name)).ToArray();
+        }
+    }
+
+    /// <summary>Returns independent compact token records from the synchronized cache.</summary>
+    public IReadOnlyList<TokenSummary> GetTokens(string mapId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
+        lock (gate)
+        {
+            EnsureActive();
+            var map = FindMap(mapId);
+            return map.Tokens.Select(t => new TokenSummary(t.Id, t.Name, t.X, t.Y)).ToArray();
+        }
+    }
+
+    /// <summary>Returns independent full native token DTOs; missing identifiers are reported separately.</summary>
+    public CachedTokenInspectionResult InspectTokens(string mapId, IEnumerable<string> tokenIds)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
+        ArgumentNullException.ThrowIfNull(tokenIds);
+        var ids = tokenIds.ToArray();
+        if (ids.Length == 0 || ids.Any(string.IsNullOrWhiteSpace)) throw new ArgumentException("At least one non-empty token identifier is required.", nameof(tokenIds));
+        lock (gate)
+        {
+            EnsureActive();
+            var map = FindMap(mapId);
+            var tokens = ids.Select(id => map.Tokens.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase)))
+                .Where(t => t is not null).Select(t => t!.Clone()).ToArray();
+            var missing = ids.Where(id => !map.Tokens.Any(t => string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase))).ToArray();
+            return new CachedTokenInspectionResult(new MapSummary(map.Id, map.Name), tokens, missing);
+        }
+    }
+
+    /// <summary>Returns a detached initiative list from the synchronized cache, preserving absent versus empty.</summary>
+    public InitiativeListDto? GetInitiative(string mapId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
+        lock (gate) { EnsureActive(); return FindMap(mapId).Initiative?.Clone(); }
+    }
+
+    private ZoneDto FindMap(string mapId) => cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase))
+        ?? throw new ArgumentException("The requested map is not cached.", nameof(mapId));
+
     /// <summary>Requests one refresh. Concurrent requests are rejected; session cancellation stops the operation.</summary>
     public Task<MapCacheComparison> RefreshMapAsync(string mapId) => RefreshMapAsync(mapId, null);
 

@@ -17,6 +17,7 @@ var compressedLimitMiB = MapToolMessageLimits.DefaultCompressedBytes / MiB;
 var decompressedLimitMiB = MapToolMessageLimits.DefaultDecompressedBytes / MiB;
 var authOnly = false;
 var watch = false;
+var interactive = false;
 var reconcile = false;
 var verbose = false;
 var inspectTokens = false;
@@ -97,6 +98,7 @@ for (var i = 0; i < args.Length; i++)
         case "--y" when i + 1 < args.Length: hasY = int.TryParse(args[++i], out y); valid &= hasY; break;
         case "--auth-only": authOnly = true; break;
         case "--watch": watch = true; break;
+        case "--interactive": interactive = true; break;
         case "--reconcile": reconcile = true; watch = true; break;
         case "--verbose": verbose = true; break;
         case "--inspect-tokens": inspectTokens = true; break;
@@ -121,7 +123,7 @@ for (var i = 0; i < args.Length; i++)
         default: valid = false; break;
     }
 }
-if (!valid || (reconcile && (Console.IsInputRedirected || string.IsNullOrWhiteSpace(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) || (verbose && !watch) || (authOnly && watch) || (new[] { inspectTokens, moveToken, setTokenProperty, advanceInitiative, addToInitiative, removeFromInitiative, setInitiativeValue, sortInitiative, moveInitiativeEntry, setInitiativeHolding }.Count(mode => mode) > 1) ||
+if (!valid || (interactive && (watch || authOnly || reconcile || Console.IsInputRedirected)) || (reconcile && (Console.IsInputRedirected || string.IsNullOrWhiteSpace(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) || (verbose && !watch) || (authOnly && watch) || (new[] { inspectTokens, moveToken, setTokenProperty, advanceInitiative, addToInitiative, removeFromInitiative, setInitiativeValue, sortInitiative, moveInitiativeEntry, setInitiativeHolding }.Count(mode => mode) > 1) ||
     (inspectTokens && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || tokenIds.Count == 0 ||
         tokenIds.Any(string.IsNullOrWhiteSpace) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
     (sortInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId))) ||
@@ -143,7 +145,7 @@ if (!valid || (reconcile && (Console.IsInputRedirected || string.IsNullOrWhiteSp
     (advanceInitiative && (!string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
     ((addToInitiative || removeFromInitiative || setInitiativeValue) && (hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue)) ||
     ((moveInitiativeEntry || setInitiativeHolding || sortInitiative || advanceInitiative) && (!string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
-    (!reconcile && !inspectTokens && !moveToken && !setTokenProperty && !advanceInitiative && !addToInitiative && !removeFromInitiative && !setInitiativeValue && !sortInitiative && !moveInitiativeEntry && !setInitiativeHolding && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
+    (!interactive && !reconcile && !inspectTokens && !moveToken && !setTokenProperty && !advanceInitiative && !addToInitiative && !removeFromInitiative && !setInitiativeValue && !sortInitiative && !moveInitiativeEntry && !setInitiativeHolding && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
     string.IsNullOrWhiteSpace(host) || port is < 1 or > 65535 || string.IsNullOrWhiteSpace(username) ||
     args.Any(a => a.Any(char.IsControl)))
 {
@@ -387,6 +389,55 @@ try
         return 0;
     }
 
+    if (interactive)
+    {
+        await using var persistent = await session.OpenPersistentSessionAsync(host, port, username, password,
+            cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds),
+            onUnhandled: warning => Console.Error.WriteLine($"WARNING: {warning}"));
+        Console.WriteLine("Interactive read-only session ready. Type help for commands; quit to disconnect.");
+        while (persistent.IsActive)
+        {
+            Console.Write("maptool> ");
+            var input = Console.In.ReadLineAsync(cancelled.Token).AsTask();
+            if (await Task.WhenAny(input, persistent.Completion) != input)
+                await persistent.Completion;
+            var line = await input;
+            if (line is null) break;
+            var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length == 0) continue;
+            try
+            {
+                switch (parts[0].ToLowerInvariant())
+                {
+                    case "help" when parts.Length == 1:
+                        Console.WriteLine("help | status | maps | tokens <map-id> | inspect <map-id> <token-id> [token-id ...] | initiative <map-id> | refresh <map-id> | quit"); break;
+                    case "status" when parts.Length == 1:
+                        Console.WriteLine($"Connected; cache available: {persistent.IsActive}; cached observations may not be fully current."); break;
+                    case "maps" when parts.Length == 1:
+                        foreach (var map in persistent.GetMaps()) Console.WriteLine($"{map.Name} (ID: {map.Id})"); break;
+                    case "tokens" when parts.Length == 2:
+                        foreach (var token in persistent.GetTokens(parts[1])) Console.WriteLine($"{token.Name} (ID: {token.Id}) at ({token.X}, {token.Y})"); break;
+                    case "inspect" when parts.Length >= 3:
+                        var result = persistent.InspectTokens(parts[1], parts.Skip(2));
+                        foreach (var token in result.Tokens) TokenInspectionPrinter.Print(token, Console.Out);
+                        foreach (var missing in result.MissingTokenIds) Console.Error.WriteLine($"Token {missing} was not found in cached map {parts[1]}."); break;
+                    case "initiative" when parts.Length == 2:
+                        var initiative = persistent.GetInitiative(parts[1]);
+                        if (initiative is null) Console.WriteLine("No initiative list is present."); else PrintInitiative(initiative);
+                        break;
+                    case "refresh" when parts.Length == 2:
+                        var comparison = await persistent.RefreshMapAsync(parts[1]);
+                        Console.WriteLine($"Authoritative map refresh completed. {comparison}"); break;
+                    case "quit" when parts.Length == 1: return 0;
+                    default: Console.Error.WriteLine("Unknown command or invalid arguments. Type help for usage."); break;
+                }
+            }
+            catch (ArgumentException error) { Console.Error.WriteLine(error.Message); }
+        }
+        await persistent.Completion;
+        return 0;
+    }
+
     var campaign = await session.AuthenticateGmAsync(host, port, username, password, cancelled.Token,
         receiveSnapshot: !authOnly, snapshotTimeout: TimeSpan.FromSeconds(snapshotTimeoutSeconds));
     if (authOnly)
@@ -406,8 +457,19 @@ catch (Exception e)
 }
 
 static void PrintUsage() => Console.Error.WriteLine(
-    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--max-compressed-mib <1-256>] [--max-decompressed-mib <1-256>] [--auth-only | --watch [--verbose] | --reconcile --map-id <id> [--verbose] | --inspect-tokens --map-id <id> --token-id <id> [--token-id <id> ...] | --advance-initiative --map-id <id> | --sort-initiative --map-id <id> [--sort-direction descending|ascending] | --move-initiative-entry --map-id <id> --entry-index <index> --direction up|down | --set-initiative-holding --map-id <id> --entry-index <index> --holding true|false | --add-to-initiative --map-id <id> --token-id <id> --initiative-value <value> | --set-initiative-value --map-id <id> --token-id <id> --initiative-value <value> | --remove-from-initiative --map-id <id> --token-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
+    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--interactive | --watch | ...existing modes...]\n" +
     "Set MAPTOOL_GM_PASSWORD in the process environment or enter the GM password interactively. Snapshot mode is default; --auth-only preserves authentication mode; --watch monitors supported changes; mutation modes request confirmation then verify authoritative server state.");
+
+static void PrintInitiative(InitiativeListDto initiative)
+{
+    Console.WriteLine($"Initiative: round {initiative.Round}, active entry {initiative.Current}");
+    if (initiative.Tokens.Count == 0) { Console.WriteLine("  <empty>"); return; }
+    for (var index = 0; index < initiative.Tokens.Count; index++)
+    {
+        var entry = initiative.Tokens[index];
+        Console.WriteLine($"  {(index == initiative.Current ? "*" : " ")} {index}: token {entry.TokenId}, value={(entry.State is null ? "<unset>" : $"<{entry.State}>")}, holding={entry.Holding}");
+    }
+}
 
 static string ReadPassword(CancellationToken cancellationToken)
 {
