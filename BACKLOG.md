@@ -233,6 +233,18 @@ Keep framework-specific behaviour outside the generic protocol library.
 - Use a hybrid model: continuously synchronize essential battlefield fields and
   refresh complete authoritative maps for detailed token inspection before
   gameplay decisions. Batch inspection requests by containing map.
+- Treat the client cache as the working representation of native campaign
+  state during a client session. Maintain it independently of AI activity;
+  consumers request the information they need, and conversation history is
+  not authoritative mechanical state. This does not imply persistence across
+  client process restarts.
+- [ ] Incrementally add selective information retrieval and response
+  projections as concrete MCP requirements emerge. Keep complete native
+  objects available on request, avoid unnecessary duplication of large objects
+  in AI context, and keep response detail independent of protocol diagnostics.
+- [ ] Investigate game-system-specific summaries in separate integrations,
+  interpreting framework properties without duplicating existing framework
+  mechanics in the generic protocol library.
 - [ ] Support persistent bidirectional MapTool sessions that authenticate once and maintain a connection across multiple commands. Combine continuous incoming-message processing with outbound operations, maintain synchronized campaign state, and coordinate mutation execution with authoritative verification. Handle disconnection, stale state and uncertain outcomes while retaining the existing one-shot console commands.
 - [ ] Expand incoming campaign updates as needed. Comprehensive incremental
   token operation coverage is deferred; footprint, topology, asset-dependent,
@@ -528,6 +540,16 @@ The objective is not to eliminate human involvement. It is to make GM responsibi
 
 ## Architectural Principles
 
+- The MCP maintains state; the AI requests information. The headless client
+  continuously maintains its in-memory working representation from native
+  events and authoritative refreshes, regardless of AI activity, conversation
+  history, model selection or retrieval requests.
+- Separate comprehensive client state maintenance from MCP information
+  retrieval. Offer suitable levels of detail and complete native objects when
+  explicitly requested; avoid unnecessary large-object duplication in AI
+  context. Keep protocol diagnostics independent of response detail.
+- Do not treat conversation history as authoritative mechanical campaign state
+  or imply that the in-memory cache survives client process termination.
 - Maintain an independent native MapTool protocol library.
 - Treat the headless client as a bridge to MapTool, not a replacement execution engine; prefer observation, existing operations and authoritative reconciliation over duplicating framework behaviour.
 - Keep MCP, game-system rules and AI orchestration separate.

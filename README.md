@@ -98,6 +98,20 @@ The native protocol library is kept separate from MCP and game-system-specific
 functionality. Future MCP tools should build on this library rather than make
 the protocol layer depend on a particular game system or agent framework.
 
+The headless client maintains its working campaign state from incoming native
+events and reconciles it with authoritative MapTool refreshes as needed,
+independently of AI activity or conversation history. The client is the
+custodian of this in-memory state; the AI requests current information when it
+needs it and reasons over the returned information. MCP capabilities should
+support efficient discovery and selective inspection while retaining access to
+complete native objects when explicitly requested. This can reduce unnecessary
+duplication of large objects in AI context. Protocol diagnostics and MCP
+response detail are independent: verbose diagnostics do not require verbose
+responses. The current cache exists only for the client process lifetime and
+does not provide durable storage across restarts. Game-system integrations can
+interpret framework-specific properties and provide meaningful summaries
+without adding those semantics to the generic protocol library.
+
 ## Architecture
 
 - `src/MapTool.Protocol` contains TCP framing, Zstandard compression,

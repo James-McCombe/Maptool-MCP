@@ -2,6 +2,17 @@
 
 ## Project architecture
 
+- The headless MapTool client maintains its working representation of native
+  campaign state independently of AI activity, conversation history, model
+  selection and information requests. Incoming events update the cache, and
+  authoritative refreshes reconcile it when needed; the AI consumes current
+  information rather than serving as the custodian of mechanical state.
+- Keep client state maintenance separate from MCP information retrieval.
+  Consumers should be able to request suitable levels of detail, including
+  complete native objects when needed, without unnecessarily duplicating large
+  objects in AI context. Verbose protocol diagnostics and MCP response detail
+  are separate concerns.
+- Do not imply that the in-memory cache survives client process termination.
 - Maintain an independent native MapTool protocol library.
 - Preserve compatibility with unmodified MapTool installations wherever practical.
 - Keep protocol implementation, console application, MCP integration, game-system rules, and AI orchestration separate.
