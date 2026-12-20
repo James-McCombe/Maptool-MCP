@@ -109,7 +109,8 @@ Milestone 6 is approved for incremental implementation. Later integration priori
   reconciliation with intervening gameplay, zero differences on repeated
   quiet refreshes, verbose observations, heartbeat maintenance, graceful
   cancellation and remote disconnection. The accepted absent-to-empty
-  differences for notes, gm_notes and gm_name remain non-blocking.
+  differences for notes, gm_notes and gm_name remain non-blocking. Committed
+  as `6edaead68a12f6af262986f15d15741e222d2178`.
 - [ ] 6.2 — Interactive read-only commands.
 - [ ] 6.3 — Existing verified mutation operations within a persistent session.
 - [ ] 6.4 — Integration and reliability validation.
@@ -122,6 +123,10 @@ Milestone 6 is approved for incremental implementation. Later integration priori
 
 - [ ] Deferred candidate: classify `SetLiveTypingLabelMsg` as a transient
   event after verifying its native source behaviour.
+
+The future capabilities in later roadmap sections do not change the established
+scope of Milestones 6.2, 6.3 or 6.4 and need separate owner approval before
+implementation.
 
 #### Deferred Candidate — Token Macro Discovery and Execution
 
@@ -245,18 +250,26 @@ Keep framework-specific behaviour outside the generic protocol library.
 
 ### Campaign Synchronization
 
-- Use a hybrid model: continuously synchronize essential battlefield fields and
-  refresh complete authoritative maps for detailed token inspection before
-  gameplay decisions. Batch inspection requests by containing map.
-- Treat the client cache as the working representation of native campaign
-  state during a client session. Maintain it independently of AI activity;
-  consumers request the information they need, and conversation history is
-  not authoritative mechanical state. This does not imply persistence across
-  client process restarts.
+- Refresh the client cache, not the AI context: the MCP should know what is
+  happening without requiring the AI to know everything that is happening.
+  Maintain comprehensive native campaign state in the headless client's
+  process-local cache by combining incremental observations with authoritative
+  reconciliation. Prefer native synchronization capabilities before adding
+  custom synchronization mechanisms. Do not imply durable cache persistence
+  across process restarts.
 - [ ] Incrementally add selective information retrieval and response
-  projections as concrete MCP requirements emerge. Keep complete native
-  objects available on request, avoid unnecessary duplication of large objects
-  in AI context, and keep response detail independent of protocol diagnostics.
+  projections as concrete MCP requirements emerge. Offer compact awareness
+  summaries, targeted queries and complete native details on explicit request.
+  Perform deterministic filtering, searching, extraction and aggregation in
+  software; avoid requiring the AI to process complete campaign or token
+  objects for routine questions. Keep response detail independent of protocol
+  diagnostics.
+- Preserve the distinction between persistent mechanical state and transient
+  events that cannot be reconstructed through authoritative refreshes.
+- Candidate focused queries include available maps and tokens, current
+  initiative participant, creatures within a specified distance, selected
+  token properties/conditions/abilities/macro metadata, relevant changes since
+  a prior observation, and complete native token details on explicit request.
 - [ ] Investigate game-system-specific summaries in separate integrations,
   interpreting framework properties without duplicating existing framework
   mechanics in the generic protocol library.
@@ -280,15 +293,19 @@ Keep framework-specific behaviour outside the generic protocol library.
 
 ## 6. Spatial Awareness and Movement
 
-Develop deterministic spatial capabilities that allow AI clients to understand the map without relying on screenshots.
+Future capability: develop deterministic spatial capabilities that allow AI
+clients to understand the map without relying on screenshots. These are not
+requirements for Milestone 6.2, 6.3 or 6.4 without subsequent owner approval.
 
 - [ ] Grid size and distance calculations.
+- [ ] Radius and proximity queries.
 - [ ] Gridless movement support.
 - [ ] Game-specific diagonal movement rules.
 - [ ] Token size and occupied footprint.
 - [ ] Movement range calculations.
+- [ ] Reachability and movement options.
 - [ ] Pathfinding.
-- [ ] Terrain and movement costs.
+- [ ] Terrain, topology, obstacles and movement costs.
 - [ ] Vision-blocking topology.
 - [ ] Movement-blocking topology.
 - [ ] Walls and doors.
@@ -299,6 +316,9 @@ Develop deterministic spatial capabilities that allow AI clients to understand t
 - [ ] Area-of-effect calculations.
 
 Keep game-specific movement rules separate from generic spatial calculations.
+Creature awareness and perception must remain distinct from GM-level spatial
+knowledge. Use deterministic calculations to identify relevant candidates;
+game-system integrations may interpret movement and perception rules.
 
 ## 7. Creature Awareness and Perception
 
@@ -358,6 +378,24 @@ Awareness does not automatically imply hostility or combat participation.
 - [ ] Propagate information only through plausible observation or communication; a fleeing scout must actually reach allies to report.
 - [ ] Allow intelligent creatures to adapt tactics, retreat, warn allies or prepare defences using existing resources and terrain.
 - [ ] Verify that hidden token properties are not exposed through player-client protocol data; UI visibility alone is not a confidentiality boundary.
+
+### Individual Behavioural State (Exploratory)
+
+Future Robo-GM workflows may need active, per-creature behavioural information
+that survives initiative rounds, context resets and model changes without
+retaining the full conversation. Potential information includes motivations,
+current objectives, awareness and known threats, last known threat locations,
+and active or unfinished plans with progress or completion status. For
+example, a Goblin Chef might pursue recovering and cooking a defeated Watchmage
+after combat while still prioritizing immediate survival.
+
+Keep three concepts distinct: mechanical state maintained by MapTool and its
+framework; creature definitions and capabilities; and individual behavioural
+state maintained by the Robo-GM or human GM. Preserve human inspection,
+correction and override. Do not choose property names, define a schema or
+implement this now. Before placing confidential GM-only information in token
+properties, investigate native player-client data transmission and visibility;
+UI visibility is not proof of protocol confidentiality.
 
 ## 8. Dynamic Encounters and Reinforcements
 
@@ -424,6 +462,14 @@ Prefer deterministic implementations of established mechanics where practical. U
 
 Prefer invoking existing MapTool/framework operations over duplicating their mechanics. Where available, delegate attack rolls, multiple attack penalties, action consumption, typed damage, resistance and condition processing to the existing framework. Test the integration contract and resulting state rather than reimplementing the framework's rule tests. Keep independent rules providers for interpretation, legal options and mechanics not supplied by the framework. Investigate reusable community rules MCPs before building replacements.
 
+Future framework-first workflows may discover available token macros, inspect
+relevant metadata, determine execution contexts and required inputs, execute
+appropriate existing macros, observe resulting chat and mechanical changes,
+and reconcile authoritative state when needed. Macro discovery does not prove
+remote execution is supported: investigate native execution semantics,
+dependencies and limitations before implementation. Avoid direct property
+manipulation when an appropriate framework operation exists.
+
 ## 10. MCP Integration
 
 Expose reusable MapTool capabilities through an MCP server.
@@ -441,6 +487,10 @@ Expose reusable MapTool capabilities through an MCP server.
 - [ ] Appropriate authorization and safety controls.
 
 The MCP server should consume the independent protocol library rather than contain native protocol implementation details.
+
+Keep operations predictable and composable, with stable identifiers, compact
+structured outputs and optional detail, and explicit success, failure or
+uncertain outcomes. Prefer game-system-independent primitives where practical.
 
 ## 11. AI Combat Controller
 
@@ -467,6 +517,30 @@ Initially, the human GM should remain closely involved. Increase autonomy progre
 - [ ] Pause for human adjudication of attacks, reactions and damage as required; avoid direct HP edits that bypass typed damage handling.
 - [ ] Retain encounter-local observations (e.g. observed resistance) for intelligent tactical adaptation without granting creatures omniscient knowledge.
 
+### Future Procedural AI Skills
+
+Treat AI skills as a future procedural knowledge layer. The client maintains
+state, MCP exposes capabilities, frameworks execute mechanics, skills provide
+procedural knowledge, and the AI makes decisions. Skills should teach when and
+how to use reliable MCP capabilities rather than ask the AI to independently
+simulate MapTool, its frameworks or game mechanics.
+
+A future PF2E combat skill could guide a turn through identifying the active
+initiative participant; assessing relevant battlefield information; retrieving
+individual motivations and active plans; identifying movement, abilities and
+macros; selecting actions; executing movement and framework macros; observing
+mechanical and chat results; requesting human adjudication when needed; and
+continuing or completing the turn. PF2E and Savage Worlds skills may share MCP
+capabilities while following different procedures.
+
+Keep compatibility in mind through predictable inputs/structured outputs,
+stable identifiers, focused composable operations, compact responses with
+optional detail, explicit outcome states and game-system-independent
+primitives where practical. Reduced context use, more consistent workflows and
+use of smaller or less expensive models for routine play are hypotheses that
+require gameplay validation. Do not add skill implementation, loaders, workflow
+engines, model routing or skill-specific MCP interfaces to current milestones.
+
 ## 12. Adventure and Campaign Knowledge
 
 Maintain narrative and adventure information independently of the native MapTool protocol.
@@ -484,6 +558,24 @@ Maintain narrative and adventure information independently of the native MapTool
 - [ ] Investigate structured campaign memory formats, including Hjarni-style templates.
 
 MapTool remains authoritative for supported mechanical state. External storage maintains narrative and campaign information not represented directly in MapTool.
+
+Treat AI conversation as a reasoning workspace rather than the authoritative
+campaign database. Reconstruct relevant working context with focused queries
+and persisted active objectives. Keep these conceptual boundaries:
+
+- MapTool MCP: active environment, tokens, mechanical state, initiative,
+  macros and active token-associated plans.
+- Future NPC MCP: persistent identities, personalities, relationships,
+  knowledge and individual histories.
+- Future campaign memory: narrative events, factions, locations, quests and
+  longer-term world state.
+- Future game-system integration: rules and interpretation not already handled
+  by existing frameworks.
+- Robo-GM: reasoning, decisions, orchestration and human-supervised gameplay.
+
+Active tokens may represent persistent NPCs while they are in play, but need
+not become the permanent repository for all NPC history. Defer cross-system
+identity, synchronization, persistence and conflict-resolution design.
 
 ### Progressive NPC Development and Persistence
 
@@ -555,45 +647,49 @@ The objective is not to eliminate human involvement. It is to make GM responsibi
 
 ## Architectural Principles
 
-- The MCP maintains state; the AI requests information. The headless client
-  continuously maintains its in-memory working representation from native
-  events and authoritative refreshes, regardless of AI activity, conversation
-  history, model selection or retrieval requests.
-- Separate comprehensive client state maintenance from MCP information
-  retrieval. Offer suitable levels of detail and complete native objects when
-  explicitly requested; avoid unnecessary large-object duplication in AI
-  context. Keep protocol diagnostics independent of response detail.
+- Refresh the client cache, not the AI context. The headless client maintains
+  comprehensive process-local native state independently of AI activity,
+  conversation history, model selection or retrieval requests, combining
+  incremental observations with authoritative reconciliation.
+- MCP exposes compact awareness, targeted queries and complete native details
+  on explicit request. Deterministic filtering, searching, extraction and
+  aggregation belong in software. Keep protocol diagnostic verbosity
+  independent of MCP response detail.
 - Do not treat conversation history as authoritative mechanical campaign state
   or imply that the in-memory cache survives client process termination.
 - Maintain an independent native MapTool protocol library.
-- Treat the headless client as a bridge to MapTool, not a replacement execution engine; prefer observation, existing operations and authoritative reconciliation over duplicating framework behaviour.
-- Keep MCP, game-system rules and AI orchestration separate.
+- Treat the headless client as a bridge to MapTool, not a replacement execution
+  engine. Prefer native synchronization, observation, existing framework
+  operations and authoritative reconciliation over duplicating framework
+  behaviour or inventing synchronization mechanisms.
+- Keep protocol implementation, MCP capabilities, game-system rules, future
+  procedural skills, campaign memory and AI orchestration separate.
 - Treat MapTool as authoritative for mechanical state it manages.
 - Verify mutations against authoritative server responses.
 - Prefer deterministic code for calculations and established rules.
 - Use AI for judgement, tactics, narrative and interpretation.
-- Preserve human authority over gameplay and campaign decisions.
+- Preserve human GM authority to inspect, interrupt, correct and override AI
+  actions. Keep AI decisions, deterministic calculations, framework mechanics
+  and human adjudication distinguishable.
 - Develop incrementally with testable milestones.
 - Avoid unnecessary abstractions and speculative implementations.
 - Apply proportional discovery and related-function testing during incremental work, with full regression testing at major milestone boundaries as defined in AGENTS.md.
-- Keep MapTool, rules and campaign knowledge capabilities independently accessible; persist durable state outside AI conversation context.
+- Keep MapTool, rules and campaign knowledge capabilities independently
+  accessible; persist durable state outside AI conversation context.
 - Preserve compatibility with unmodified MapTool installations wherever practical.
 
 ### Persistent Creature Awareness
 
-Creature awareness should be stored as persistent campaign state rather than relying on AI conversation context.
+Future creature awareness and behavioural plans should be recoverable across
+initiative rounds, AI context resets and model changes without relying on the
+conversation transcript. The storage authority and representation remain open:
+MapTool properties, external campaign memory and synchronization between them
+must be assessed against persistence, native transmission visibility,
+confidentiality, human inspection and override requirements before selection.
+Do not assume token UI visibility provides a confidentiality boundary or
+choose property names/schema before that investigation.
 
-Investigate using MapTool token properties as the authoritative storage for creature awareness and associated behavioural state.
-
-- Persist awareness state across sessions and campaign saves.
-- Allow awareness to be queried and modified through the MapTool protocol and MCP interface.
-- Track relevant information such as awareness source, last known threat location, current objective and pending combat participation.
-- Keep awareness independent of initiative membership and native MapTool token sight settings.
-- Allow human GMs to inspect and override creature awareness.
-- Investigate GM-only visual awareness indicators.
-- Prevent disclosure of hidden creature awareness information to players.
-- Support AI disconnection, reconnection and model changes without losing creature awareness.
-
-Use MapTool as the authoritative source for current creature awareness wherever practical. External campaign memory may retain historical events and more extensive creature knowledge.
-
-Property names, storage representation and visibility controls remain subject to architectural review.
+Human GM authority and progressive delegation are durable principles. Future
+delegation may grow from explicit commands to supervised creature turns,
+individual objectives, coordinated encounters and broader campaign activities;
+the GM can inspect, interrupt, correct, revoke or take over.
