@@ -442,6 +442,110 @@ public sealed class CampaignSnapshotTests
         });
     }
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PersistentCombinedOperationsPreserveStateAndClassifyInterruption(bool interrupt)
+    {
+        var campaign = CreateCampaign();
+        var zone = campaign.Zones[0];
+        var baseline = zone.Clone();
+        using var cancellation = new CancellationTokenSource();
+        var transmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            async Task Refresh()
+            {
+                await AssertInspectionRequestAsync(frames, token);
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = zone } }.ToByteArray(), token);
+            }
+            await Refresh(); // Explicit baseline.
+            await Refresh(); // Move proposal.
+            await Refresh(); // Post-confirmation validation.
+            Assert.AreEqual(TokenMovementCommand.Create("map-a", "token-a", 600, 500),
+                Message.Parser.ParseFrom(await frames.ReadAsync(token)));
+            zone.Tokens[0].X = 600;
+            zone.Tokens[0].Y = 500;
+            await Refresh();
+            var chat = Message.Parser.ParseFrom(await frames.ReadAsync(token)).MessageMsg.Message;
+            Assert.AreEqual(2, chat.Channel);
+            Assert.AreEqual("Movement verified", chat.Message);
+            await AssertInspectionRequestAsync(frames, token);
+            // Exercise heartbeat and an unrelated event between mutations.
+            var heartbeat = Message.Parser.ParseFrom(await frames.ReadAsync(token));
+            Assert.AreEqual("MCP-GM", heartbeat.HeartbeatMsg.Data);
+            await frames.WriteAsync(new Message { HeartbeatMsg = heartbeat.HeartbeatMsg }.ToByteArray(), token);
+            await frames.WriteAsync(new Message { RenameZoneMsg = new RenameZoneMsg
+                { ZoneGuid = "map-b", Name = "Observed" } }.ToByteArray(), token);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = zone } }.ToByteArray(), token);
+            await Refresh(); // Holding proposal.
+            await Refresh();
+            await ApplyInitiativeMutationAsync(frames, zone, token);
+            Assert.IsTrue(zone.Initiative.Tokens[0].Holding);
+            await Refresh();
+            await Refresh(); // Property proposal declined.
+            await Refresh(); // Property proposal accepted.
+            await Refresh();
+            Assert.AreEqual(TokenPropertyCommand.Create("map-a", "token-a", "HP", "18"),
+                Message.Parser.ParseFrom(await frames.ReadAsync(token)));
+            zone.Tokens[0].Properties["HP"] = "18";
+            if (interrupt)
+            {
+                await AssertInspectionRequestAsync(frames, token);
+                transmitted.SetResult();
+            }
+            else
+            {
+                await Refresh();
+                await Refresh(); // Holding no-op.
+                await Refresh(); // Final reconciliation.
+            }
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, snapshotTimeout: TimeSpan.FromSeconds(40));
+            Assert.IsTrue((await session.RefreshMapAsync("map-a")).Matches);
+            Assert.IsTrue((await session.MoveTokenAsync("map-a", "token-a", 600, 500, (_, _) => Task.FromResult(true))).Confirmed);
+            Assert.AreEqual(baseline.Initiative, session.GetInitiative("map-a"));
+            await session.SendChatAsync("Movement verified");
+            Assert.IsTrue((await session.RefreshMapAsync("map-a")).Matches);
+            Assert.IsTrue((await session.SetInitiativeHoldingAsync("map-a", 0, true, async (_, _) =>
+            {
+                await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => session.SendChatAsync("busy"));
+                return true;
+            })).Confirmed);
+            Assert.AreEqual("Observed", session.GetMaps()[1].Name);
+            Assert.AreEqual(600, session.GetTokens("map-a")[0].X);
+            Assert.IsTrue((await session.SetTokenPropertyAsync("map-a", "token-a", "HP", "18", (_, _) => Task.FromResult(false))).Cancelled);
+            var property = session.SetTokenPropertyAsync("map-a", "token-a", "HP", "18", (_, _) => Task.FromResult(true), cancellation.Token);
+            if (interrupt)
+            {
+                await transmitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                cancellation.Cancel();
+                await Assert.ThrowsExactlyAsync<TokenMutationUncertainException>(() => property);
+                Assert.IsFalse(session.IsActive);
+                Assert.ThrowsExactly<InvalidOperationException>(() => session.GetCampaignSnapshot());
+            }
+            else
+            {
+                Assert.IsTrue((await property).Confirmed);
+                Assert.IsTrue((await session.SetInitiativeHoldingAsync("map-a", 0, true, (_, _) => throw new AssertFailedException())).NoChange);
+                Assert.IsTrue((await session.RefreshMapAsync("map-a")).Matches);
+                var expected = baseline.Clone();
+                expected.Tokens[0].X = 600;
+                expected.Tokens[0].Y = 500;
+                expected.Tokens[0].Properties["HP"] = "18";
+                expected.Initiative.Tokens[0].Holding = true;
+                Assert.AreEqual(expected, session.GetCampaignSnapshot().Zones[0]);
+                await session.DisposeAsync();
+                await session.Completion;
+                Assert.IsFalse(session.IsActive);
+            }
+        }, TimeSpan.FromSeconds(50));
+    }
+
+    [TestMethod]
     public async Task PersistentInitiativeEmptyUnstartedAndInvalidTargets()
     {
         var campaign = CreateCampaign();

@@ -10,7 +10,7 @@ Milestone 6 is approved for incremental implementation. Later integration priori
 - [x] 6.2 — Interactive read-only commands.
 - [x] 6.3a — Persistent token mutations and outbound chat.
 - [x] 6.3b — Persistent initiative mutations.
-- [ ] 6.3c — Combined live mutation validation.
+- [x] 6.3c — Combined live mutation validation (see [validation history](CHANGELOG.md#milestone-63c--combined-persistent-session-mutation-validation)).
 - [ ] 6.4 — Integration and reliability validation.
 
 The client now authenticates once and accepts interactive commands while continuously watching incoming events. The shared persistent session supports explicitly identified maps/tokens, inspection, movement, refresh, initiative and clean disconnect; one-shot commands remain available. Eventual MCP reuse remains deferred.
@@ -18,7 +18,8 @@ The client now authenticates once and accepts interactive commands while continu
 Established operation requirements and remaining milestone validation:
 
 - Preserve the distinction between command transmission, observed effects and authoritative verification; serialize operations where response correlation requires it.
-- [ ] Validate command sequences against a disposable campaign while the owner observes the native GUI.
+- [x] Validate interleaved mutation and query sequences against the disposable development campaign through one authenticated session.
+- [ ] Obtain owner confirmation of native GUI observation, including GM chat delivery.
 
 - [ ] Deferred candidate: classify `SetLiveTypingLabelMsg` as a transient
   event after verifying its native source behaviour.
@@ -27,7 +28,7 @@ The future capabilities in [roadmap](docs/ROADMAP.md) do not change the establis
 scope of Milestones 6.2, 6.3 or 6.4 and need separate owner approval before
 implementation.
 
-Milestone 6.3b recorded an unexplained initial cache difference accepted as non-blocking for that milestone. Its cause has not been investigated; retain it for future integration and reliability validation. Owner GUI chat delivery remains unverified.
+Milestone 6.3b recorded an unexplained initial cache difference accepted as non-blocking for that milestone. It did not recur in 6.3c, whose initial and final cache comparisons and final baseline comparison matched. Retain the earlier observation for future reliability validation because its cause remains unknown. Owner GUI chat delivery remains unverified.
 
 ## Initiative reliability considerations
 

@@ -7,7 +7,7 @@ Historical records describe the evidence available at each milestone. Later find
 - [4.1](#milestone-41--token-movement), [4.2](#milestone-42--token-property-update), [4.3 and child milestones](#milestone-43--initiative-management)
 - [Message size limit correction](#message-size-limit-correction), [environment-variable authentication](#environment-variable-authentication)
 - [5.1](#milestone-51--incoming-chat), [5.2a](#milestone-52a--authoritative-token-inspection), [5.2](#milestone-52--battlefield-synchronization), [5.3](#milestone-53--observation-and-diagnostics), [5.4](#milestone-54--cache-reconciliation-diagnostic)
-- [6.1](#milestone-61--persistent-session-foundation), [6.2](#milestone-62--interactive-read-only-commands), [6.3a](#milestone-63a--persistent-token-mutations-and-outbound-chat), [6.3b](#milestone-63b--persistent-initiative-operations)
+- [6.1](#milestone-61--persistent-session-foundation), [6.2](#milestone-62--interactive-read-only-commands), [6.3a](#milestone-63a--persistent-token-mutations-and-outbound-chat), [6.3b](#milestone-63b--persistent-initiative-operations), [6.3c](#milestone-63c--combined-persistent-session-mutation-validation)
 - [Codex-assisted live testing](#codex-assisted-live-testing-capability)
 
 ## Milestone 4.1 — Token movement
@@ -365,6 +365,41 @@ announcements and one completion announcement were transmitted on the native
 GM channel; GUI delivery was not independently confirmed. Heartbeat traffic
 continued, the client quit with exit code zero, and the TCP connection was
 observed in TIME_WAIT.
+
+## Milestone 6.3c — Combined persistent session mutation validation
+
+The original regression baseline passed all 339 tests. Both new focused cases
+passed, and the complete regression suite passed all 341 tests. The Release
+build completed with zero warnings or errors and `git diff --check` passed.
+
+Two simulated-server integration cases exercise mixed token and initiative
+mutations, cached queries, explicit refreshes, GM chat, heartbeat traffic,
+an unrelated incoming map event, rejected overlapping chat, a declined property
+proposal, a no-op, preservation of the full expected map, and cancellation after
+property transmission. The latter confirms an uncertain outcome and cache
+inaccessibility after shutdown, even after earlier successful mutations.
+
+The owner authorized the specific target and reversible batch following a
+separate read-only discovery connection. The combined validation used one
+authenticated `MCP-CombinedTest` connection to the development server and the
+existing persistent-session API and confirmation callbacks. An initial
+authoritative refresh matched the cache. Six mutations were verified in an
+interleaved sequence: movement, initiative holding, property modification,
+property restoration, holding restoration and movement restoration. Three
+no-op requests were confirmed without mutation transmission. The original
+coordinates, property value, initiative order, values, holding flags, round
+and active entry were restored or preserved. All five tokens remained present.
+Movement changed the target's previous X coordinate as observed in authoritative
+responses, and the final value also matched its baseline. The final explicit
+refresh matched the cache, and the field-level comparison against the original
+authoritative map found zero differences.
+
+Three GM chat announcements were transmitted, and two incoming initiative
+update events were observed. The native GUI display of chat remains unverified.
+The client sent a heartbeat and remained active until graceful disposal. The
+authentication count was one, the process exited with code zero and its TCP
+connection was observed in TIME_WAIT. No initiative advancement was performed.
+The unexplained initial discrepancy from 6.3b did not recur in this batch.
 
 ## Codex-assisted live testing capability
 
