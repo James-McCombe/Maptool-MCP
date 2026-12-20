@@ -130,6 +130,22 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
         }
     }
 
+    // The refresh callback runs under the session gate immediately after reconciliation.
+    // Capture result ownership there, before the receive loop can apply another event
+    // or invalidate the session. Current-state queries still require an active session.
+    private async Task<CampaignStateCache?> ReadMutationSnapshotAsync(string mapId, Message? command,
+        CancellationToken cancellation, IReadOnlyList<Message>? commands = null,
+        InitiativeMutationTransmission? transmission = null, Func<ZoneDto, bool>? capture = null)
+    {
+        CampaignStateCache? result = null;
+        await RequestAsync(mapId, command, _ =>
+        {
+            if (capture is null || capture(FindMap(mapId)))
+                result = new CampaignStateCache(cache.Campaign.Clone());
+        }, cancellation, commands, transmission);
+        return result;
+    }
+
     private void EnsureActive()
     {
         if (!IsActive) throw new InvalidOperationException("The session is closed or stopping; cached state is no longer current.");

@@ -45,16 +45,18 @@ public sealed partial class PersistentMapToolSession
     }
 
     private async Task<TokenDto?> ReadAuthoritativeTokenAsync(string mapId, string tokenId,
-        Message? command, CancellationToken cancellation, InitiativeMutationTransmission? transmission = null)
+        CancellationToken cancellation)
     {
         TokenDto? result = null;
-        await RequestAsync(mapId, command, _ => result = FindToken(mapId, tokenId), cancellation, transmission: transmission);
+        await RequestAsync(mapId, null, _ => result = FindToken(mapId, tokenId), cancellation);
         return result;
     }
 
-    private CampaignStateCache DetachedCache() => new(GetCampaignSnapshot());
+    private static TokenDto? SnapshotToken(CampaignStateCache snapshot, string mapId, string tokenId)
+        => snapshot.Campaign.Zones.First(z => z.Id == mapId).Tokens.FirstOrDefault(t =>
+            string.Equals(t.Id, tokenId, StringComparison.OrdinalIgnoreCase));
 
-    private async Task<TokenDto?> VerifyTokenAsync(string mapId, string tokenId, Message command,
+    private async Task<CampaignStateCache> VerifyTokenAsync(string mapId, string tokenId, Message command,
         Func<TokenDto?, bool> matches, CancellationToken cancellation)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation, token);
@@ -63,13 +65,13 @@ public sealed partial class PersistentMapToolSession
         var transmission = new InitiativeMutationTransmission();
         try
         {
-            var server = await ReadAuthoritativeTokenAsync(mapId, tokenId, command, deadline.Token, transmission);
-            while (!matches(server))
+            var server = (await ReadMutationSnapshotAsync(mapId, command, deadline.Token, transmission: transmission))!;
+            while (!matches(SnapshotToken(server, mapId, tokenId)))
             {
                 try { await Task.Delay(200, deadline.Token); }
                 catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && IsActive)
                 { return server; }
-                server = await ReadAuthoritativeTokenAsync(mapId, tokenId, null, deadline.Token);
+                server = (await ReadMutationSnapshotAsync(mapId, null, deadline.Token))!;
             }
             return server;
         }
@@ -93,19 +95,21 @@ public sealed partial class PersistentMapToolSession
         {
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
             lock (gate) mapId = FindMap(mapId).Id;
-            var before = await ReadAuthoritativeTokenAsync(mapId, tokenId, null, cancellation.Token)
+            var baseline = (await ReadMutationSnapshotAsync(mapId, null, cancellation.Token))!;
+            var before = SnapshotToken(baseline, mapId, tokenId)
                 ?? throw new ArgumentException("The requested token was not present on the selected map.", nameof(tokenId));
             var request = new TokenMoveConfirmation(mapId, before.Id, before.Name, before.X, before.Y, x, y);
             bool Matches(TokenDto? t) => t is not null && t.X == x && t.Y == y;
-            if (Matches(before)) return new(DetachedCache(), request, x, y, true, false, false);
+            if (Matches(before)) return new(baseline, request, x, y, true, false, false);
             if (!await confirm(request, cancellation.Token))
-                return new(DetachedCache(), request, before.X, before.Y, false, true, false);
-            var latest = await ReadAuthoritativeTokenAsync(mapId, before.Id, null, cancellation.Token);
+                return new(baseline, request, before.X, before.Y, false, true, false);
+            var latest = await ReadAuthoritativeTokenAsync(mapId, before.Id, cancellation.Token);
             if (latest is null || latest.X != before.X || latest.Y != before.Y)
                 throw new MutationTargetValidationException("Token coordinates changed during confirmation; no command sent.");
             var server = await VerifyTokenAsync(mapId, before.Id, TokenMovementCommand.Create(mapId, before.Id, x, y),
                 Matches, cancellation.Token);
-            return new(DetachedCache(), request, server?.X, server?.Y, Matches(server), false, true);
+            var verified = SnapshotToken(server, mapId, before.Id);
+            return new(server, request, verified?.X, verified?.Y, Matches(verified), false, true);
         }
         finally { EndMutation(); }
     }
@@ -124,20 +128,22 @@ public sealed partial class PersistentMapToolSession
         {
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
             lock (gate) mapId = FindMap(mapId).Id;
-            var before = await ReadAuthoritativeTokenAsync(mapId, tokenId, null, cancellation.Token)
+            var baseline = (await ReadMutationSnapshotAsync(mapId, null, cancellation.Token))!;
+            var before = SnapshotToken(baseline, mapId, tokenId)
                 ?? throw new ArgumentException("The requested token was not present on the selected map.", nameof(tokenId));
             var exists = TokenPropertyLookup.TryGetValue(before.Properties, propertyName, out var value);
             var request = new TokenPropertyConfirmation(mapId, before.Id, before.Name, propertyName, exists, value, propertyValue);
             bool Matches(TokenDto? t) => t is not null && TokenPropertyLookup.TryGetValue(t.Properties, propertyName, out var v) && v == propertyValue;
-            TokenPropertyResult Result(TokenDto? t, bool cancelled, bool sent)
+            TokenPropertyResult Result(CampaignStateCache snapshot, bool cancelled, bool sent)
             {
+                var t = SnapshotToken(snapshot, mapId, before.Id);
                 string? raw = null;
                 var found = t is not null && TokenPropertyLookup.TryGetValue(t.Properties, propertyName, out raw);
-                return new(DetachedCache(), request, Matches(t), cancelled, sent, found, raw);
+                return new(snapshot, request, Matches(t), cancelled, sent, found, raw);
             }
-            if (Matches(before)) return Result(before, false, false);
-            if (!await confirm(request, cancellation.Token)) return Result(before, true, false);
-            var latest = await ReadAuthoritativeTokenAsync(mapId, before.Id, null, cancellation.Token);
+            if (Matches(before)) return Result(baseline, false, false);
+            if (!await confirm(request, cancellation.Token)) return Result(baseline, true, false);
+            var latest = await ReadAuthoritativeTokenAsync(mapId, before.Id, cancellation.Token);
             if (latest is null || TokenPropertyLookup.TryGetValue(latest.Properties, propertyName, out var current) != exists || current != value)
                 throw new MutationTargetValidationException("Token property changed during confirmation; no command sent.");
             var server = await VerifyTokenAsync(mapId, before.Id,

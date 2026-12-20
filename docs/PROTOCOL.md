@@ -158,6 +158,14 @@ receive loop. One-shot inspection and mutation commands remain available.
   working cache, serialized with incoming cache updates. Existing incremental
   coverage limitations apply, and the working cache can differ from server state.
   Previously obtained copies represent historical observations.
+- Persistent mutation results contain detached campaign observations captured
+  under the session lock when the corresponding authoritative map response
+  is reconciled. Verification fields and result state describe that same
+  observation, including a no-op or declined proposal's initial observation
+  and an initiative concurrency rejection's pre-send observation. Later
+  events and session termination do not change these results. Current-state
+  queries still require an active session; a historical result does not
+  establish current connection status or server state.
 - `RefreshMapAsync(mapId)` validates the cached map ID, requests a native
   map refresh and returns the existing field-level comparison after replacing
   the cached map. A second outstanding request is rejected.

@@ -22,8 +22,14 @@ Milestone 6.4b.2 remediation: findings F2 (post-transmission uncertainty)
 and F5 (pre-transmission failure classification) are implemented. Persistent
 mutations retain local write progress and distinguish failures before any
 write starts from uncertain outcomes after transmission may have begun.
-Findings F3 and F4 remain separate remediation work. See
-[validation history](CHANGELOG.md#milestone-64b2--transmission-and-uncertainty-classification).
+See [validation history](CHANGELOG.md#milestone-64b2--transmission-and-uncertainty-classification).
+
+Milestone 6.4b.3 remediation: finding F3 (verified result preservation) is
+implemented and validated. Persistent mutation results retain detached campaign observations
+captured during reconciliation, including no-op and declined outcomes.
+Current-state queries still require an active session. Findings F4, F6, F7
+and F8 remain outside this remediation. See
+[validation history](CHANGELOG.md#milestone-64b3--verified-result-preservation).
 
 The client now authenticates once and accepts interactive commands while continuously watching incoming events. The shared persistent session supports explicitly identified maps/tokens, inspection, movement, refresh, initiative and clean disconnect; one-shot commands remain available. Eventual MCP reuse remains deferred.
 

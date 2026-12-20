@@ -982,6 +982,226 @@ public sealed class CampaignSnapshotTests
         });
     }
 
+    [TestMethod]
+    [DataRow("move", "disconnect")]
+    [DataRow("property", "disconnect")]
+    [DataRow("initiative", "disconnect")]
+    [DataRow("move", "event")]
+    [DataRow("property", "event")]
+    [DataRow("initiative", "event")]
+    [DataRow("move", "noop")]
+    [DataRow("property", "noop")]
+    [DataRow("initiative", "noop")]
+    [DataRow("move", "decline")]
+    [DataRow("property", "decline")]
+    [DataRow("initiative", "decline")]
+    public async Task PersistentMutationPreservesHistoricalObservation(string operation, string scenario)
+    {
+        var campaign = CreateCampaign();
+        var zone = campaign.Zones[0];
+        var expected = zone.Clone();
+        var sent = scenario is "disconnect" or "event";
+        var declined = scenario == "decline";
+        var noChange = scenario == "noop";
+        var context = new PausedMutationContext();
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resultObtained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var laterObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var confirmation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stop = new CancellationTokenSource();
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            async Task Refresh(bool pause = false)
+            {
+                await AssertInspectionRequestAsync(frames, token);
+                if (pause) context.Pause();
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = zone } }.ToByteArray(), token);
+            }
+            await Refresh(noChange);
+            if (declined)
+            {
+                await confirmation.Task.WaitAsync(token);
+                Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+                return;
+            }
+            if (noChange) return;
+            await Refresh();
+            if (operation == "initiative")
+                await ApplyInitiativeMutationAsync(frames, zone, token);
+            else
+            {
+                var command = await CampaignSnapshotReader.ReadMessageAsync(frames, token);
+                if (operation == "move")
+                {
+                    Assert.AreEqual(TokenMovementCommand.Create("map-a", "token-a", 600, 500), command);
+                    zone.Tokens[0].X = 600;
+                    zone.Tokens[0].Y = 500;
+                }
+                else
+                {
+                    Assert.AreEqual(TokenPropertyCommand.Create("map-a", "token-a", "HP", "18"), command);
+                    zone.Tokens[0].Properties["HP"] = "18";
+                }
+            }
+            expected = zone.Clone();
+            await Refresh(true);
+            if (scenario == "disconnect") return;
+
+            var changed = zone.Tokens[0].Clone();
+            changed.X = 999;
+            changed.Properties["HP"] = "later";
+            await frames.WriteAsync(new Message { PutTokenMsg = new PutTokenMsg { ZoneGuid = zone.Id, Token = changed } }.ToByteArray(), token);
+            await resultObtained.Task.WaitAsync(token);
+            changed.X = 1000;
+            await frames.WriteAsync(new Message { PutTokenMsg = new PutTokenMsg { ZoneGuid = zone.Id, Token = changed } }.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, cancellationToken: stop.Token,
+                onObservation: observation =>
+                {
+                    if (observation.Message.PutTokenMsg.Token.X == 999) observed.TrySetResult();
+                    else laterObserved.TrySetResult();
+                });
+            async Task<bool> Confirm()
+            {
+                if (noChange) throw new AssertFailedException("No-op should not prompt.");
+                if (!declined) return true;
+                confirmation.SetResult();
+                stop.Cancel();
+                await session.Completion;
+                return false;
+            }
+
+            Task<TokenMoveResult>? move = null;
+            Task<TokenPropertyResult>? property = null;
+            Task<PersistentInitiativeResult>? initiative = null;
+            context.Run(() =>
+            {
+                if (operation == "move")
+                    move = session.MoveTokenAsync("map-a", "token-a", noChange ? 123 : 600, noChange ? 456 : 500, (_, _) => Confirm());
+                else if (operation == "property")
+                    property = session.SetTokenPropertyAsync("map-a", "token-a", "HP", noChange ? "17" : "18", (_, _) => Confirm());
+                else
+                    initiative = session.SetInitiativeHoldingAsync("map-a", 1, noChange, (_, _) => Confirm());
+            });
+
+            try
+            {
+                if (scenario == "event")
+                {
+                    await observed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.AreEqual(999, session.InspectTokens("map-a", ["token-a"]).Tokens[0].X);
+                    Assert.AreEqual("later", session.InspectTokens("map-a", ["token-a"]).Tokens[0].Properties["HP"]);
+                }
+                else if (declined)
+                    await session.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+                else
+                    await Assert.ThrowsExactlyAsync<MapToolSession.MapToolConnectionLostException>(
+                        () => session.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
+                if (!declined)
+                    Assert.IsFalse(((Task?)move ?? (Task?)property ?? initiative!).IsCompleted);
+            }
+            finally { context.Release(); }
+
+            CampaignStateCache historical;
+            if (move is not null)
+            {
+                var result = await move.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.AreEqual(!declined, result.Confirmed);
+                Assert.AreEqual(declined, result.Cancelled);
+                Assert.AreEqual(sent, result.CommandSent);
+                historical = result.Cache;
+                Assert.AreEqual(historical.Campaign.Zones[0].Tokens[0].X, result.ServerX);
+                Assert.AreEqual(historical.Campaign.Zones[0].Tokens[0].Y, result.ServerY);
+            }
+            else if (property is not null)
+            {
+                var result = await property.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.AreEqual(!declined, result.Confirmed);
+                Assert.AreEqual(declined, result.Cancelled);
+                Assert.AreEqual(sent, result.CommandSent);
+                historical = result.Cache;
+                Assert.IsTrue(result.ServerValueExists);
+                Assert.AreEqual(historical.Campaign.Zones[0].Tokens[0].Properties["HP"], result.ServerRawValue);
+            }
+            else
+            {
+                var result = await initiative!.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.AreEqual(!declined, result.Confirmed);
+                Assert.AreEqual(declined, result.Cancelled);
+                Assert.AreEqual(sent, result.CommandSent);
+                Assert.AreEqual(noChange, result.NoChange);
+                Assert.IsFalse(result.ConcurrentChange);
+                historical = result.Cache;
+            }
+            Assert.AreEqual(expected, historical.Campaign.Zones[0]);
+            if (scenario == "event")
+            {
+                resultObtained.SetResult();
+                await laterObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.AreEqual(1000, session.InspectTokens("map-a", ["token-a"]).Tokens[0].X);
+                Assert.AreEqual(expected, historical.Campaign.Zones[0]);
+            }
+            await session.DisposeAsync();
+            Assert.IsFalse(session.IsActive);
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.GetCampaignSnapshot());
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.GetMaps());
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.GetTokens("map-a"));
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.InspectTokens("map-a", ["token-a"]));
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.GetInitiative("map-a"));
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.RefreshMapAsync("map-a"));
+            Assert.AreEqual(expected, historical.Campaign.Zones[0]);
+        });
+    }
+
+    // Only the mutation's continuations use this context. The receive loop remains
+    // free to process the next event or EOF before result construction resumes.
+    private sealed class PausedMutationContext : SynchronizationContext
+    {
+        private readonly object gate = new();
+        private bool paused;
+        private readonly TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Pause()
+        {
+            // Wait for the code that queued the request to reach its await.
+            lock (gate) paused = true;
+        }
+        public void Release() => release.TrySetResult();
+
+        public void Run(Action action)
+        {
+            lock (gate)
+            {
+                var previous = Current;
+                SetSynchronizationContext(this);
+                try { action(); }
+                finally { SetSynchronizationContext(previous); }
+            }
+        }
+
+        public override void Post(SendOrPostCallback callback, object? state)
+        {
+            _ = Task.Run(async () =>
+            {
+                bool wait;
+                lock (gate)
+                {
+                    wait = paused;
+                    if (!wait) Run(() => callback(state));
+                }
+                if (wait)
+                {
+                    await release.Task;
+                    Run(() => callback(state));
+                }
+            });
+        }
+    }
+
     private sealed class MutationFaultStream(Stream inner, int failWrite, Action? beforeThirdRead = null) : MemoryStream
     {
         public int WriteCalls { get; private set; }

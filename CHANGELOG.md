@@ -1,5 +1,43 @@
 # Milestone history and validation
 
+## Milestone 6.4b.3 ? Verified result preservation
+
+Remediated reliability audit finding F3. Persistent token and initiative
+mutation results previously read the current cache after authoritative
+verification, allowing intervening events or session termination to replace
+the result observation or prevent result construction. Mutation refresh
+callbacks now capture independent campaign DTOs under the existing session
+lock during reconciliation. Verification fields and result state use the
+same observation; results remain accessible after session shutdown.
+No-op and declined outcomes use the initial observation, and initiative
+concurrency rejections use the pre-send recheck. Current-state queries
+continue to reject inactive sessions.
+
+The existing public result contracts are preserved. A full clone is captured
+for each observation that may be returned, including token verification
+polls that may supply the existing unconfirmed timeout result. Initiative
+verification captures a full clone only on a matching response; token
+pre-send rechecks still clone only the target token. Ordinary refresh and
+query paths retain their existing allocation behavior. No new session
+synchronization mechanism or native protocol behavior was introduced.
+
+Twelve new loopback cases cover movement, property and initiative results
+with deterministic continuation gating across verification followed by EOF,
+incoming token changes before and after result construction, no-op followed
+by EOF, and declined confirmation with cancellation. They also verify result
+consistency, detached ownership and rejection of current queries after
+closure. Existing F2 and F5 tests retain pre-transmission failure and
+post-transmission uncertainty coverage. No outstanding audit finding was
+required to resolve F3; findings F4, F6, F7 and F8 remain separate.
+
+Validation: 70 focused tests passed, including the 12 new cases and
+existing persistent and standalone transmission/uncertainty tests.
+The complete regression suite passed all 374 tests (362 baseline plus
+12 new cases), with zero failures or skips. The Release solution build
+succeeded with zero warnings and errors, and `git diff --check` passed.
+No live server or owner GUI verification was performed, and no live
+campaign was mutated.
+
 ## Milestone 6.4b.2 — Transmission and uncertainty classification
 
 Remediated reliability audit findings F2 and F5. Persistent token and

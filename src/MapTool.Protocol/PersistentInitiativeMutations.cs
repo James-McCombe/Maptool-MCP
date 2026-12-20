@@ -110,14 +110,6 @@ public sealed partial class PersistentMapToolSession
             RequireToken(zone, zone.Initiative.Tokens[index].TokenId);
     }
 
-    private async Task<ZoneDto> ReadAuthoritativeZoneAsync(string mapId, IReadOnlyList<Message>? commands,
-        CancellationToken cancellation, InitiativeMutationTransmission? transmission = null)
-    {
-        ZoneDto? result = null;
-        await RequestAsync(mapId, null, _ => result = FindMap(mapId).Clone(), cancellation, commands, transmission);
-        return result!;
-    }
-
     private static bool HasValidInitiative(ZoneDto zone) => zone.Initiative is not null &&
         string.Equals(zone.Id, zone.Initiative.ZoneId, StringComparison.OrdinalIgnoreCase);
 
@@ -132,23 +124,23 @@ public sealed partial class PersistentMapToolSession
         {
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
             lock (gate) mapId = FindMap(mapId).Id;
-            var before = await ReadAuthoritativeZoneAsync(mapId, null, cancellation.Token);
+            var baseline = (await ReadMutationSnapshotAsync(mapId, null, cancellation.Token))!;
+            var before = baseline.Campaign.Zones.First(z => z.Id == mapId);
             if (!HasValidInitiative(before))
                 throw new MutationTargetValidationException("The map has no valid authoritative initiative list.");
             var proposed = plan(before);
             bool Matches(InitiativeListDto? state) => state is not null && InitiativeAdvancement.Equivalent(proposed, state);
-            PersistentInitiativeResult Result(bool confirmed, bool cancelled, bool sent, bool noChange, bool concurrent)
-                => new(DetachedCache(), confirmed, cancelled, sent, noChange, concurrent);
 
-            if (Matches(before.Initiative)) return Result(true, false, false, true, false);
+            if (Matches(before.Initiative)) return new(baseline, true, false, false, true, false);
             var request = new PersistentInitiativeConfirmation(mapId, before.Name, operation,
                 before.Initiative.Clone(), proposed.Clone(), before.Tokens.Select(t => t.Clone()).ToArray());
-            if (!await confirm(request, cancellation.Token)) return Result(false, true, false, false, false);
-            var latest = await ReadAuthoritativeZoneAsync(mapId, null, cancellation.Token);
+            if (!await confirm(request, cancellation.Token)) return new(baseline, false, true, false, false, false);
+            var recheck = (await ReadMutationSnapshotAsync(mapId, null, cancellation.Token))!;
+            var latest = recheck.Campaign.Zones.First(z => z.Id == mapId);
             if (!HasValidInitiative(latest) || !InitiativeAdvancement.Equivalent(before.Initiative, latest.Initiative))
-                return Result(false, false, false, false, true);
+                return new(recheck, false, false, false, false, true);
             try { proposed = plan(latest); }
-            catch (MutationTargetValidationException) { return Result(false, false, false, false, true); }
+            catch (MutationTargetValidationException) { return new(recheck, false, false, false, false, true); }
 
             var commands = createCommands?.Invoke(latest) ?? [InitiativeAdvancement.Create(proposed)];
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
@@ -157,13 +149,14 @@ public sealed partial class PersistentMapToolSession
             var transmission = new InitiativeMutationTransmission();
             try
             {
-                var server = await ReadAuthoritativeZoneAsync(mapId, commands, deadline.Token, transmission);
-                while (!Matches(server.Initiative))
+                bool CaptureVerified(ZoneDto zone) => Matches(zone.Initiative);
+                var server = await ReadMutationSnapshotAsync(mapId, null, deadline.Token, commands, transmission, CaptureVerified);
+                while (server is null)
                 {
                     await Task.Delay(200, deadline.Token);
-                    server = await ReadAuthoritativeZoneAsync(mapId, null, deadline.Token);
+                    server = await ReadMutationSnapshotAsync(mapId, null, deadline.Token, capture: CaptureVerified);
                 }
-                return Result(true, false, true, false, false);
+                return new(server, true, false, true, false, false);
             }
             catch (Exception e) when (transmission.MayHaveTransmitted)
             {
