@@ -1,5 +1,29 @@
 # Milestone history and validation
 
+## Milestone 6.4b.1 — Native property matching correctness
+
+Remediated reliability audit finding F1. Persistent and standalone property
+mutations now use native case-insensitive property-name matching for current
+values, no-op detection, confirmation rechecks, results and authoritative
+verification. The requested spelling is still sent to MapTool, absent and empty
+properties remain distinct, and unrelated properties are preserved.
+
+The persistent concurrency regression starts with `HP = 25`, requests
+`hp = 20`, and synchronizes the simulated server change to `HP = 15` with
+the confirmation callback. The post-confirmation authoritative refresh
+causes `MutationTargetValidationException`, preserves `HP = 15` and unrelated
+properties in the cache, and the server observes EOF without any mutation
+frame. Earlier attempts added a second differently cased key to the protobuf
+map instead of replacing the existing native property, leaving the original
+value visible to the lookup. Closing the fixture or waiting for rejection
+then caused cancellation or connection loss during attempted verification.
+The corrected fixture requires no production changes or timing delays.
+
+Validation: 10 focused property and related persistent-operation tests passed.
+The complete regression suite passed all 345 tests. Release build succeeded
+with zero warnings and errors, and `git diff --check` passed. No live campaign
+mutations were performed.
+
 Historical records describe the evidence available at each milestone. Later findings are identified where they supersede earlier observations. Current usage is in [README.md](README.md), native semantics in [docs/PROTOCOL.md](docs/PROTOCOL.md), and upcoming work in [BACKLOG.md](BACKLOG.md).
 
 ## Milestone index

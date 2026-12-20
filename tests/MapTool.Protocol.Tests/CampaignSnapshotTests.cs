@@ -372,6 +372,121 @@ public sealed class CampaignSnapshotTests
             await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => session.SendChatAsync("closed"));
         });
     }
+
+    [TestMethod]
+    public async Task PersistentPropertyLookupIsCaseInsensitiveAndRechecksConcurrentValue()
+    {
+        var campaign = CreateCampaign();
+        campaign.Zones[0].Tokens[0].Properties["HP"] = "25";
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            await AssertInspectionRequestAsync(frames, token);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password);
+            var noOp = await session.SetTokenPropertyAsync("map-a", "token-a", "hp", "25", (_, _) => throw new AssertFailedException());
+            Assert.IsTrue(noOp.Confirmed);
+            Assert.IsFalse(noOp.CommandSent);
+            Assert.IsTrue(noOp.ServerValueExists);
+            Assert.AreEqual("25", noOp.ServerRawValue);
+        });
+    }
+
+    [TestMethod]
+    public async Task PersistentPropertyRejectsConcurrentChangeDuringConfirmationWithDifferentNameCase()
+    {
+        var campaign = CreateCampaign();
+        var zone = campaign.Zones[0];
+        zone.Tokens[0].Properties["HP"] = "25";
+        var confirming = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            await AssertInspectionRequestAsync(frames, token);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = zone } }.ToByteArray(), token);
+            await confirming.Task.WaitAsync(token);
+            zone.Tokens[0].Properties["HP"] = "15";
+            changed.SetResult();
+            await AssertInspectionRequestAsync(frames, token);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = zone } }.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token), "No outgoing command may follow the rejected mutation.");
+            Assert.AreEqual("15", zone.Tokens[0].Properties["HP"]);
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password);
+            var error = await Assert.ThrowsExactlyAsync<MutationTargetValidationException>(() =>
+                session.SetTokenPropertyAsync("map-a", "token-a", "hp", "20", async (request, ct) =>
+                {
+                    Assert.IsTrue(request.CurrentValueExists);
+                    Assert.AreEqual("25", request.CurrentRawValue);
+                    Assert.AreEqual("20", request.RequestedRawValue);
+                    confirming.SetResult();
+                    await changed.Task.WaitAsync(ct);
+                    return true;
+                }));
+            StringAssert.Contains(error.Message, "Token property changed during confirmation; no command sent.");
+            Assert.IsTrue(session.IsActive);
+            var properties = session.InspectTokens("map-a", ["token-a"]).Tokens[0].Properties;
+            Assert.AreEqual("15", properties["HP"]);
+            Assert.IsFalse(properties.ContainsKey("hp"));
+            Assert.AreEqual("42", properties["AC"]);
+        });
+    }
+
+    [TestMethod]
+    public void TokenPropertyLookupDistinguishesCaseEmptyAndAbsent()
+    {
+        var properties = new Dictionary<string, string> { ["HP"] = "25", ["Empty"] = "" };
+        Assert.IsTrue(TokenPropertyLookup.TryGetValue(properties, "hp", out var hp));
+        Assert.AreEqual("25", hp);
+        Assert.IsTrue(TokenPropertyLookup.TryGetValue(properties, "empty", out var empty));
+        Assert.AreEqual("", empty);
+        Assert.IsFalse(TokenPropertyLookup.TryGetValue(properties, "Missing", out var absent));
+        Assert.IsNull(absent);
+    }
+
+
+    [TestMethod]
+    public async Task StandalonePropertyLookupHandlesCaseAndNativeSpellingReplacement()
+    {
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await ReadHandshakeAsync(frames, token); await SendAuthMethodAsync(frames, token); await ReadHandshakeAsync(frames, token);
+            await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+            var campaign = CreateCampaign();
+            campaign.Zones[0].Tokens[0].Properties["HP"] = "25";
+            await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
+            var command = Message.Parser.ParseFrom(await frames.ReadAsync(token));
+            Assert.AreEqual("hp", command.UpdateTokenPropertyMsg.Values[0].StringValue);
+            await frames.ReadAsync(token);
+            campaign.Zones[0].Tokens[0].Properties.Remove("HP");
+            campaign.Zones[0].Tokens[0].Properties["hp"] = "26";
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            var result = await new MapToolSession().SetTokenPropertyAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", "token-a", "hp", "26",
+                (request, _) =>
+                {
+                    Assert.IsTrue(request.CurrentValueExists);
+                    Assert.AreEqual("25", request.CurrentRawValue);
+                    return Task.FromResult(true);
+                }, verificationTimeout: TimeSpan.FromSeconds(2));
+            Assert.IsTrue(result.Confirmed);
+            Assert.IsTrue(result.CommandSent);
+            Assert.IsTrue(result.ServerValueExists);
+            Assert.AreEqual("26", result.ServerRawValue);
+            Assert.AreEqual("hp", result.Cache.Campaign.Zones[0].Tokens[0].Properties.Keys.Single(k => k.Equals("hp", StringComparison.OrdinalIgnoreCase)));
+            Assert.AreEqual("42", result.Cache.Campaign.Zones[0].Tokens[0].Properties["AC"]);
+        });
+    }
     [TestMethod]
     public async Task PersistentInitiativeOperationsReuseConnectionAndReconcile()
     {

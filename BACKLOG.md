@@ -13,6 +13,11 @@ Milestone 6 is approved for incremental implementation. Later integration priori
 - [x] 6.3c — Combined live mutation validation (see [validation history](CHANGELOG.md#milestone-63c--combined-persistent-session-mutation-validation)).
 - [ ] 6.4 — Integration and reliability validation.
 
+Milestone 6.4b.1 remediation: audit finding F1 (case-insensitive native
+property-name matching) is implemented and validated, including the persistent
+authoritative concurrency rejection scenario. Milestone 6.4 remains open for
+its remaining reliability work. See [validation history](CHANGELOG.md#milestone-64b1--native-property-matching-correctness).
+
 The client now authenticates once and accepts interactive commands while continuously watching incoming events. The shared persistent session supports explicitly identified maps/tokens, inspection, movement, refresh, initiative and clean disconnect; one-shot commands remain available. Eventual MCP reuse remains deferred.
 
 Established operation requirements and remaining milestone validation:

@@ -120,19 +120,19 @@ public sealed partial class PersistentMapToolSession
             lock (gate) mapId = FindMap(mapId).Id;
             var before = await ReadAuthoritativeTokenAsync(mapId, tokenId, null, cancellation.Token)
                 ?? throw new ArgumentException("The requested token was not present on the selected map.", nameof(tokenId));
-            var exists = before.Properties.TryGetValue(propertyName, out var value);
+            var exists = TokenPropertyLookup.TryGetValue(before.Properties, propertyName, out var value);
             var request = new TokenPropertyConfirmation(mapId, before.Id, before.Name, propertyName, exists, value, propertyValue);
-            bool Matches(TokenDto? t) => t is not null && t.Properties.TryGetValue(propertyName, out var v) && v == propertyValue;
+            bool Matches(TokenDto? t) => t is not null && TokenPropertyLookup.TryGetValue(t.Properties, propertyName, out var v) && v == propertyValue;
             TokenPropertyResult Result(TokenDto? t, bool cancelled, bool sent)
             {
                 string? raw = null;
-                var found = t is not null && t.Properties.TryGetValue(propertyName, out raw);
+                var found = t is not null && TokenPropertyLookup.TryGetValue(t.Properties, propertyName, out raw);
                 return new(DetachedCache(), request, Matches(t), cancelled, sent, found, raw);
             }
             if (Matches(before)) return Result(before, false, false);
             if (!await confirm(request, cancellation.Token)) return Result(before, true, false);
             var latest = await ReadAuthoritativeTokenAsync(mapId, before.Id, null, cancellation.Token);
-            if (latest is null || latest.Properties.TryGetValue(propertyName, out var current) != exists || current != value)
+            if (latest is null || TokenPropertyLookup.TryGetValue(latest.Properties, propertyName, out var current) != exists || current != value)
                 throw new MutationTargetValidationException("Token property changed during confirmation; no command sent.");
             var server = await VerifyTokenAsync(mapId, before.Id,
                 TokenPropertyCommand.Create(mapId, before.Id, propertyName, propertyValue), Matches, cancellation.Token);

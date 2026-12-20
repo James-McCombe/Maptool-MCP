@@ -898,7 +898,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             if (zone is null) throw new MutationTargetValidationException("The selected map was not present in the campaign snapshot.");
             var token = zone.Tokens.FirstOrDefault(t => string.Equals(t.Id, tokenId, StringComparison.OrdinalIgnoreCase));
             if (token is null) throw new MutationTargetValidationException("The requested token was not present on the selected map.");
-            var exists = token.Properties.TryGetValue(propertyName, out var currentValue);
+            var exists = TokenPropertyLookup.TryGetValue(token.Properties, propertyName, out var currentValue);
             request = new TokenPropertyConfirmation(zone.Id, token.Id, token.Name, propertyName,
                 exists, currentValue, propertyValue);
             diagnostic?.Invoke($"Validated map {zone.Id} and token {token.Id} ({token.Name}); property '{propertyName}' {(exists ? "exists" : "is absent")}.");
@@ -927,7 +927,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
                         latestZone = message.PutZoneMsg.Zone;
                         cache.Apply(message);
                         var serverToken = latestZone.Tokens.FirstOrDefault(t => string.Equals(t.Id, token.Id, StringComparison.OrdinalIgnoreCase));
-                        if (serverToken is not null && serverToken.Properties.TryGetValue(propertyName, out var serverValue) &&
+                        if (serverToken is not null && TokenPropertyLookup.TryGetValue(serverToken.Properties, propertyName, out var serverValue) &&
                             string.Equals(serverValue, propertyValue, StringComparison.Ordinal))
                         {
                             diagnostic?.Invoke($"Authoritative map refresh confirms property '{propertyName}' for token {token.Id}.");

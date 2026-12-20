@@ -253,8 +253,10 @@ requested value. Other token properties are preserved. The owner must confirm
 the displayed current and requested raw values before the command is sent; an
 absent property is shown as `<absent>`, while an empty string is shown as `<>`.
 
-MapTool treats the property name as a string key and this client treats
-the value as an uninterpreted string.
+MapTool matches property names case-insensitively and replaces the stored key
+spelling with the spelling supplied by `setProperty`. The client uses the same
+case-insensitive matching for proposals, no-op checks, confirmation rechecks
+and authoritative verification; values remain uninterpreted strings.
 
 Property values can contain spaces. Omit the value to set an empty string.
 Token changes use native setXY and setProperty commands. The session refreshes
