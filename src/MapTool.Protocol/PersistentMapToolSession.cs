@@ -9,10 +9,10 @@ using MapTool.Protocol.Transport;
 namespace MapTool.Protocol;
 
 /// <summary>Owns one authenticated connection and its event-maintained campaign cache.</summary>
-public sealed class PersistentMapToolSession : IAsyncDisposable
+public sealed partial class PersistentMapToolSession : IAsyncDisposable
 {
     private sealed record RefreshRequest(string MapId, TaskCompletionSource<MapCacheComparison> Result,
-        Action<MapCacheComparison>? OnComparison);
+        Action<MapCacheComparison>? OnComparison, Message? Command = null, CancellationToken Cancellation = default);
 
     private readonly object gate = new();
     private readonly TcpClient client;
@@ -24,6 +24,8 @@ public sealed class PersistentMapToolSession : IAsyncDisposable
     private TaskCompletionSource<RefreshRequest> nextRequest = NewRequestSignal();
     private RefreshRequest? pending;
     private bool closed;
+    private readonly string username;
+    private bool mutationActive;
 
     internal PersistentMapToolSession(TcpClient client, MapToolFrameStream frames, string username,
         CampaignStateCache cache, TimeSpan refreshTimeout, CancellationToken cancellationToken,
@@ -31,6 +33,7 @@ public sealed class PersistentMapToolSession : IAsyncDisposable
         Action<IncomingChatMessage>? onChatMessage, Action<CampaignObservation>? onObservation)
     {
         this.client = client;
+        this.username = username;
         this.cache = cache;
         this.refreshTimeout = refreshTimeout;
         this.diagnostic = diagnostic;
@@ -116,7 +119,7 @@ public sealed class PersistentMapToolSession : IAsyncDisposable
         lock (gate)
         {
             EnsureActive();
-            if (pending is not null)
+            if (pending is not null || mutationActive)
                 throw new InvalidOperationException("A map refresh is already outstanding.");
             var map = cache.Campaign.Zones.FirstOrDefault(z => string.Equals(z.Id, mapId, StringComparison.OrdinalIgnoreCase))
                 ?? throw new ArgumentException("The selected reconciliation map is not cached.", nameof(mapId));
@@ -205,14 +208,30 @@ public sealed class PersistentMapToolSession : IAsyncDisposable
                     refresh = await request;
                     lock (gate)
                     {
-                        if (!cache.Campaign.Zones.Any(z => z.Id == refresh.MapId))
+                        if (refresh.MapId.Length != 0 && !cache.Campaign.Zones.Any(z => z.Id == refresh.MapId))
                             throw new InvalidDataException("The selected reconciliation map is no longer cached.");
                     }
-                    refreshDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    refreshDeadline = CancellationTokenSource.CreateLinkedTokenSource(token, refresh.Cancellation);
                     refreshDeadline.CancelAfter(refreshTimeout);
                     deadline = Task.Delay(Timeout.Infinite, refreshDeadline.Token);
                     try
                     {
+                        if (refresh.Command is not null)
+                            await frames.WriteAsync(refresh.Command.ToByteArray(), refreshDeadline.Token);
+                        if (refresh.MapId.Length == 0)
+                        {
+                            lock (gate)
+                            {
+                                pending = null;
+                                nextRequest = NewRequestSignal();
+                                refresh.Result.SetResult(new MapCacheComparison(string.Empty, []));
+                                refresh = null;
+                            }
+                            refreshDeadline.Dispose();
+                            refreshDeadline = null;
+                            deadline = null;
+                            continue;
+                        }
                         await frames.WriteAsync(new Message { GetZoneMsg = new GetZoneMsg { ZoneGuid = refresh.MapId } }.ToByteArray(),
                             refreshDeadline.Token);
                     }

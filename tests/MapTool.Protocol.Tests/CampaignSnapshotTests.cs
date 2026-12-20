@@ -291,6 +291,127 @@ public sealed class CampaignSnapshotTests
     }
 
     [TestMethod]
+    public async Task PersistentTokenMutationsAndChatReuseConnection()
+    {
+        var campaign = CreateCampaign();
+        var zone = campaign.Zones[0];
+        zone.Tokens[0].Properties["Unrelated"] = "preserved";
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            async Task Refresh()
+            {
+                await AssertInspectionRequestAsync(frames, token);
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = zone } }.ToByteArray(), token);
+            }
+            await Refresh(); // Invalid token.
+            await Refresh(); // No-op.
+            await Refresh(); // Cancelled.
+            await Refresh(); // Move baseline.
+            await Refresh(); // Post-confirmation validation.
+            Assert.AreEqual(TokenMovementCommand.Create("map-a", "token-a", 600, 500),
+                Message.Parser.ParseFrom(await frames.ReadAsync(token)));
+            zone.Tokens[0].X = 600;
+            zone.Tokens[0].Y = 500;
+            await frames.WriteAsync(new Message { RenameZoneMsg = new RenameZoneMsg { ZoneGuid = "map-b", Name = "Observed" } }.ToByteArray(), token);
+            await Refresh();
+            await Refresh(); // Property baseline.
+            await Refresh(); // Post-confirmation validation.
+            Assert.AreEqual(TokenPropertyCommand.Create("map-a", "token-a", "HP", "value with spaces"),
+                Message.Parser.ParseFrom(await frames.ReadAsync(token)));
+            zone.Tokens[0].Properties["HP"] = "value with spaces";
+            await Refresh();
+            await Refresh(); // Property no-op.
+            await Refresh(); // Empty property baseline.
+            await Refresh(); // Post-confirmation validation.
+            Assert.AreEqual(TokenPropertyCommand.Create("map-a", "token-a", "HP", ""),
+                Message.Parser.ParseFrom(await frames.ReadAsync(token)));
+            zone.Tokens[0].Properties["HP"] = "";
+            await Refresh();
+            var chat = Message.Parser.ParseFrom(await frames.ReadAsync(token)).MessageMsg.Message;
+            Assert.AreEqual(2, chat.Channel);
+            Assert.AreEqual("MCP-GM", chat.Source);
+            Assert.AreEqual("&lt;b&gt;literal&lt;/b&gt;", chat.Message);
+            Assert.IsNull(chat.Target);
+            Assert.AreEqual(0, chat.Transform.Count);
+            await Refresh();
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password);
+            Task<bool> Approve(TokenMoveConfirmation _, CancellationToken __) => Task.FromResult(true);
+            await Assert.ThrowsExactlyAsync<ArgumentException>(() => session.MoveTokenAsync("missing", "token-a", 1, 2, Approve));
+            await Assert.ThrowsExactlyAsync<ArgumentException>(() => session.MoveTokenAsync("map-a", "missing", 1, 2, Approve));
+            var noOp = await session.MoveTokenAsync("map-a", "token-a", 123, 456, (_, _) => throw new AssertFailedException());
+            Assert.IsTrue(noOp.Confirmed);
+            Assert.IsFalse(noOp.CommandSent);
+            var cancelled = await session.MoveTokenAsync("map-a", "token-a", 600, 500, (_, _) => Task.FromResult(false));
+            Assert.IsTrue(cancelled.Cancelled);
+            Assert.IsFalse(cancelled.CommandSent);
+            var moved = await session.MoveTokenAsync("map-a", "token-a", 600, 500, Approve);
+            Assert.IsTrue(moved.Confirmed);
+            Assert.IsTrue(moved.CommandSent);
+            Assert.AreEqual("Observed", session.GetMaps()[1].Name);
+            var property = await session.SetTokenPropertyAsync("map-a", "token-a", "HP", "value with spaces",
+                (_, _) => Task.FromResult(true));
+            Assert.IsTrue(property.Confirmed);
+            Assert.AreEqual("preserved", session.InspectTokens("map-a", ["token-a"]).Tokens[0].Properties["Unrelated"]);
+            var noOpProperty = await session.SetTokenPropertyAsync("map-a", "token-a", "HP", "value with spaces",
+                (_, _) => throw new AssertFailedException());
+            Assert.IsTrue(noOpProperty.Confirmed);
+            Assert.IsFalse(noOpProperty.CommandSent);
+            var empty = await session.SetTokenPropertyAsync("map-a", "token-a", "HP", "",
+                (_, _) => Task.FromResult(true));
+            Assert.IsTrue(empty.Confirmed);
+            Assert.IsTrue(empty.ServerValueExists);
+            Assert.AreEqual("", empty.ServerRawValue);
+            await session.SendChatAsync("<b>literal</b>");
+            Assert.IsTrue((await session.RefreshMapAsync("map-a")).Matches);
+            await session.DisposeAsync();
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => session.SendChatAsync("closed"));
+        });
+    }
+    [TestMethod]
+    [DataRow("cancel")]
+    [DataRow("disconnect")]
+    [DataRow("timeout")]
+    public async Task PersistentMutationInterruptedAfterTransmissionIsUncertain(string ending)
+    {
+        var campaign = CreateCampaign();
+        using var cancellation = new CancellationTokenSource();
+        var transmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            for (var i = 0; i < 2; i++)
+            {
+                await AssertInspectionRequestAsync(frames, token);
+                await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = campaign.Zones[0] } }.ToByteArray(), token);
+            }
+            Assert.AreEqual(TokenMovementCommand.Create("map-a", "token-a", 600, 500),
+                Message.Parser.ParseFrom(await frames.ReadAsync(token)));
+            await AssertInspectionRequestAsync(frames, token);
+            transmitted.SetResult();
+            if (ending == "disconnect") return;
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, snapshotTimeout: TimeSpan.FromSeconds(2));
+            var operation = session.MoveTokenAsync("map-a", "token-a", 600, 500,
+                (_, _) =>
+                {
+                    Assert.ThrowsExactly<InvalidOperationException>(() => session.RefreshMapAsync("map-a"));
+                    return Task.FromResult(true);
+                }, cancellation.Token);
+            await transmitted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            if (ending == "cancel") cancellation.Cancel();
+            await Assert.ThrowsExactlyAsync<TokenMutationUncertainException>(() => operation);
+            Assert.IsFalse(session.IsActive);
+        });
+    }
+    [TestMethod]
     [DataRow("cancel")]
     [DataRow("disconnect")]
     [DataRow("dispose")]

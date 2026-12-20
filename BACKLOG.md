@@ -77,7 +77,7 @@ Holding, Delay and Ready mechanics should be interpreted by the game-system laye
   comparison and reconciliation approach; do not add incremental handlers
   solely to eliminate these metadata representation differences.
 
-- [ ] Investigate native chat channel semantics before adding channel filtering or duplicate-message suppression. Manual PF2E observation received identical combat cards and damage announcements on channels 8 and 2. Preserve both until channel meaning is confirmed.
+- [ ] Consider incoming chat channel filtering or duplicate-message suppression. Milestone 6.3a confirmed channel 8 is non-GM and channel 2 is GM, with native GUI-side filtering. Manual PF2E observation received identical combat cards and damage announcements on both channels. Preserve both in current diagnostics.
 - [x] Improve watch diagnostics for large property values and assignments where the displayed value did not change (Milestone 5.3; owner live validation passed).
 - [ ] Improve lifecycle management for agent-driven watch processes, including bounded execution and verified cleanup.
 
@@ -119,7 +119,14 @@ Milestone 6 is approved for incremental implementation. Later integration priori
   complete read-only command sequence; refresh matched, invalid commands did
   not end the session, and quit closed the TCP connection and client process.
   No campaign mutations were sent.
-- [ ] 6.3 — Existing verified mutation operations within a persistent session.
+- [x] 6.3a — Persistent token mutations and outbound chat. All 309 automated
+  tests passed, Release build completed without warnings or errors, and the
+  controlled live test confirmed four mutations and two no-ops on one session.
+  Original coordinates and property value were restored. Four native GM chat
+  messages were transmitted; owner GUI observation remains unverified.
+  Final refresh matched and disconnect and process exit were confirmed.
+- [ ] 6.3b — Persistent initiative mutations.
+- [ ] 6.3c — Combined live mutation validation.
 - [ ] 6.4 — Integration and reliability validation.
 
 - [ ] Authenticate once and accept interactive commands while continuously watching incoming events.

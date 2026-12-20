@@ -394,7 +394,8 @@ try
         await using var persistent = await session.OpenPersistentSessionAsync(host, port, username, password,
             cancelled.Token, TimeSpan.FromSeconds(snapshotTimeoutSeconds),
             onUnhandled: warning => Console.Error.WriteLine($"WARNING: {warning}"));
-        Console.WriteLine("Interactive read-only session ready. Type help for commands; quit to disconnect.");
+        authenticated = true;
+        Console.WriteLine("Interactive session ready. Type help for commands; quit to disconnect.");
         while (persistent.IsActive)
         {
             Console.Write("maptool> ");
@@ -402,15 +403,15 @@ try
             if (await Task.WhenAny(input, persistent.Completion) != input)
                 await persistent.Completion;
             var line = await input;
-            if (line is null) break;
-            var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (line is null) return 0;
+            var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length == 0) continue;
             try
             {
                 switch (parts[0].ToLowerInvariant())
                 {
                     case "help" when parts.Length == 1:
-                        Console.WriteLine("help | status | maps | tokens <map-id> | inspect <map-id> <token-id> [token-id ...] | initiative <map-id> | refresh <map-id> | quit"); break;
+                        Console.WriteLine("help | status | maps | tokens <map-id> | inspect <map-id> <token-id> [token-id ...] | initiative <map-id> | refresh <map-id> | move <map-id> <token-id> <x> <y> | set-property <map-id> <token-id> <property-name> <value> | chat <message> | quit"); break;
                     case "status" when parts.Length == 1:
                         Console.WriteLine($"Connected; cache available: {persistent.IsActive}; cached observations may not be fully current."); break;
                     case "maps" when parts.Length == 1:
@@ -428,6 +429,37 @@ try
                     case "refresh" when parts.Length == 2:
                         var comparison = await persistent.RefreshMapAsync(parts[1]);
                         Console.WriteLine($"Authoritative map refresh completed. {comparison}"); break;
+                    case "move" when parts.Length == 5 && int.TryParse(parts[3], out var moveX) && int.TryParse(parts[4], out var moveY):
+                        var move = await persistent.MoveTokenAsync(parts[1], parts[2], moveX, moveY,
+                            async (proposal, token) =>
+                            {
+                                Console.WriteLine($"Map {proposal.MapId}; token {proposal.TokenName} ({proposal.TokenId})");
+                                Console.WriteLine($"Current coordinates: ({proposal.CurrentX}, {proposal.CurrentY}); requested: ({proposal.RequestedX}, {proposal.RequestedY})");
+                                return await ConfirmInteractiveAsync(token);
+                            }, cancelled.Token);
+                        Console.WriteLine(move.Cancelled ? "Move cancelled." :
+                            move.Confirmed ? $"Server confirmed coordinates ({move.ServerX}, {move.ServerY}); command sent: {move.CommandSent}." :
+                            $"Move unconfirmed; latest authoritative coordinates ({move.ServerX}, {move.ServerY}).");
+                        if (!move.Confirmed && !move.Cancelled) return 1;
+                        break;
+                    case "set-property" when parts.Length >= 4:
+                        var property = InteractiveCommandParser.Tail(line, 4);
+                        var changed = await persistent.SetTokenPropertyAsync(parts[1], parts[2], parts[3], property,
+                            async (proposal, token) =>
+                            {
+                                Console.WriteLine($"Map {proposal.MapId}; token {proposal.TokenName} ({proposal.TokenId})");
+                                Console.WriteLine($"Property {proposal.PropertyName}: current {(proposal.CurrentValueExists ? $"<{proposal.CurrentRawValue}>" : "<absent>")}; requested <{proposal.RequestedRawValue}>");
+                                return await ConfirmInteractiveAsync(token);
+                            }, cancelled.Token);
+                        Console.WriteLine(changed.Cancelled ? "Property update cancelled." :
+                            changed.Confirmed ? $"Server confirmed property <{changed.ServerRawValue}>; command sent: {changed.CommandSent}." :
+                            $"Property update unconfirmed; latest authoritative value <{changed.ServerRawValue}>.");
+                        if (!changed.Confirmed && !changed.Cancelled) return 1;
+                        break;
+                    case "chat" when parts.Length >= 2:
+                        await persistent.SendChatAsync(InteractiveCommandParser.Tail(line, 1), cancelled.Token);
+                        Console.WriteLine("GM chat transmitted.");
+                        break;
                     case "quit" when parts.Length == 1: return 0;
                     default: Console.Error.WriteLine("Unknown command or invalid arguments. Type help for usage."); break;
                 }
@@ -454,6 +486,13 @@ catch (Exception e)
 {
     Console.Error.WriteLine(OperationFailureDiagnostics.Describe(e, authenticated, initiativeOperation));
     return 1;
+}
+
+static async Task<bool> ConfirmInteractiveAsync(CancellationToken token)
+{
+    if (!Console.IsInputRedirected) return ReadConfirmation(token);
+    Console.Write("Send this change to MapTool? [y/N] ");
+    return string.Equals(await Console.In.ReadLineAsync(token), "y", StringComparison.OrdinalIgnoreCase);
 }
 
 static void PrintUsage() => Console.Error.WriteLine(

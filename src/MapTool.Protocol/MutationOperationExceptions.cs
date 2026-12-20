@@ -20,3 +20,10 @@ public sealed class InitiativeRefreshTimeoutException : TimeoutException
     internal InitiativeRefreshTimeoutException(TimeSpan timeout)
         : base($"Timed out waiting for authoritative initiative state after {timeout}.") { }
 }
+
+/// <summary>A persistent token mutation may have been sent without confirmed authoritative results.</summary>
+public sealed class TokenMutationUncertainException : IOException
+{
+    internal TokenMutationUncertainException(Exception inner)
+        : base("Token mutation outcome is uncertain. Reconcile authoritative state before retrying.", inner) { }
+}

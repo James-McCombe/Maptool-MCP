@@ -26,12 +26,14 @@ The client targets unmodified MapTool **1.18.9** and currently supports:
   explicit map reconciliation and clean shutdown.
 - Incoming chat content in watch mode, with sender, channel and optional
   recipient metadata plus an inert readable text view of HTML messages.
+- Native outbound GM-channel plain-text chat from the authenticated persistent
+  session, with local transmission status.
 - A confirmed absolute token movement operation. It prompts before sending a
   move and verifies the resulting coordinates through an authoritative map
-  refresh.
+  refresh. Available in standalone and persistent sessions.
 - A confirmed single token property update. It prompts before sending the
   native `setProperty` command and verifies the raw value through an
-  authoritative map refresh.
+  authoritative map refresh. Available in standalone and persistent sessions.
 - A confirmed initiative advancement operation. It sends a native full-list
   `UpdateInitiativeMsg` and verifies the resulting round and active entry from
   an authoritative map refresh.
@@ -904,6 +906,57 @@ Automated verification passed 22 focused cases and all 301 regression tests,
 including the eight new persistent session cases. The Release solution build
 completed with zero warnings or errors and `git diff --check` passed.
 
+## Milestone 6.3a — Persistent token mutations and outbound chat
+
+The interactive session also accepts:
+
+- `move <map-id> <token-id> <x> <y>`
+- `set-property <map-id> <token-id> <property-name> <value>`
+- `chat <message>`
+
+Property values can contain spaces. Omit the value to set an empty string.
+Token changes use native setXY and setProperty commands. The session refreshes
+the map before proposing a change, skips an already satisfied request, and
+rechecks the target after confirmation. It verifies the result against
+authoritative map responses and reconciles the cache. Concurrent refreshes,
+mutations and chat requests are rejected during an outstanding operation.
+Heartbeats and incoming events share the connection and receive loop. An
+interrupted write or verification may leave the outcome uncertain. Reconcile
+before retrying. Native refreshes have no correlation ID or atomic compare-and-set.
+
+Reusable operations on `PersistentMapToolSession` are `MoveTokenAsync`,
+`SetTokenPropertyAsync`, and `SendChatAsync`. Chat uses native channel 2 (GM),
+the authenticated username, no target or transform history, and HTML-escaped
+text. Completion indicates local transmission. The server forwards the supplied
+message to other clients, excluding the origin. Native GUI clients filter GM
+messages locally. This channel is unsuitable for confidential information.
+The server forwards the supplied sender field, so the session supplies its own
+authenticated username. There is no delivery acknowledgement.
+
+The native channel values are 0 (general), 1 (say), 2 (GM), 3 (self),
+4 (group), 5 (whisper), 6 (GM and self), 7 (everyone except self),
+8 (non-GM), and 9 (non-GM except self). Group and whisper carry a target;
+the GUI applies the relevant channel and recipient filtering. The earlier
+observations of channels 8 and 2 therefore represent distinct native channels.
+This milestone preserves existing incoming chat handling.
+
+Verified against the pinned MapTool 1.18.9 source and matching JAR:
+
+- [TextMessage.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/TextMessage.java)
+- [ServerCommandClientImpl.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ServerCommandClientImpl.java)
+- [ServerMessageHandler.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java)
+- [MapTool.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/MapTool.java)
+
+All 309 automated tests passed, with a zero-warning, zero-error Release build.
+Controlled live verification used one authenticated GM session on the disposable
+development campaign. Four token mutations were confirmed by authoritative map
+responses (movement, property change and both restorations), followed by two
+confirmed no-op requests. The final explicit refresh matched the cache. The
+original coordinates and property value were restored. Four GM chat messages
+were transmitted; GUI display was not independently confirmed. The session
+maintained its heartbeat, quit successfully, and closed its TCP connection.
+The test process exited with code zero and the socket was observed in TIME_WAIT.
+
 ## Milestone 6.2 — Interactive read-only commands
 
 Start one authenticated interactive session with:
@@ -925,8 +978,8 @@ map response, reconciles that map in the cache, and reports the field-level
 comparison. Query results are independent; inspection returns complete native
 token DTO copies and reports missing IDs alongside found tokens. Absent
 initiative data remains distinct from an empty initiative list. Interactive
-mode uses the persistent session's single receive loop and heartbeat, and is
-read-only. Existing one-shot and mutation commands remain separate.
+mode uses the persistent session's single receive loop and heartbeat. Existing
+one-shot commands remain available.
 
 Incremental cache coverage remains incomplete, so cached observations can be
 incomplete as well as not fully current. `SetLiveTypingLabelMsg` is a deferred

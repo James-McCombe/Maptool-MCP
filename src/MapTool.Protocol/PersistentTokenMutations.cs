@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+using Maptool;
+using MapTool.Protocol.Snapshots;
+
+namespace MapTool.Protocol;
+
+public sealed partial class PersistentMapToolSession
+{
+    private void BeginMutation()
+    {
+        lock (gate)
+        {
+            EnsureActive();
+            if (pending is not null || mutationActive)
+                throw new InvalidOperationException("Another session operation is outstanding.");
+            mutationActive = true;
+        }
+    }
+
+    private void EndMutation()
+    {
+        lock (gate) mutationActive = false;
+    }
+
+    private Task<MapCacheComparison> RequestAsync(string mapId, Message? command,
+        Action<MapCacheComparison>? onComparison, CancellationToken cancellation)
+    {
+        lock (gate)
+        {
+            EnsureActive();
+            cancellation.ThrowIfCancellationRequested();
+            pending = new RefreshRequest(mapId, new(TaskCreationOptions.RunContinuationsAsynchronously),
+                onComparison, command, cancellation);
+            nextRequest.SetResult(pending);
+            return pending.Result.Task;
+        }
+    }
+
+    private TokenDto? FindToken(string mapId, string tokenId)
+    {
+        lock (gate)
+            return FindMap(mapId).Tokens.FirstOrDefault(t => string.Equals(t.Id, tokenId,
+                StringComparison.OrdinalIgnoreCase))?.Clone();
+    }
+
+    private async Task<TokenDto?> ReadAuthoritativeTokenAsync(string mapId, string tokenId,
+        Message? command, CancellationToken cancellation)
+    {
+        TokenDto? result = null;
+        await RequestAsync(mapId, command, _ => result = FindToken(mapId, tokenId), cancellation);
+        return result;
+    }
+
+    private CampaignStateCache DetachedCache() => new(GetCampaignSnapshot());
+
+    private async Task<TokenDto?> VerifyTokenAsync(string mapId, string tokenId, Message command,
+        Func<TokenDto?, bool> matches, CancellationToken cancellation)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation, token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        cancellation.ThrowIfCancellationRequested();
+        try
+        {
+            var server = await ReadAuthoritativeTokenAsync(mapId, tokenId, command, deadline.Token);
+            while (!matches(server))
+            {
+                try { await Task.Delay(200, deadline.Token); }
+                catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && IsActive)
+                { return server; }
+                server = await ReadAuthoritativeTokenAsync(mapId, tokenId, null, deadline.Token);
+            }
+            return server;
+        }
+        catch (Exception e) when (e is OperationCanceledException or TimeoutException or IOException or InvalidDataException or InvalidOperationException)
+        {
+            throw new TokenMutationUncertainException(e);
+        }
+    }
+    public async Task<TokenMoveResult> MoveTokenAsync(string mapId, string tokenId, int x, int y,
+        Func<TokenMoveConfirmation, CancellationToken, Task<bool>> confirm, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tokenId);
+        ArgumentNullException.ThrowIfNull(confirm);
+        BeginMutation();
+        try
+        {
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
+            lock (gate) mapId = FindMap(mapId).Id;
+            var before = await ReadAuthoritativeTokenAsync(mapId, tokenId, null, cancellation.Token)
+                ?? throw new ArgumentException("The requested token was not present on the selected map.", nameof(tokenId));
+            var request = new TokenMoveConfirmation(mapId, before.Id, before.Name, before.X, before.Y, x, y);
+            bool Matches(TokenDto? t) => t is not null && t.X == x && t.Y == y;
+            if (Matches(before)) return new(DetachedCache(), request, x, y, true, false, false);
+            if (!await confirm(request, cancellation.Token))
+                return new(DetachedCache(), request, before.X, before.Y, false, true, false);
+            var latest = await ReadAuthoritativeTokenAsync(mapId, before.Id, null, cancellation.Token);
+            if (latest is null || latest.X != before.X || latest.Y != before.Y)
+                throw new MutationTargetValidationException("Token coordinates changed during confirmation; no command sent.");
+            var server = await VerifyTokenAsync(mapId, before.Id, TokenMovementCommand.Create(mapId, before.Id, x, y),
+                Matches, cancellation.Token);
+            return new(DetachedCache(), request, server?.X, server?.Y, Matches(server), false, true);
+        }
+        finally { EndMutation(); }
+    }
+
+    public async Task<TokenPropertyResult> SetTokenPropertyAsync(string mapId, string tokenId,
+        string propertyName, string propertyValue, Func<TokenPropertyConfirmation, CancellationToken, Task<bool>> confirm,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tokenId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(propertyName);
+        ArgumentNullException.ThrowIfNull(propertyValue);
+        ArgumentNullException.ThrowIfNull(confirm);
+        BeginMutation();
+        try
+        {
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
+            lock (gate) mapId = FindMap(mapId).Id;
+            var before = await ReadAuthoritativeTokenAsync(mapId, tokenId, null, cancellation.Token)
+                ?? throw new ArgumentException("The requested token was not present on the selected map.", nameof(tokenId));
+            var exists = before.Properties.TryGetValue(propertyName, out var value);
+            var request = new TokenPropertyConfirmation(mapId, before.Id, before.Name, propertyName, exists, value, propertyValue);
+            bool Matches(TokenDto? t) => t is not null && t.Properties.TryGetValue(propertyName, out var v) && v == propertyValue;
+            TokenPropertyResult Result(TokenDto? t, bool cancelled, bool sent)
+            {
+                string? raw = null;
+                var found = t is not null && t.Properties.TryGetValue(propertyName, out raw);
+                return new(DetachedCache(), request, Matches(t), cancelled, sent, found, raw);
+            }
+            if (Matches(before)) return Result(before, false, false);
+            if (!await confirm(request, cancellation.Token)) return Result(before, true, false);
+            var latest = await ReadAuthoritativeTokenAsync(mapId, before.Id, null, cancellation.Token);
+            if (latest is null || latest.Properties.TryGetValue(propertyName, out var current) != exists || current != value)
+                throw new MutationTargetValidationException("Token property changed during confirmation; no command sent.");
+            var server = await VerifyTokenAsync(mapId, before.Id,
+                TokenPropertyCommand.Create(mapId, before.Id, propertyName, propertyValue), Matches, cancellation.Token);
+            return Result(server, false, true);
+        }
+        finally { EndMutation(); }
+    }
+
+    /// <summary>Sends a native GM-channel message. Completion confirms transmission only.</summary>
+    public async Task SendChatAsync(string message, CancellationToken cancellationToken = default)
+    {
+        var command = Chat.OutboundChatMessage.Create(username, message);
+        BeginMutation();
+        try { await RequestAsync(string.Empty, command, null, cancellationToken); }
+        finally { EndMutation(); }
+    }
+}

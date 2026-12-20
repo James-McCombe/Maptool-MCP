@@ -21,6 +21,7 @@ public static class OperationFailureDiagnostics
                     ? "Initiative mutation interrupted during transmission. Delivery of the current frame is uncertain."
                     : "Initiative mutation cancelled before authoritative verification.") +
                 $" Completed local mutation writes: {interrupted.CompletedWrites}. {InitiativeUnverified}",
+            TokenMutationUncertainException => "Token mutation outcome is uncertain. Reconcile authoritative state before retrying.",
             OperationCanceledException => initiativeOperation
                 ? "Initiative operation cancelled before mutation transmission."
                 : "Cancelled.",
