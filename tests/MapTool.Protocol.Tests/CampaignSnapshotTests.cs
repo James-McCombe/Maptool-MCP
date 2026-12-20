@@ -144,6 +144,74 @@ public sealed class CampaignSnapshotTests
         });
     }
 
+    [TestMethod]
+    public async Task ReconciliationComparesInterveningEventsAndRepeatsWithoutMutations()
+    {
+        var campaign = CreateCampaign();
+        var refreshed = campaign.Zones[0].Clone();
+        refreshed.Tokens[0].Properties["HP"] = "12";
+        refreshed.Tokens[0].X = 999;
+        var other = campaign.Zones[1].Clone();
+        other.Name = "Updated other map";
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            await AssertInspectionRequestAsync(frames, token);
+            await frames.WriteAsync(TokenPropertyCommand.Create("map-a", "token-a", "HP", "12").ToByteArray(), token);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = other } }.ToByteArray(), token);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = refreshed } }.ToByteArray(), token);
+            await AssertInspectionRequestAsync(frames, token);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = refreshed } }.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            CampaignStateCache? cache = null;
+            var results = new List<MapCacheComparison>();
+            await new MapToolSession().WatchCampaignAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, initialized => cache = initialized,
+                _ => { }, warning => Assert.Fail(warning),
+                reconciliationMapId: "MAP-A", requestReconciliation: _ => Task.FromResult(results.Count < 2),
+                onComparison: result =>
+                {
+                    results.Add(result);
+                    Assert.AreEqual(refreshed, cache!.Campaign.Zones[0]);
+                    Assert.AreEqual(other, cache.Campaign.Zones[1]);
+                });
+            Assert.AreEqual(2, results.Count);
+            Assert.AreEqual(1, results[0].Differences.Count);
+            Assert.AreEqual("token token-a.x", results[0].Differences[0].Field);
+            Assert.AreEqual(123, results[0].Differences[0].Cached);
+            Assert.AreEqual(999, results[0].Differences[0].Authoritative);
+            Assert.IsTrue(results[1].Matches);
+        });
+    }
+
+    [TestMethod]
+    [DataRow("timeout")]
+    [DataRow("cancel")]
+    [DataRow("disconnect")]
+    public async Task ReconciliationHandlesRefreshFailures(string failure)
+    {
+        using var cancel = new CancellationTokenSource();
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, CreateCampaign(), token);
+            await AssertInspectionRequestAsync(frames, token);
+            if (failure == "disconnect") return;
+            if (failure == "cancel") cancel.Cancel();
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            Task Run() => new MapToolSession().WatchCampaignAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password, _ => { }, _ => { }, _ => { },
+                cancel.Token, TimeSpan.FromSeconds(1), reconciliationMapId: "map-a",
+                requestReconciliation: _ => Task.FromResult(true), onComparison: _ => Assert.Fail("Unexpected comparison."));
+            if (failure == "timeout") await Assert.ThrowsAsync<TimeoutException>(Run);
+            else if (failure == "disconnect") await Assert.ThrowsAsync<MapToolSession.MapToolConnectionLostException>(Run);
+            else await Run();
+        });
+    }
+
     private static Task<TokenInspectionResult> InspectAsync(int port, string[] ids)
         => new MapToolSession().InspectTokensAsync("127.0.0.1", port, "MCP-GM",
             AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", ids, refreshTimeout: TimeSpan.FromSeconds(3));

@@ -17,6 +17,7 @@ var compressedLimitMiB = MapToolMessageLimits.DefaultCompressedBytes / MiB;
 var decompressedLimitMiB = MapToolMessageLimits.DefaultDecompressedBytes / MiB;
 var authOnly = false;
 var watch = false;
+var reconcile = false;
 var verbose = false;
 var inspectTokens = false;
 var tokenIds = new List<string>();
@@ -96,6 +97,7 @@ for (var i = 0; i < args.Length; i++)
         case "--y" when i + 1 < args.Length: hasY = int.TryParse(args[++i], out y); valid &= hasY; break;
         case "--auth-only": authOnly = true; break;
         case "--watch": watch = true; break;
+        case "--reconcile": reconcile = true; watch = true; break;
         case "--verbose": verbose = true; break;
         case "--inspect-tokens": inspectTokens = true; break;
         case "--move-token": moveToken = true; break;
@@ -119,7 +121,7 @@ for (var i = 0; i < args.Length; i++)
         default: valid = false; break;
     }
 }
-if (!valid || (verbose && !watch) || (authOnly && watch) || (new[] { inspectTokens, moveToken, setTokenProperty, advanceInitiative, addToInitiative, removeFromInitiative, setInitiativeValue, sortInitiative, moveInitiativeEntry, setInitiativeHolding }.Count(mode => mode) > 1) ||
+if (!valid || (reconcile && (Console.IsInputRedirected || string.IsNullOrWhiteSpace(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) || (verbose && !watch) || (authOnly && watch) || (new[] { inspectTokens, moveToken, setTokenProperty, advanceInitiative, addToInitiative, removeFromInitiative, setInitiativeValue, sortInitiative, moveInitiativeEntry, setInitiativeHolding }.Count(mode => mode) > 1) ||
     (inspectTokens && (authOnly || watch || string.IsNullOrWhiteSpace(mapId) || tokenIds.Count == 0 ||
         tokenIds.Any(string.IsNullOrWhiteSpace) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
     (sortInitiative && (authOnly || watch || string.IsNullOrWhiteSpace(mapId))) ||
@@ -141,7 +143,7 @@ if (!valid || (verbose && !watch) || (authOnly && watch) || (new[] { inspectToke
     (advanceInitiative && (!string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
     ((addToInitiative || removeFromInitiative || setInitiativeValue) && (hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue)) ||
     ((moveInitiativeEntry || setInitiativeHolding || sortInitiative || advanceInitiative) && (!string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
-    (!inspectTokens && !moveToken && !setTokenProperty && !advanceInitiative && !addToInitiative && !removeFromInitiative && !setInitiativeValue && !sortInitiative && !moveInitiativeEntry && !setInitiativeHolding && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
+    (!reconcile && !inspectTokens && !moveToken && !setTokenProperty && !advanceInitiative && !addToInitiative && !removeFromInitiative && !setInitiativeValue && !sortInitiative && !moveInitiativeEntry && !setInitiativeHolding && (!string.IsNullOrEmpty(mapId) || !string.IsNullOrEmpty(tokenId) || hasX || hasY || !string.IsNullOrEmpty(propertyName) || hasPropertyValue || hasInitiativeValue)) ||
     string.IsNullOrWhiteSpace(host) || port is < 1 or > 65535 || string.IsNullOrWhiteSpace(username) ||
     args.Any(a => a.Any(char.IsControl)))
 {
@@ -378,7 +380,9 @@ try
             {
                 var line = formatter.Format(observation);
                 if (line is not null) Console.WriteLine($"[{DateTimeOffset.Now:HH:mm:ss}] {line}");
-            });
+            }, reconciliationMapId: reconcile ? mapId : null,
+            requestReconciliation: reconcile ? WaitForRefreshKeyAsync : null,
+            onComparison: reconcile ? ReconciliationConsolePrinter.Print : null);
         Console.WriteLine("Watch stopped. Connection closed.");
         return 0;
     }
@@ -402,7 +406,7 @@ catch (Exception e)
 }
 
 static void PrintUsage() => Console.Error.WriteLine(
-    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--max-compressed-mib <1-256>] [--max-decompressed-mib <1-256>] [--auth-only | --watch [--verbose] | --inspect-tokens --map-id <id> --token-id <id> [--token-id <id> ...] | --advance-initiative --map-id <id> | --sort-initiative --map-id <id> [--sort-direction descending|ascending] | --move-initiative-entry --map-id <id> --entry-index <index> --direction up|down | --set-initiative-holding --map-id <id> --entry-index <index> --holding true|false | --add-to-initiative --map-id <id> --token-id <id> --initiative-value <value> | --set-initiative-value --map-id <id> --token-id <id> --initiative-value <value> | --remove-from-initiative --map-id <id> --token-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
+    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--snapshot-timeout <seconds>] [--max-compressed-mib <1-256>] [--max-decompressed-mib <1-256>] [--auth-only | --watch [--verbose] | --reconcile --map-id <id> [--verbose] | --inspect-tokens --map-id <id> --token-id <id> [--token-id <id> ...] | --advance-initiative --map-id <id> | --sort-initiative --map-id <id> [--sort-direction descending|ascending] | --move-initiative-entry --map-id <id> --entry-index <index> --direction up|down | --set-initiative-holding --map-id <id> --entry-index <index> --holding true|false | --add-to-initiative --map-id <id> --token-id <id> --initiative-value <value> | --set-initiative-value --map-id <id> --token-id <id> --initiative-value <value> | --remove-from-initiative --map-id <id> --token-id <id> | --move-token --map-id <id> --token-id <id> --x <int> --y <int> | --set-token-property --map-id <id> --token-id <id> --property-name <name> --property-value <value>]\n" +
     "Set MAPTOOL_GM_PASSWORD in the process environment or enter the GM password interactively. Snapshot mode is default; --auth-only preserves authentication mode; --watch monitors supported changes; mutation modes request confirmation then verify authoritative server state.");
 
 static string ReadPassword(CancellationToken cancellationToken)
@@ -501,5 +505,21 @@ static void PrintInitiativeState(string label, InitiativeListDto state, string? 
         var entry = state.Tokens[i];
         var name = tokenNames.TryGetValue(entry.TokenId, out var tokenName) ? tokenName : entry.TokenId;
         Console.WriteLine($"  {(i == state.Current ? "*" : " ")} {i}: {name} (ID: {entry.TokenId}), value {(entry.State is null ? "<unset>" : $"<{entry.State}>")}, holding {entry.Holding}");
+    }
+}
+
+static async Task<bool> WaitForRefreshKeyAsync(CancellationToken cancellationToken)
+{
+    Console.WriteLine("Press R to compare and refresh the selected map, Q to disconnect.");
+    while (true)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Console.KeyAvailable)
+        {
+            var key = Console.ReadKey(intercept: true).Key;
+            if (key == ConsoleKey.R) return true;
+            if (key == ConsoleKey.Q) return false;
+        }
+        await Task.Delay(100, cancellationToken);
     }
 }

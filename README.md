@@ -845,6 +845,97 @@ Restore Mage's value to `13.11` with:
 dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --set-initiative-value --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id E5F2BCD093844F008CCA6A2EF16FA665 --initiative-value 13.11
 ```
 
+## Milestone 5.4 — Cache reconciliation diagnostic
+
+Use an interactive PowerShell terminal from the repository root. Obtain the
+map ID from the initial snapshot (use the existing GM password environment
+variable or masked prompt).
+
+```powershell
+dotnet run --project .\src\MapTool.Console --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-Reconcile --snapshot-timeout 60
+$mapId = Read-Host "Map ID from the snapshot"
+dotnet run --project .\src\MapTool.Console --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-Reconcile --snapshot-timeout 60 --reconcile --map-id $mapId
+```
+
+After the initial snapshot, press R to compare and refresh the selected map.
+Perform representative movement, attacks, damage, initiative advancement,
+token creation/removal and selected token edits in the native MapTool client.
+Wait for incoming observations, then press R again. Repeat for individual
+actions or a sequence of gameplay actions. Q disconnects while awaiting
+input, and Ctrl+C cancels at any time. The snapshot timeout also bounds each
+refresh. Normal watch observations and chat continue during the diagnostic.
+Append `--verbose` for verbose watch observations.
+
+The diagnostic sends one native GetZoneMsg per request, accepts the first
+matching PutZoneMsg and compares the cached zone immediately before applying
+that response through the existing cache replacement mechanism. Unrelated
+zones and intervening events are processed normally. Repeated comparisons
+use the reconciled cache as their baseline. It sends only read-only map
+requests and normal authentication/heartbeat traffic.
+
+The comparison covers known stored zone and token protobuf fields at the
+field level, with token identity matched by ID, individual raw property
+and state/bar keys, position including previous coordinates, classification,
+layer, ownership, visibility, sight, terrain modifiers, and initiative
+metadata and ordered entries (including repeated occurrences). Raw values
+are compared directly, preserving missing and empty values where represented
+by the schema. Owner and ignored-terrain collections and token membership
+are compared without regard to order. Protobuf maps use key/value equality.
+Other nested DTOs are compared as complete values; ordering within nested
+repeated fields remains significant and may require interpretation during
+live validation. Unknown protobuf fields, campaign-level fields outside
+the selected zone, transient movement previews, chat, external assets and
+framework interpretations are outside the comparison.
+
+Differences are labelled according to current incremental handler coverage.
+A field with no incremental handler can still be refreshed through complete
+token or map replacements. Large values are summarized in the console but
+retained in the comparison result. For example (illustrative synthetic data):
+
+```text
+Map map-a: 2 differences; authoritative map reconciled.
+  token token-a.x (tracked): "123" -> "999"
+  token token-a.gm_name (no incremental handler): <absent> -> "GM"
+```
+
+Responses have no native request correlation ID or revision number, so an
+unsolicited same-map PutZoneMsg can be indistinguishable from the requested
+response. Only one refresh is outstanding. The comparison is against the
+cache as of response processing, including intervening incoming events.
+Concurrent gameplay can produce apparent mismatches or obscure a gap;
+there is no atomic server snapshot or synchronization barrier. A timeout,
+connection loss or removal of the selected map during refresh terminates
+the diagnostic. Compare again after quiet periods when investigating gaps.
+Existing pinned upstream GetZoneMsg/PutZoneMsg behavior and limitations are
+documented in the token inspection section above.
+
+Owner live validation passed against the PF2E development campaign. Five
+authoritative refreshes completed within one authenticated connection:
+the initial baseline reported zero differences; initiative advancement,
+movement, Haste and active effects reported three; movement, attacks and
+damage reported three; creature death and initiative removal reported zero;
+and token editing, initiative changes and token deletion reported zero.
+All six reported differences involved fields without incremental handlers:
+notes, gm_notes and gm_name. For both Watchmage and Goblin Chef, the values
+differed only between absent and empty string representations. The exact
+cause is unverified, and the owner accepted these metadata differences as
+non-blocking. No tracked gameplay-field discrepancies were reported.
+
+Live observations confirmed committed movement including negative
+coordinates, spell effects and large raw property changes, damage and
+intermediate temporary HP updates, initiative advancement and removal,
+creature death, token editing and deletion, repeated authoritative refreshes
+within one authenticated connection, and clean disconnection. The results
+support maintaining a working cache through native incoming events, fetching
+authoritative map state when needed, comparing and reconciling that cache,
+preserving complete underlying state, and leaving game-specific mechanics to
+the existing MapTool framework. No incremental handlers are planned solely
+to eliminate the observed metadata representation differences.
+
+Token creation, deliberate changes to populated GM metadata and consecutive
+refreshes without intervening gameplay were not explicitly demonstrated.
+They remain additional validation opportunities, not completion blockers.
+
 ## Development roadmap
 
 1. Continue testing the native protocol library against the pinned MapTool

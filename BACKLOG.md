@@ -64,7 +64,18 @@ Holding, Delay and Ready mechanics should be interpreted by the game-system laye
   warnings or errors and a clean diff check. Owner live validation passed in
   both modes against the PF2E development campaign, including sustained watch
   and clean Ctrl+C disconnection.
-- [ ] Milestone 5.4 - Pending owner-approved scope.
+- [x] Milestone 5.4 - Cache reconciliation diagnostic and owner live
+  validation complete against the PF2E development campaign. Five
+  authoritative map refreshes were completed within one authenticated
+  connection. No discrepancies were reported in tracked gameplay fields.
+  Six reported differences were limited to notes, gm_notes and gm_name,
+  each absent versus empty string for Watchmage and Goblin Chef; the cause
+  is unverified and accepted as non-blocking. Token creation, deliberate
+  changes to populated GM metadata, and consecutive refreshes without
+  intervening gameplay remain validation opportunities, not blockers.
+  Retain the hybrid event-maintained cache and authoritative refresh,
+  comparison and reconciliation approach; do not add incremental handlers
+  solely to eliminate these metadata representation differences.
 
 - [ ] Investigate native chat channel semantics before adding channel filtering or duplicate-message suppression. Manual PF2E observation received identical combat cards and damage announcements on channels 8 and 2. Preserve both until channel meaning is confirmed.
 - [x] Improve watch diagnostics for large property values and assignments where the displayed value did not change (Milestone 5.3; owner live validation passed).
