@@ -1,5 +1,19 @@
 # Architecture
 
+## Product definition
+
+This project is a **customized, headless MapTool client with extensible
+features exposed through an API, designed to enable AI-assisted interaction
+and control of MapTool**. It is intended to behave conceptually like a normal
+MapTool client without requiring a graphical interface. MapTool remains
+authoritative for campaign state and execution. MapTool MCP is the initial
+integration interface, not the identity or limit of the product.
+
+The client implements operations and maintains operational state. Interfaces
+expose client capabilities to AI applications and other consumers. AI
+consumers choose and request operations, retrieve focused information,
+interpret results and make decisions.
+
 Established decisions and design rationale. Mandatory development constraints remain in [AGENTS.md](../AGENTS.md). See [PROTOCOL.md](PROTOCOL.md) for native behaviour and [ROADMAP.md](ROADMAP.md) for future proposals.
 
 ## Components and boundaries
@@ -19,9 +33,36 @@ load or launch the MapTool JAR, initialize its graphical interface, or request
 image assets. Campaign state is held in memory; there is no database or
 persistent cache.
 
-The native protocol library is kept separate from MCP and game-system-specific
-functionality. Future MCP tools should build on this library rather than make
-the protocol layer depend on a particular game system or agent framework.
+The headless MapTool client maintains authenticated persistent connections,
+monitors incoming events, caches the working campaign and token state, performs
+authoritative refresh and reconciliation, and exposes native operations and
+focused procedural queries. It can retrieve detailed native objects and
+framework information on demand when the protocol supports it. The cache holds
+operational state needed for efficient interaction. It is not a duplicate
+database of every native object.
+
+The underlying client functionality remains independent of MCP transport as
+practical. MCP is the initial interface through which AI applications discover
+and invoke capabilities. Other applications and interfaces may consume the
+same functionality in the future. This decision does not establish a new API
+abstraction or implementation requirement.
+
+AI applications should use focused queries and documented interfaces to
+retrieve the information needed for a decision. They do not need to understand
+protobuf messages, native protocol details or complete campaign JSON. The
+client knows the campaign. The API exposes its capabilities. The AI decides
+what to do with them.
+
+The native protocol library and client remain independent of MCP and
+game-system-specific functionality. MapTool remains authoritative for
+mechanics and execution. Specialized integrations can interpret ruleset data.
+Existing MapTool frameworks should execute their established mechanics where
+possible. For example, PF2E MTLib already handles attack rolls, damage,
+critical damage and resistance calculations. The project should not duplicate
+those mechanics in a new rules engine.
+
+Robo-GM is an eventual AI consumer of the client, alongside other AI assistants
+and applications. It is not the headless client itself.
 
 ## Campaign state and information retrieval
 
@@ -29,7 +70,7 @@ The headless client maintains its working campaign state from incoming native
 events and reconciles it with authoritative MapTool refreshes as needed,
 independently of AI activity or conversation history. The client is the
 custodian of this in-memory state; the AI requests current information when it
-needs it and reasons over the returned information. MCP capabilities should
+needs it and reasons over the returned information. Client interfaces should
 support efficient discovery and selective inspection while retaining access to
 complete native objects when explicitly requested. This can reduce unnecessary
 duplication of large objects in AI context. Protocol diagnostics and MCP

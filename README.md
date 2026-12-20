@@ -1,12 +1,14 @@
 # MapTool MCP
 
-An independent community project exploring a native, headless client for
-MapTool and a future Model Context Protocol (MCP) interface. The goal is to let
-AI agents interact with a MapTool campaign as independent multiplayer clients,
-without screenshots or UI automation.
+A customized, headless MapTool client with extensible features exposed through
+an API, designed to enable AI-assisted interaction and control of MapTool. The
+client is intended to behave conceptually like a normal MapTool client without
+requiring a graphical interface. MapTool remains authoritative for campaign
+state and execution. MapTool MCP is the initial integration interface, not the
+full identity of the product.
 
-**The native MapTool protocol client is functional. The MCP interface is still
-under development and is not included yet.** This project is not affiliated
+**The native MapTool client and console are functional. An MCP interface is a
+future integration and is not included yet.** This project is not affiliated
 with, endorsed by, or an official product of RPTools. MapTool is maintained by
 RPTools; see the official [MapTool repository](https://github.com/RPTools/maptool).
 
@@ -49,19 +51,35 @@ The client targets unmodified MapTool **1.18.9** and currently supports:
   the authoritative list.
 - Authentication-only mode for handshake checks.
 
-Watch cache coverage is incomplete. Unsupported message types are logged. The MCP interface, pathfinding and game-system-specific mechanics are future work. See [native protocol behaviour](docs/PROTOCOL.md) for supported updates and limitations.
+Watch cache coverage is incomplete. Unsupported message types are logged.
+Detailed native objects can be retrieved through supported inspection and
+refresh operations. Framework and add-on discovery, macro discovery and
+execution, MCP capability discovery, pathfinding and game-system-specific
+interpretation remain future work. See [native protocol behaviour](docs/PROTOCOL.md)
+for supported retrieval and its limitations.
 
 ## Project direction
 
-The long-term objective is a game-system-agnostic MCP integration that allows
-AI agents to join MapTool as independent multiplayer clients. Potential uses
-include an assistant or autonomous game master, AI-controlled player
-characters, campaign and encounter construction, and connections to external
-game-rules or campaign-memory MCP servers.
+The headless client maintains the working campaign state needed for efficient
+interaction. AI consumers ask focused procedural questions and retrieve the
+information needed for decisions. Complete native objects remain available
+when explicitly requested and supported. Consumers do not need to receive or
+retain the entire campaign state. Diagnostic logging remains independent of
+information returned through an AI interface.
 
-The native protocol library is kept separate from MCP and game-system-specific
-functionality. Future MCP tools should build on this library rather than make
-the protocol layer depend on a particular game system or agent framework.
+The client implements capabilities and the API exposes them. Capability
+discovery describes available operations, arguments, results, permissions and
+limitations. AI skills teach models when and how to combine available
+capabilities. Progressive discovery avoids loading the complete registry into
+every AI context. Skills should reference available capabilities rather than
+reproduce their implementations. These capabilities and skills are future work
+requiring separate owner approval. See [architecture decisions](docs/ARCHITECTURE.md)
+and the [roadmap](docs/ROADMAP.md).
+
+The core client remains game-system independent. Specialized integrations can
+interpret ruleset-specific information, while existing MapTool frameworks
+continue executing their established mechanics wherever possible. Robo-GM is
+one eventual AI consumer alongside other assistants and applications.
 
 ## Architecture
 

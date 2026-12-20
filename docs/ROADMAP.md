@@ -4,7 +4,12 @@ Future directions and exploratory ideas require separate owner approval before i
 
 ## Project Vision
 
-Develop an independent, headless MapTool client and MCP integration that enables AI-assisted tabletop roleplaying.
+Develop a customized, headless MapTool client with extensible features exposed
+through an API, designed to enable AI-assisted interaction and control of
+MapTool. The client should conceptually behave like a normal MapTool client
+without a graphical interface. MapTool remains authoritative for campaign state
+and execution. MapTool MCP is the initial integration interface, not the full
+identity of the product.
 
 The long-term objective is to allow a human GM to participate as a player while an AI GM manages encounters, NPCs, narrative and game mechanics under human supervision.
 
@@ -17,6 +22,32 @@ The long-term objective is to allow a human GM to participate as a player while 
 5. **Virtual GM:** Run prepared adventures, encounters, NPC interactions and campaign narrative.
 
 Each stage should provide independently useful functionality.
+
+## Near-term Client Priorities
+
+The natural development direction, subject to separate owner approval, is:
+
+1. Macro discovery.
+2. Macro inspection.
+3. Macro execution and authoritative verification.
+4. Additional focused queries and operations as requirements emerge.
+5. Capability discovery and registry.
+6. Reusable AI skills and specialized integrations.
+
+These are roadmap priorities and do not authorize implementation. The next
+implementation milestone has not been approved.
+
+The headless client implements operations and maintains the working campaign
+state needed for efficient interaction. Interfaces expose these capabilities.
+AI consumers retrieve focused information and make decisions. Complete native
+objects can be retrieved on demand when supported. Consumers need not receive
+or retain the full campaign state. Diagnostic logging remains independent from
+information returned through AI interfaces.
+
+The client remains independent of MCP transport as practical. MCP is its initial
+AI integration interface. Other applications may eventually use the same client
+functionality. This direction does not require a new API abstraction. Robo-GM
+is an eventual AI consumer, not the headless client itself.
 
 ## Integration direction
 
@@ -235,6 +266,11 @@ uncertain outcomes. Prefer game-system-independent primitives where practical.
 ### Capability Discovery and Registry (Future proposal)
 
 This proposal requires separate owner approval before implementation. The
+client implements capabilities, the API exposes them, capability discovery
+describes operations and their contracts, and AI skills teach models how to
+combine available capabilities. Prefer progressive discovery over loading the
+entire registry into every AI context. Skills should reference real available
+capabilities rather than restate their implementation. The
 proposed MapTool MCP builds on the connected, headless MapTool client, which
 maintains the operational campaign state needed for efficient interaction.
 Through its authenticated connection it can retrieve detailed native objects
