@@ -19,6 +19,43 @@ public class NativeAdapterProcessTests
     }
 
     [TestMethod]
+    public async Task SelectionRequestsUseExistingCorrelationAndEvents()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var changes = new List<JsonElement>();
+        await using var adapter = new NativeAdapterProcess(Fixture("""
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            $map = ''
+            $ids = @()
+            while ($line = [Console]::ReadLine()) {
+              $request = $line | ConvertFrom-Json
+              switch ($request.operation) {
+                'set_current_map' { $map = $request.parameters.mapId }
+                'select_tokens' { $ids = @($request.parameters.tokenIds) }
+                'clear_selection' { $ids = @() }
+              }
+              $state = @{mapId=$map;tokenIds=$ids}
+              if ($request.operation -in @('set_current_map','select_tokens','clear_selection')) {
+                [Console]::WriteLine((@{event='selection_changed';data=$state;version=1} | ConvertTo-Json -Compress -Depth 4))
+              }
+              [Console]::WriteLine((@{id=$request.id;success=$true;result=$state} | ConvertTo-Json -Compress -Depth 4))
+              if ($request.operation -eq 'shutdown') { break }
+            }
+            """), e => { if (e.GetProperty("event").GetString() == "selection_changed") changes.Add(e.GetProperty("data")); });
+        await adapter.Ready.WaitAsync(deadline.Token);
+        Assert.AreEqual("", (await adapter.GetCurrentMapAsync(deadline.Token)).GetProperty("result").GetProperty("mapId").GetString());
+        await adapter.SetCurrentMapAsync("map", deadline.Token);
+        var selected = await adapter.SelectTokensAsync("map", ["one", "two"], deadline.Token);
+        Assert.AreEqual(2, selected.GetProperty("result").GetProperty("tokenIds").GetArrayLength());
+        var query = await adapter.GetSelectedTokensAsync(deadline.Token);
+        Assert.AreEqual(2, query.GetProperty("result").GetProperty("tokenIds").GetArrayLength());
+        await adapter.ClearSelectionAsync(deadline.Token);
+        await adapter.ShutdownAsync(deadline.Token);
+        Assert.AreEqual(3, changes.Count);
+        Assert.AreEqual(0, changes[2].GetProperty("tokenIds").GetArrayLength());
+    }
+
+    [TestMethod]
     public async Task CorrelatesConcurrentAndSequentialRequestsAndDeliversEvents()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));

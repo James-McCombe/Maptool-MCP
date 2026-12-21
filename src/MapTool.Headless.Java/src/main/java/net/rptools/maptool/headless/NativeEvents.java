@@ -50,6 +50,7 @@ public final class NativeEvents {
             if (StageOne.failure.get() != null || StageOne.stopping.getCount() == 0) return;
             try {
                 apply(client, message);
+                NativeAdapter.selection.reconcile(client);
             } catch (RuntimeException | LinkageError error) {
                 StageOne.fail("Native event failed: " + message.getMessageTypeCase()
                         + " (" + error.getClass().getSimpleName() + ")");

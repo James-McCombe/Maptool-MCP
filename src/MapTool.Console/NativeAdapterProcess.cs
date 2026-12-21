@@ -114,6 +114,30 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
         finally { pending.TryRemove(id, out _); }
     }
 
+    public Task<JsonElement> GetCurrentMapAsync(CancellationToken cancellationToken)
+        => RequestAsync("get_current_map", null, cancellationToken);
+
+    public Task<JsonElement> SetCurrentMapAsync(string mapId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
+        return RequestAsync("set_current_map", new { mapId }, cancellationToken);
+    }
+
+    public Task<JsonElement> GetSelectedTokensAsync(CancellationToken cancellationToken)
+        => RequestAsync("get_selected_tokens", null, cancellationToken);
+
+    public Task<JsonElement> SelectTokensAsync(string mapId, IEnumerable<string> tokenIds, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mapId);
+        ArgumentNullException.ThrowIfNull(tokenIds);
+        var ids = tokenIds.ToArray();
+        if (ids.Any(string.IsNullOrWhiteSpace)) throw new ArgumentException("Invalid token identifier.", nameof(tokenIds));
+        return RequestAsync("select_tokens", new { mapId, tokenIds = ids }, cancellationToken);
+    }
+
+    public Task<JsonElement> ClearSelectionAsync(CancellationToken cancellationToken)
+        => RequestAsync("clear_selection", null, cancellationToken);
+
     public async Task ShutdownAsync(CancellationToken cancellationToken)
     {
         var response = await RequestAsync("shutdown", null, cancellationToken);

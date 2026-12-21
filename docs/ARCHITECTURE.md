@@ -207,3 +207,23 @@ must be assessed against persistence, native transmission visibility,
 confidentiality, human inspection and override requirements before selection.
 Do not assume token UI visibility provides a confidentiality boundary or
 choose property names/schema before that investigation.
+
+## Native client map and selection context (7.2f)
+
+The Java adapter owns a current native Zone and lazily constructs one native
+SelectionModel per visited Zone instance, on the same EDT as campaign updates
+and IPC requests. It initializes the current map from the campaign landing map
+or the first available map. Switching maps preserves each surviving zone's
+selection. A removed current map leaves an empty context; a replaced zone
+gets a fresh model, and replacing the campaign reinitializes the context.
+Token IDs remain selected across token updates with the same ID and are
+removed when the native token disappears.
+
+C# requests the current context and selection via correlated JSON IPC. The
+adapter publishes selection_changed with mapId and tokenIds using the native
+SelectionChanged event and context reconciliation. Selections are local to
+this process and are not transmitted as campaign mutations. Map switching
+uses the native Zone identity without constructing a ZoneRenderer or sending
+player map-readiness messages. The adapter's GM-only selection path uses a
+small pinned source overlay to avoid a renderer-dependent visibility check
+when native ownership already guarantees selection eligibility.

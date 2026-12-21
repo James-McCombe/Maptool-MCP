@@ -46,6 +46,7 @@ public final class StageOneTests {
             check(NativeAdapter.status(client).get("connected").equals(false), "IPC disconnected status");
             rejects(() -> NativeAdapter.execute(client, "unknown", parameters));
             if (args.length == 0) eventTests(client);
+            else if (args[0].equals("selection")) { selectionTests(client); System.out.println("PASS native selection"); }
             else terminalEventTest(client, args[0]);
             check(Window.getWindows().length == 0, "no windows");
         } finally {
@@ -54,6 +55,73 @@ public final class StageOneTests {
         check(client.getState() == MapToolClient.State.Closed, "closed state");
         check(!client.getConnection().isAlive(), "closed transport");
         System.out.println("PASS configuration, native initialization, campaign dispatch, no windows, shutdown");
+    }
+
+    private static void selectionTests(MapToolClient client) throws Exception {
+        var output = new java.io.StringWriter();
+        var protocol = NativeAdapter.class.getDeclaredField("protocol");
+        protocol.setAccessible(true);
+        protocol.set(null, new java.io.PrintWriter(output));
+        EventQueue.invokeAndWait(() -> {
+            client.getPlayer().setRole(net.rptools.maptool.model.player.Player.Role.GM);
+            var campaign = new Campaign();
+            var zone = new Zone();
+            zone.setGrid(new SquareGrid());
+            zone.setHasFog(true);
+            var first = new Token();
+            var second = new Token();
+            zone.putToken(first);
+            zone.putToken(second);
+            campaign.putZone(zone);
+            var other = new Zone();
+            campaign.putZone(other);
+            client.setCampaign(campaign);
+            var params = new com.google.gson.JsonObject();
+            params.addProperty("mapId", zone.getId().toString());
+            NativeAdapter.execute(client, "set_current_map", params);
+            var ids = new com.google.gson.JsonArray();
+            ids.add(first.getId().toString());
+            ids.add(second.getId().toString());
+            ids.add(first.getId().toString());
+            params.add("tokenIds", ids);
+            var result = (Map<?, ?>) NativeAdapter.execute(client, "select_tokens", params);
+            check(((java.util.List<?>) result.get("tokenIds")).size() == 2, "native multi selection with fog and duplicates");
+            check(output.toString().lines().map(com.google.gson.JsonParser::parseString)
+                    .map(com.google.gson.JsonElement::getAsJsonObject)
+                    .anyMatch(e -> e.get("event").getAsString().equals("selection_changed")
+                            && e.getAsJsonObject("data").getAsJsonArray("tokenIds").size() == 2),
+                    "native selection notification" );
+            var otherParams = new com.google.gson.JsonObject();
+            otherParams.addProperty("mapId", other.getId().toString());
+            result = (Map<?, ?>) NativeAdapter.execute(client, "set_current_map", otherParams);
+            check(result.get("mapId").equals(other.getId().toString()), "map context changed");
+            check(((java.util.List<?>) result.get("tokenIds")).isEmpty(), "map-local selection");
+            result = (Map<?, ?>) NativeAdapter.execute(client, "set_current_map", params);
+            check(((java.util.List<?>) result.get("tokenIds")).size() == 2, "previous map selection restored");
+            var independent = new net.rptools.maptool.client.ui.zone.SelectionModel(zone);
+            check(independent.getSelectedTokenIds().isEmpty(), "independent model");
+            zone.putToken(Token.fromDto(second.toDto()));
+            result = (Map<?, ?>) NativeAdapter.execute(client, "get_selected_tokens", params);
+            check(((java.util.List<?>) result.get("tokenIds")).size() == 2, "token replacement retains identity");
+            zone.removeTokens(java.util.List.of(first.getId()));
+            result = (Map<?, ?>) NativeAdapter.execute(client, "get_selected_tokens", params);
+            check(((java.util.List<?>) result.get("tokenIds")).size() == 1, "deleted selection invalidated");
+            ids.add(new GUID().toString());
+            rejects(() -> NativeAdapter.execute(client, "select_tokens", params));
+            result = (Map<?, ?>) NativeAdapter.execute(client, "clear_selection", params);
+            check(((java.util.List<?>) result.get("tokenIds")).isEmpty(), "clear selection");
+            ids = new com.google.gson.JsonArray();
+            ids.add(second.getId().toString());
+            params.add("tokenIds", ids);
+            NativeAdapter.execute(client, "select_tokens", params);
+            campaign.removeZone(zone.getId());
+            result = (Map<?, ?>) NativeAdapter.execute(client, "get_current_map", params);
+            check(result.get("mapId").equals(""), "removed current map");
+            rejects(() -> NativeAdapter.execute(client, "set_current_map", params));
+            client.setCampaign(new Campaign());
+            result = (Map<?, ?>) NativeAdapter.execute(client, "get_selected_tokens", params);
+            check(((java.util.List<?>) result.get("tokenIds")).isEmpty(), "campaign replaced");
+        });
     }
 
     private static void eventTests(MapToolClient client) throws Exception {

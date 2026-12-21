@@ -1104,3 +1104,31 @@ invalid message or unsupported state-changing event remains terminal.
 Native no-op cases such as a late grid update during map removal are preserved.
 A new adapter session obtains a full campaign snapshot. There is no automatic
 reconnection or independent Java campaign cache.
+
+## Native selection IPC (7.2f)
+
+| Request | Parameters |
+| --- | --- |
+| get_current_map | none |
+| set_current_map | mapId |
+| get_selected_tokens | none |
+| select_tokens | mapId, tokenIds array |
+| clear_selection | none |
+
+All five operations return a result with mapId and tokenIds; an empty mapId
+means there is no current map. list_maps supplies the available map IDs.
+select_tokens requires the specified map to be current and validates every
+requested token before calling SelectionModel.replaceSelection. Duplicate
+IDs collapse naturally in the native set; an empty array clears it. The
+adapter returns invalid_request for invalid or unavailable IDs, and
+state_unavailable during map reconciliation. The native model publishes
+SelectionModel.SelectionChanged through MapToolEventBus, which the adapter
+bridges to selection_changed. The IPC token ID array is sorted for stable
+output; native selection has no inherent order.
+
+The stock TokenSelectionFunctions delegates to SelectionModel and the stock
+MapFunctions.setCurrentMap calls MapToolFrame.setCurrentZoneRenderer. The
+latter requires rendering and GUI resources. The adapter instead binds the
+native SelectionModel to the authoritative current Zone. There is no native
+selection wire message. See the pinned selection sources linked above and
+[the investigation](HEADLESS-RUNTIME-INVESTIGATION.md).

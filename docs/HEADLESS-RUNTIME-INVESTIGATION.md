@@ -623,3 +623,37 @@ normal console exit and transport disconnection. The final 60-second run
 preceded the last narrow native-equivalent missing-map no-op adjustments,
 which were verified in Java fixtures. No new test token or map creation,
 removal, or remote roster departure was observed in the live windows.
+
+## Milestone 7.2f - Native map and selection context
+
+SelectionModel's constructor only stores the Zone. Its replaceSelection,
+removeTokensFromSelection and getSelectedTokenIds methods can operate in
+headless mode, with one qualification: isSelectable calls Zone.isTokenVisible,
+which calls MapTool.getFrame().getZoneRenderer(this).getPlayerView() when fog
+is present. AppUtil.playerOwns returns true for a GM, so checking native
+ownership first in the headless overlay preserves the native eligibility
+result without needing that GUI dependency. The original application JAR is
+used with the existing classpath overlay mechanism.
+
+The native event bus dispatches SelectionChanged synchronously. The adapter
+serializes requests and reconciles selection after authoritative campaign
+messages on the EDT. The current map and per-zone SelectionModel instances
+are Java process-local. MapFunctions.setCurrentMap and TokenSelectionFunctions
+require the stock frame/current renderer; their underlying model operations
+provide the display-free implementation boundary. The adapter does not invoke
+the MTScript functions or publish renderer lifecycle/readiness events.
+
+Source evidence at pinned revision 0016acbddd8958a588caa0c8faaee862420251e9:
+client/ui/zone/SelectionModel.java, client/functions/TokenSelectionFunctions.java,
+client/functions/MapFunctions.java, client/ui/MapToolFrame.java,
+client/AppUtil.java, model/Zone.java, and events/MapToolEventBus.java.
+
+Live verification used the authorized development campaign with two maps.
+The adapter switched to the alternate map and back, selected Goblin Pyro,
+selected Goblin Chef and Goblin Commando together, and cleared selection.
+Follow-up IPC queries confirmed membership at each step. Six selection events
+and one heartbeat were observed, campaign queries succeeded, and native status
+reported connected with zero windows. The owner confirmed that the human GM's
+map and selection remained unchanged throughout the test. Live campaign
+mutations were outside this test; incremental event synchronization remains
+covered by the existing native Java regression scenarios.

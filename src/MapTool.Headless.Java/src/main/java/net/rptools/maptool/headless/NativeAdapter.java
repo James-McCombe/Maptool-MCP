@@ -18,6 +18,7 @@ public final class NativeAdapter {
     private static final Gson gson = new Gson();
     private static PrintWriter protocol;
     private static volatile boolean ready;
+    static final NativeSelection selection = new NativeSelection();
     private static final BlockingQueue<String> requests = new LinkedBlockingQueue<>();
 
     public static void main(String[] args) {
@@ -141,6 +142,7 @@ public final class NativeAdapter {
         if (NativeEvents.synchronizing() && !Set.of("get_status", "get_runtime_info", "shutdown").contains(operation))
             throw new IllegalStateException("Map reconciliation pending");
         return switch (operation) {
+            case "get_current_map", "set_current_map", "get_selected_tokens", "select_tokens", "clear_selection" -> selection.execute(client, operation, parameters);
             case "get_status" -> status(client);
             case "get_campaign_info" -> campaign(client);
             case "get_runtime_info" -> Map.of("mapToolVersion", MapTool.getVersion().toString(),

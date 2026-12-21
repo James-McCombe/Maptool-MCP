@@ -296,3 +296,16 @@
          putToken(tok);
        }
      } else {
+--- a/net/rptools/maptool/client/ui/zone/SelectionModel.java
++++ b/net/rptools/maptool/client/ui/zone/SelectionModel.java
+@@ -131,6 +131,10 @@
+     if (token == null) {
+       return false; // doesn't exist
+     }
++    // GM ownership already guarantees eligibility; avoid renderer-dependent fog checks.
++    if (Boolean.getBoolean("maptool.stageOne") && AppUtil.playerOwns(token)) {
++      return true;
++    }
+     if (!zone.isTokenVisible(token)) {
+       return AppUtil.playerOwns(token); // can't own or see
+     }

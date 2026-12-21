@@ -162,8 +162,11 @@ The persistent bidirectional session and distinction between movement previews a
 - [x] 7.2d: persistent Java process, correlated NDJSON, read-only native queries, asynchronous event delivery and single-connection live validation.
 - [x] 7.2d owner review approved native incremental campaign event synchronization (7.2e).
 - [x] 7.2e implementation: native campaign/map/token and initiative updates, compact IPC notifications, focused token and initiative queries, and targeted map reconciliation.
-- [ ] 7.2e owner acceptance: review automated and live evidence and remaining native event limitations.
-- [ ] Approve native client map context and selection work.
+- [x] 7.2e owner acceptance: approved 7.2f native map and selection scope.
+- [x] 7.2f implementation: native per-map SelectionModel, independent map context, correlated selection requests and native selection events.
+- [x] 7.2f live selection validation: verified map switching, single/multiple selection, clearing and owner-observed GUI independence.
+- [ ] 7.2f owner acceptance: review the completed milestone before macro execution.
+- [x] Approve native client map context and selection work.
 - [ ] Implement and test an authorized harmless macro in an independent native GM execution context, verifying token selection, native output and independence from the human GM's selection. Test macro creation/modification requires owner authorization.
 - [ ] Execution API, authorization, result handling, console and further live validation remain pending an approved implementation design. See [Phase A](docs/PROTOCOL.md#native-macro-execution-investigation).
 

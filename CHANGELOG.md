@@ -1,5 +1,27 @@
 # Milestone history and validation
 
+## Milestone 7.2f - Native map and token selection
+
+Added a Java-owned current map and native per-zone SelectionModel, with
+selection IPC operations and ordered asynchronous selection_changed events.
+Selection is client-local, with authoritative map/token validation and
+invalidation on campaign events. A pinned SelectionModel overlay avoids
+renderer-dependent fog checks for native GM ownership. C# exposes the five
+operations through the persistent adapter process and console.
+
+Java native selection and lifecycle scenarios and seven focused C# IPC tests
+passed. All 404 C# regression tests passed with zero failures or skips; the
+Release build succeeded with zero warnings or errors.
+
+Live testing connected to the authorized development campaign with a single
+Java-owned GM connection, switched between two maps, selected Goblin Pyro,
+selected Goblin Chef and Goblin Commando together, and cleared the selection.
+Each selection was verified by a follow-up query; six selection events and
+a heartbeat were received. The final status reported connected with zero
+windows and campaign queries remained available. The owner observed that
+the human GM's current map and selection remained unchanged. No live
+campaign modifications were performed.
+
 ## Milestone 7.2e — Native campaign event synchronization
 
 The persistent Java adapter now applies campaign, map, token, initiative
