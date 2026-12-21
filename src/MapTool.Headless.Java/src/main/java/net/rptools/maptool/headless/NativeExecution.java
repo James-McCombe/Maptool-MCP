@@ -5,13 +5,18 @@ import com.google.gson.JsonObject;
 import java.awt.EventQueue;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.model.Campaign;
+import net.rptools.maptool.model.gamedata.MTScriptDataConversion;
+import net.rptools.maptool.model.gamedata.data.DataValue;
 import net.rptools.maptool.model.library.LibraryManager;
 import net.rptools.maptool.model.library.addon.AddOnLibrary;
+import net.rptools.parser.ParserException;
 
 /** Execution authorization and lifecycle exist exclusively in the isolated synthetic session. */
 public final class NativeExecution {
@@ -39,6 +44,7 @@ public final class NativeExecution {
     // unless native registration may already have begun, in which case the JVM must be replaced.
     private static final Map<Authorization, Initialization> initializations = new HashMap<>();
     private static volatile boolean freshJvmRequired;
+    private static final ThreadLocal<Initialization> activeCallback = new ThreadLocal<>();
 
     static final class Initialization {
         private final Authorization authorization;
@@ -49,6 +55,7 @@ public final class NativeExecution {
         private volatile String phase = "prepared";
         private volatile boolean uncertain;
         private volatile boolean nativeFinished;
+        private Throwable scriptDataFailure;
 
         private Initialization(Authorization authorization) {
             this.authorization = authorization;
@@ -76,6 +83,7 @@ public final class NativeExecution {
 
         private void advance(String next) {
             if (state != State.INITIALIZING) throw new IllegalStateException("Initialization no longer eligible");
+            if (scriptDataFailure != null) throw new CompletionException(scriptDataFailure);
             requirePrerequisites(authorization);
             if (authorization.client.attempts().size() != initialAttempts)
                 throw new IllegalStateException("Outbound fixture command attempted");
@@ -92,7 +100,8 @@ public final class NativeExecution {
                 if (!nativeFinished) uncertain = true;
             }
             state = State.STALE;
-            completion.completeExceptionally(new IllegalStateException("Execution eligibility expired"));
+            if (scriptDataFailure != null) recordFailure(scriptDataFailure);
+            completion.completeExceptionally(new IllegalStateException("Execution eligibility expired", scriptDataFailure));
         }
 
         private void finish(Throwable error) {
@@ -105,6 +114,7 @@ public final class NativeExecution {
                 return;
             }
             try {
+                if (scriptDataFailure != null) throw new CompletionException(scriptDataFailure);
                 if (error != null) throw new java.util.concurrent.CompletionException(error);
                 advance("complete");
                 state = State.READY;
@@ -112,14 +122,16 @@ public final class NativeExecution {
             } catch (RuntimeException failure) {
                 state = State.FAILED;
                 freshJvmRequired = true;
-                Throwable cause = failure;
-                while (cause instanceof java.util.concurrent.CompletionException && cause.getCause() != null)
-                    cause = cause.getCause();
-                presentation.add(new NativePresentation.Observation("failure", Map.of(
-                        "phase", phase, "type", cause.getClass().getName(),
-                        "message", Objects.toString(cause.getMessage(), "")), true));
+                recordFailure(failure);
                 completion.completeExceptionally(failure);
             }
+        }
+
+        private void recordFailure(Throwable cause) {
+            while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
+            presentation.add(new NativePresentation.Observation("failure", Map.of(
+                    "phase", phase, "type", cause.getClass().getName(),
+                    "message", Objects.toString(cause.getMessage(), "")), true));
         }
     }
 
@@ -154,14 +166,67 @@ public final class NativeExecution {
         throw new IllegalStateException("Native registration is not authorized");
     }
 
+    public static final class CallbackScope implements AutoCloseable {
+        private final NativePresentation.Scope observation;
+
+        private CallbackScope(Initialization initialization) {
+            if (activeCallback.get() != null) throw new IllegalStateException("Nested controlled callback");
+            observation = new NativePresentation.Scope(initialization.authorization.library,
+                    initialization.presentation, initialization.phase);
+            activeCallback.set(initialization);
+        }
+
+        @Override public void close() {
+            activeCallback.remove();
+            observation.close();
+        }
+    }
+
     /** Called at the native synchronous callback boundary, after its phase gate. */
-    public static NativePresentation.Scope observeCallback(AddOnLibrary library) {
+    public static CallbackScope observeCallback(AddOnLibrary library) {
         verifyNativeRegistration(library);
         for (var entry : initializations.entrySet()) {
             if (entry.getKey().library == library && entry.getValue().state == State.INITIALIZING)
-                return new NativePresentation.Scope(library, entry.getValue().presentation, entry.getValue().phase);
+                return new CallbackScope(entry.getValue());
         }
         throw new IllegalStateException("Native callback is not authorized");
+    }
+
+    /** Retain native value conversion, except for asset references that can wait for a server. */
+    public static DataValue parseScriptDataValue(String name, Object value) {
+        if (activeCallback.get() != null && value instanceof String text && text.startsWith("asset://"))
+            throw new IllegalArgumentException("Asset references are unsupported in controlled datastore writes");
+        return new MTScriptDataConversion().parseMTScriptString(name, value);
+    }
+
+    /** Complete only native script writes whose future can settle without a queued EDT callback. */
+    public static void completeScriptDataWrite(Supplier<CompletableFuture<?>> start) throws ParserException {
+        var initialization = activeCallback.get();
+        if (initialization == null) {
+            start.get(); // Preserve the ordinary native asynchronous call.
+            return;
+        }
+        // A script can catch a ParserException. Retain the first failure for the phase gate
+        // and refuse further writes through these call sites even if the interpreter resumes.
+        if (initialization.scriptDataFailure != null)
+            throw new ParserException(initialization.scriptDataFailure);
+        try {
+            requirePrerequisites(initialization.authorization);
+            start.get().get(5, TimeUnit.SECONDS);
+            requirePrerequisites(initialization.authorization);
+        } catch (TimeoutException | InterruptedException error) {
+            initialization.scriptDataFailure = error;
+            initialization.uncertain = true;
+            freshJvmRequired = true;
+            if (error instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new ParserException(error);
+        } catch (ExecutionException | RuntimeException error) {
+            Throwable cause = error;
+            while ((cause instanceof ExecutionException || cause instanceof CompletionException)
+                    && cause.getCause() != null) cause = cause.getCause();
+            initialization.scriptDataFailure = cause;
+            throw new ParserException(cause);
+        }
     }
 
     static Authorization authorize(NativeFixtureClient client, JsonObject parameters,

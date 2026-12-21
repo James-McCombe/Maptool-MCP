@@ -1833,3 +1833,63 @@
      Token token = zone.resolveToken(parameters.get(0).toString());
      if (token == null) {
        throw new ParserException(
+--- a/net/rptools/maptool/client/functions/DataFunctions.java
++++ b/net/rptools/maptool/client/functions/DataFunctions.java
+@@ -19,8 +19,9 @@
+ import java.math.BigDecimal;
+ import java.util.List;
+ import java.util.concurrent.ExecutionException;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeExecution;
+ import net.rptools.maptool.language.I18N;
+ import net.rptools.maptool.model.gamedata.DataStore;
+ import net.rptools.maptool.model.gamedata.DataStoreManager;
+ import net.rptools.maptool.model.gamedata.MTScriptDataConversion;
+@@ -92,10 +93,11 @@
+           String type = parameters.get(0).toString();
+           String namespace = parameters.get(1).toString();
+           String name = parameters.get(2).toString();
+           Object value = parameters.get(3);
+-          dataStore.setProperty(
+-              type, namespace, new MTScriptDataConversion().parseMTScriptString(name, value));
++          NativeExecution.completeScriptDataWrite(
++              () -> dataStore.setProperty(type, namespace,
++                  NativeExecution.parseScriptDataValue(name, value)));
+           return "";
+         }
+         case "data.listdata" -> {
+           FunctionUtil.checkNumberParam(functionName, parameters, 2, 2);
+--- a/net/rptools/maptool/client/functions/TokenPropertyFunctions.java
++++ b/net/rptools/maptool/client/functions/TokenPropertyFunctions.java
+@@ -32,8 +32,9 @@
+ import java.util.stream.Collectors;
+ import net.rptools.maptool.client.MapTool;
+ import net.rptools.maptool.client.functions.json.JSONMacroFunctions;
+ import net.rptools.maptool.client.ui.zone.renderer.ZoneRenderer;
++import net.rptools.maptool.headless.NativeExecution;
+ import net.rptools.maptool.language.I18N;
+ import net.rptools.maptool.model.Grid;
+ import net.rptools.maptool.model.Token;
+ import net.rptools.maptool.model.TokenFootprint;
+@@ -550,14 +551,15 @@
+                           I18N.getText(
+                               "macro.function.tokenProperty.unknownLibToken",
+                               functionName,
+                               libName)));
+-      library
+-          .getLibraryData()
+-          .thenCompose(
+-              libData ->
+-                  libData.setData(
+-                      new MTScriptDataConversion().parseMTScriptString(property, value)));
++      // The pinned library implementations resolve inline on the EDT. Add-on data uses
++      // the memory store, and token-library data runs inline on the Swing thread.
++      NativeExecution.completeScriptDataWrite(
++          () -> library
++              .getLibraryData()
++              .thenCompose(libData ->
++                  libData.setData(NativeExecution.parseScriptDataValue(property, value))));
+       return "";
+     }
+ 
+     /*

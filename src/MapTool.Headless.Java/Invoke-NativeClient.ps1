@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)] [string] $JavaHome,
     [Parameter(Mandatory)] [string] $MapToolApp,
     [Parameter(Mandatory)] [string] $UpstreamSource,
-    [ValidateSet('Build', 'Test', 'TestSemantic', 'Run')] [string] $Action = 'Build',
+    [ValidateSet('Build', 'Test', 'TestSemantic', 'TestDatastore', 'Run')] [string] $Action = 'Build',
     [string[]] $ClientArguments = @()
 )
 $ErrorActionPreference = 'Stop'
@@ -77,7 +77,17 @@ if ($Action -in @('Test', 'TestSemantic')) {
         & $java @vm net.rptools.maptool.headless.NativeSemanticTests $scenario
         if ($LASTEXITCODE -ne 0) { throw "Java semantic adapter scenario failed: $scenario" }
     }
-} else {
+}
+if ($Action -in @('Test', 'TestDatastore')) {
+    foreach ($scenario in @('data-rejected', 'data-delayed', 'lib-rejected', 'data-conversion', 'lib-conversion', 'data-asset', 'lib-asset', 'missing-namespace', 'js-caught', 'js-caught-conversion', 'helper-sequential', 'helper-timeout')) {
+        $data = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $data | Out-Null
+        $vm = @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-DMAPTOOL_DATADIR=$data", "-DMAPTOOL_LOGDIR=$data/logs", '-cp', $classpath)
+        & $java @vm net.rptools.maptool.headless.NativeDatastoreTests $scenario
+        if ($LASTEXITCODE -ne 0) { throw "Java datastore completion scenario failed: $scenario" }
+    }
+}
+if ($Action -eq 'Run') {
     & $java @vm net.rptools.maptool.headless.StageOne @ClientArguments
 }
 if ($LASTEXITCODE -ne 0) { throw "Java process failed with exit code $LASTEXITCODE" }

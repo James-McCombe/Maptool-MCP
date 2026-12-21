@@ -3,8 +3,8 @@
 The ordinary C# console launches the persistent Java `NativeAdapter`. The
 bounded `StageOne` proof remains available through the native launcher. Both
 use the unmodified root `MapTool-1.18.9.jar` with the pinned source overlay
-ahead of it. At Increment 5 the patch touches 34 upstream Java source files
-(the original Stage 1 overlay touched seven). The launcher verifies SHA-256
+ahead of it. The H1 datastore completion patch touches 36 upstream Java source
+files (34 at Increment 5 and seven at Stage 1). The launcher verifies SHA-256
 `23cad5dc002750980adb3398a77a5f3f71a4fea4e6533e102d87c3a7cd1d12f9`
 before compilation. It assumes the supplied source tree is at the specified
 revision and checks patch application, while the C# launcher checks that the
@@ -42,7 +42,9 @@ $native = @{
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Build
 # Offline focused Increment 5 suite (11 processes):
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestSemantic
-# Offline integrated suite (35 top-level processes):
+# Offline focused H1 datastore suite (12 processes):
+.\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestDatastore
+# Offline integrated suite (47 top-level processes):
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
 ```
 
@@ -197,6 +199,18 @@ its passive execution boundary. Use `-Action TestSemantic` with the same
 launcher parameters to run the targeted isolated fixture scenarios, or
 `-Action Test` for the integrated Java regression suite. See
 [semantic and presentation adapters](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-semantic-and-presentation-adapters-increment-5).
+
+H1 extends the controlled synthetic callbacks to await the native completion
+of `data.setData` and `setLibProperty`. A caught failure blocks further writes
+through these functions and later callback phases, though unrelated statements
+may run. `asset://` values are unsupported in these writes.
+The five-second future wait begins after the supplier returns, and the
+callback can block the event-dispatch thread. A timeout leaves the outcome
+uncertain and requires a fresh JVM. `-Action TestDatastore` selects the 12
+isolated scenarios, also included in `-Action Test`. Successful sequencing
+uses controlled helper futures, and live write success remains unverified.
+See [H1 datastore completion](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-synthetic-datastore-completion-h1)
+for scope and limitations.
 
 
 ## Troubleshooting and evidence boundaries

@@ -1,5 +1,27 @@
 # Milestone history and validation
 
+## Native runtime correction — Synthetic datastore completion (H1)
+
+Controlled synthetic registration callbacks now await native `data.setData`
+and `setLibProperty` write completion and retain failures even when caught by
+script code. The socket-free fixture transport rejects outbound writes, and
+timeout preserves uncertainty and requires a fresh JVM. See the
+[H1 implementation and limitations](docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-synthetic-datastore-completion-h1).
+
+Direct Java 21 compiler invocations equivalent to the launcher compiled the
+pinned overlay and adapter (57 source files, exit 0), with unchecked-operation
+notes. Windows Java Preferences required approved execution outside the
+sandbox. After correcting exploratory scenario names and seeding the bridge
+resolver for `js-caught`, the targeted batch passed all 38 processes (11
+datastore, four registration, 12 registration lifecycle and 11 semantic).
+The deliberate deferred `execFunction` rejection produced the expected EDT
+exception. Independent review prompted an additional `js-caught-conversion`
+scenario to isolate retained failure with zero attempted transmissions.
+Recompilation succeeded and the final datastore suite passed all 12 processes.
+Across these overlapping runs, 39 distinct targeted scenarios passed. No
+integrated Java suite, C# tests, live operations or real framework registration
+was performed. Successful shared datastore writes remain unverified.
+
 ## Native runtime correction — Timeout outcome preservation
 
 Late native completion now preserves timeout uncertainty and the fresh-JVM

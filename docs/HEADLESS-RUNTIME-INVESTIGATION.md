@@ -7,10 +7,11 @@ and applies the [approved architecture](ARCHITECTURE.md#native-client-functional
 
 ## Current disposition
 
-The implementation baseline is native runtime Increment 5. The original
+The implementation baseline is native runtime Increment 5 with synthetic
+datastore completion hardening (H1). The original
 investigation below is historical evidence. Its initial recommendation led
 to the bounded StageOne proof and then the accepted default C#/Java
-persistent architecture. The source overlay has grown to 34 native source
+persistent architecture. The source overlay has grown to 36 native source
 files. The ordinary adapter remains passive and has no general initialization
 or macro execution IPC.
 
@@ -24,6 +25,7 @@ or macro execution IPC.
 | Verified preparation and scoped resources | [Increment 3](#implemented-preparation-boundary-increment-3) |
 | Trusted synthetic registration and actual completion | [Increment 4](#implemented-controlled-registration-boundary-increment-4) |
 | Semantic context and presentation capture | [Increment 5](#implemented-semantic-and-presentation-adapters-increment-5) |
+| Controlled synthetic datastore write completion | [H1](#implemented-synthetic-datastore-completion-h1) |
 
 The independent pre-PF2E readiness review is on hold and native runtime
 Increment 6 is unapproved. Documentation review does not establish
@@ -1247,6 +1249,50 @@ integrated suite passed all 33 top-level processes, including the prior
 registration and lifecycle coverage. The complete C# regression suite also
 passed all 408 tests. Exact commands and validation results are recorded in
 the milestone history.
+
+### Implemented synthetic datastore completion (H1)
+
+The pinned `DataFunctions` entry point `data.setData` and
+`TokenPropertyFunctions.setLibProperty` now route the native write future through
+`NativeExecution.completeScriptDataWrite`. The active synthetic callback is
+identified by a thread-local scope during native JS and MTScript initialization.
+The helper waits for completion inside that scope and preserves the native
+asynchronous call outside it. Both entry points retain native lookup, trust,
+and value conversion, with explicit rejection of `asset://` values in the
+controlled scope before native retrieval. In the pinned `DataFunctions`,
+`data.createNamespace` has a parser branch but is unregistered and remains
+unavailable. Other datastore operations and general deferred callbacks are
+outside this increment.
+
+The helper checks eligibility around the write and retains the first failure,
+including conversion and exceptional future completion causes. The interpreter
+receives a `ParserException`. After a caught exception, unrelated callback
+statements may still run. The retained failure prevents subsequent writes
+through these two entry points, callback phase advancement and readiness.
+Native rejection can follow a local change in
+`DataStoreUpdateClientsProxy`, so a settled failure can leave partial effects.
+
+The five-second wait starts only after the supplier returns its future.
+Synchronous work in that supplier has no five-second bound. This includes an
+inline `DataStoreUpdateClientsProxy` `thenApply` continuation waiting on
+`toDto().get()`. The callback waits on the EDT, and event processing can stall.
+Timeout or interruption preserves uncertainty, invalidates eligibility and
+requires a fresh JVM. The underlying future can still settle and late effects
+can remain. Late completion cannot restore readiness. The existing bounded
+synthetic process boundary remains relevant for a non-returning callback.
+
+The launcher action `TestDatastore` runs 12 isolated `NativeDatastoreTests`
+scenarios, also included in the integrated `Test` action. The fixtures cover
+native rejection, delayed settlement, failed conversion, unsupported assets,
+missing namespace, caught script failures and helper sequencing and timeout.
+The `js-caught-conversion` case isolates a caught write failure with zero
+attempted transmissions. Both caught JavaScript cases seed the native bridge
+resolver with `js.eval('0')` during MTScript execution. Wider JS-to-MTScript
+resolver behavior remains unverified.
+The positive sequencing fixture uses controlled helper futures within the
+synthetic callback. Successful native datastore writes and server acknowledgement
+remain unverified, and the socket-free fixture transport still rejects outbound
+commands. Live framework registration and general execution remain deferred.
 
 ### Remaining questions
 
