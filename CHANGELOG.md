@@ -1,5 +1,19 @@
 # Milestone history and validation
 
+## Native runtime increment 2 — Passive game data
+
+The native handshake imports shared game data through GameDataImporter and
+its remote-update datastore. The EDT dispatches all six native update and
+removal messages, exposes synchronization status and clears local data at
+shutdown. Uncached asset-valued game data cannot yet be imported passively
+because waiting for its delivery would block the event dispatcher.
+
+Owner-provided external PowerShell validation confirmed Java compilation,
+PASS passive game data, all existing native Java regression scenarios and
+exit code 0. Accepted without repeating the tests. No live validation was
+performed for this increment.
+
+
 ## Native read-only MTLib asset and script inspection
 
 Added `get_add_on_archive`, `inspect_add_on_script` and

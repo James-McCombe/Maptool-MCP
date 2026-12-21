@@ -117,7 +117,10 @@ public final class NativeAdapter {
         } finally {
             ready = false;
             StageOne.stopping.countDown();
-            EventQueue.invokeAndWait(NativeLibraryAssets::close);
+            EventQueue.invokeAndWait(() -> {
+                NativeLibraryAssets.close();
+                NativeGameData.clear();
+            });
             client.close();
             Runtime.getRuntime().removeShutdownHook(hook);
             event("disconnected", Map.of("transportAlive", client.getConnection().isAlive()));
@@ -129,7 +132,8 @@ public final class NativeAdapter {
                 "role", client.getPlayer().isGM() ? "GM" : "PLAYER",
                 "state", client.getState().name(), "windows", Window.getWindows().length,
                 "synchronizing", NativeEvents.synchronizing(),
-                "passiveRuntimeReady", StageOne.passiveRuntimeReady());
+                "passiveRuntimeReady", StageOne.passiveRuntimeReady(),
+                "gameDataStatus", NativeGameData.status());
     }
 
     static Map<String, Object> campaign(MapToolClient client) {

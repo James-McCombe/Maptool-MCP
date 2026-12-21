@@ -393,6 +393,8 @@ public final class NativeEvents {
                 NativeAdapter.campaignUpdated(client);
             }
             case SET_SERVER_POLICY_MSG -> client.setServerPolicy(ServerPolicy.fromDto(message.getSetServerPolicyMsg().getPolicy()));
+            case UPDATE_DATA_STORE_MSG, UPDATE_DATA_NAMESPACE_MSG, UPDATE_DATA_MSG,
+                    REMOVE_DATA_STORE_MSG, REMOVE_DATA_NAMESPACE_MSG, REMOVE_DATA_MSG -> NativeGameData.apply(message);
             case ADD_ADD_ON_LIBRARY_MSG -> NativeAddOns.add(message.getAddAddOnLibraryMsg().getAddOnsList());
             case REMOVE_ADD_ON_LIBRARY_MSG -> NativeAddOns.remove(message.getRemoveAddOnLibraryMsg().getNamespacesList());
             case REMOVE_ALL_ADD_ON_LIBRARIES_MSG -> NativeAddOns.clear();

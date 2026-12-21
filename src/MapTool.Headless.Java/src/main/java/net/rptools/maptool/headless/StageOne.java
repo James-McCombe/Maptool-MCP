@@ -117,6 +117,8 @@ public final class StageOne {
             return 0;
         } finally {
             ready = false;
+            stopping.countDown();
+            EventQueue.invokeAndWait(NativeGameData::clear);
             client.close();
             Runtime.getRuntime().removeShutdownHook(shutdown);
             System.out.println("DISCONNECTED state=" + client.getState()
@@ -145,6 +147,7 @@ public final class StageOne {
         ready = true;
         System.out.printf("READY role=GM rosterGM=true campaignId=%s maps=%d windows=%d%n",
                 campaign.getId(), campaign.getZones().size(), Window.getWindows().length);
+        System.out.println("GAME_DATA state=" + NativeGameData.status());
         System.out.println("CAMPAIGN name=" + campaign.getName());
         System.out.println("LANDING_MAP id=" + (landing == null ? "none" : landing.getId()));
         for (Zone zone : campaign.getZones()) {

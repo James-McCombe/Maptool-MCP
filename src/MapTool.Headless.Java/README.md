@@ -79,6 +79,13 @@ Enter get_status, get_runtime_info, get_campaign_info, list_maps,
 list_tokens or get_initiative followed by a map ID, get_token followed by
 a map ID and token ID, or shutdown. Each result and native
 event is printed as JSON. The adapter remains connected between requests.
+`get_status` includes `gameDataStatus` (`pending`, `missing`, `malformed`,
+`failed` or `ready`). The native handshake imports shared game data before
+campaign readiness, and subsequent datastore messages are applied in EDT
+order using the native remote-update store. Initial import failures clear
+partial local data. An uncached asset-valued property cannot be imported
+passively yet and reports failed synchronization, since the native importer
+would otherwise wait for asset delivery on the same event path.
 The existing C# standalone commands require --legacy-protocol as their
 first argument during the transition.
 

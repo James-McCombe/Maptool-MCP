@@ -41,7 +41,19 @@ public final class StageOneTests {
         var player = new LocalPlayer("synthetic-test", "fixture");
         var connection = ConnectionFactory.getInstance().createConnection(
                 player.getName(), new RemoteServerConfig.Socket("127.0.0.1", 1));
-        var client = new MapToolClient(player, connection);
+        var outbound = new java.util.concurrent.atomic.AtomicInteger();
+        var client = new MapToolClient(player, connection) {
+            @Override public net.rptools.maptool.server.ServerCommand getServerCommand() {
+                if (args.length == 0 || !args[0].equals("game-data")) return super.getServerCommand();
+                return (net.rptools.maptool.server.ServerCommand) java.lang.reflect.Proxy.newProxyInstance(
+                        net.rptools.maptool.server.ServerCommand.class.getClassLoader(),
+                        new Class<?>[] {net.rptools.maptool.server.ServerCommand.class},
+                        (proxy, method, arguments) -> {
+                            outbound.incrementAndGet();
+                            throw new IllegalStateException("Unexpected outbound command " + method.getName());
+                        });
+            }
+        };
         try {
             MapTool.initializeStageOne(client);
             check(MapTool.getParser() != null && MapTool.getFrame() == null, "native initialization");
@@ -102,6 +114,11 @@ public final class StageOneTests {
             if (args.length == 0) eventTests(client);
             else if (args[0].equals("selection")) { selectionTests(client); System.out.println("PASS native selection"); }
             else if (args[0].equals("macros")) { macroTests(client); System.out.println("PASS native macro enumeration"); }
+            else if (args[0].equals("game-data")) {
+                gameDataTests(client);
+                check(outbound.get() == 0, "no outbound game data commands");
+                System.out.println("PASS passive game data");
+            }
             else terminalEventTest(client, args[0]);
             check(Window.getWindows().length == 0, "no windows");
         } finally {
@@ -110,6 +127,62 @@ public final class StageOneTests {
         check(client.getState() == MapToolClient.State.Closed, "closed state");
         check(!client.getConnection().isAlive(), "closed transport");
         System.out.println("PASS configuration, native initialization, campaign dispatch, no windows, shutdown");
+    }
+
+    private static void gameDataTests(MapToolClient client) throws Exception {
+        var store = new net.rptools.maptool.model.gamedata.DataStoreManager().getDefaultDataStoreForRemoteUpdate();
+        var flag = net.rptools.maptool.model.gamedata.proto.GameDataValueDto.newBuilder()
+                .setName("needs-init").setBooleanValue(true).build();
+        var data = net.rptools.maptool.model.gamedata.proto.GameDataDto.newBuilder()
+                .setType("library").setNamespace("fixture").addValues(flag).build();
+        var other = data.toBuilder().setNamespace("unrelated").build();
+        var initial = net.rptools.maptool.model.gamedata.proto.DataStoreDto.newBuilder()
+                .setDataStoreType("default").addData(data).addData(other).build();
+        NativeGameData.receiveHandshake(ConnectionSuccessfulMsg.newBuilder().setGameDataDto(initial).build());
+        EventQueue.invokeAndWait(() -> {});
+        check(NativeGameData.status().equals("ready"), "initial game data ready");
+        check(store.getProperty("library", "fixture", "needs-init").get().asBoolean(), "initial flag");
+        var handler = new ClientMessageHandler(client);
+        var extra = flag.toBuilder().setName("extra").build();
+        receive(handler, Message.newBuilder().setUpdateDataMsg(UpdateDataMsg.newBuilder()
+                .setType("library").setNamespace("fixture").setValue(flag.toBuilder().setBooleanValue(false))));
+        receive(handler, Message.newBuilder().setUpdateDataNamespaceMsg(UpdateDataNamespaceMsg.newBuilder()
+                .setData(data.toBuilder().clearValues().addValues(extra))));
+        receive(handler, Message.newBuilder().setUpdateDataStoreMsg(UpdateDataStoreMsg.newBuilder()
+                .setStore(initial.toBuilder().clearData().addData(other))));
+        EventQueue.invokeAndWait(() -> {});
+        check(!store.getProperty("library", "fixture", "needs-init").get().asBoolean(), "ordered merge");
+        check(store.getProperty("library", "fixture", "extra").get().asBoolean(), "namespace update");
+        check(store.hasProperty("library", "fixture", "extra").get(), "property exists before removal");
+        receive(handler, Message.newBuilder().setRemoveDataMsg(RemoveDataMsg.newBuilder()
+                .setType("library").setNamespace("fixture").setName("extra")));
+        EventQueue.invokeAndWait(() -> {});
+        // Native getProperty returns an undefined value for missing properties.
+        // hasProperty checks actual presence, even for a stored undefined value.
+        check(!store.hasProperty("library", "fixture", "extra").get(), "property removal");
+        check(store.getProperty("library", "fixture", "extra").get().isUndefined(), "removed property lookup");
+        check(!store.getProperty("library", "fixture", "needs-init").get().asBoolean(), "sibling property preserved");
+        check(store.getProperty("library", "unrelated", "needs-init").get().asBoolean(), "unrelated namespace preserved");
+        receive(handler, Message.newBuilder().setRemoveDataNamespaceMsg(RemoveDataNamespaceMsg.newBuilder()
+                .setType("library").setNamespace("fixture")));
+        EventQueue.invokeAndWait(() -> {});
+        check(store.getProperties("library", "fixture").get().isEmpty(), "namespace removal");
+        check(store.getProperty("library", "unrelated", "needs-init").get().asBoolean(), "unrelated data preserved");
+        receive(handler, Message.newBuilder().setRemoveDataStoreMsg(RemoveDataStoreMsg.getDefaultInstance()));
+        EventQueue.invokeAndWait(() -> {});
+        check(store.getPropertyTypes().get().isEmpty(), "store removal");
+        check(StageOne.failure.get() == null, "events remained responsive");
+        NativeGameData.receiveHandshake(ConnectionSuccessfulMsg.getDefaultInstance());
+        EventQueue.invokeAndWait(() -> {});
+        check(NativeGameData.status().equals("missing"), "missing game data");
+        NativeGameData.receiveHandshake(ConnectionSuccessfulMsg.newBuilder().setGameDataDto(initial.toBuilder()
+                .addData(data.toBuilder().addValues(extra.toBuilder().setJsonValue("42")))).build());
+        EventQueue.invokeAndWait(() -> {});
+        check(NativeGameData.status().equals("malformed"), "malformed game data");
+        check(store.getPropertyTypes().get().isEmpty(), "failed import cleared");
+        NativeGameData.receiveHandshake(ConnectionSuccessfulMsg.newBuilder().setGameDataDto(initial).build());
+        EventQueue.invokeAndWait(NativeGameData::clear);
+        check(store.getPropertyTypes().get().isEmpty(), "local session reset");
     }
 
     private static void macroTests(MapToolClient client) throws Exception {
