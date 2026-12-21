@@ -7,10 +7,10 @@ and applies the [approved architecture](ARCHITECTURE.md#native-client-functional
 
 ## Current disposition
 
-The accepted implementation baseline is `e7add00`, covering synthetic-only
-Increment 6A after Increment 5 and the M1, H1 and M2 corrections. The owner
-has since authorized offline harness implementation and testing for
-Increment 6B.1. The original
+The accepted implementation baseline is `a20b6b1`, covering the offline
+Increment 6B.1 harness after Increment 6A and the M1, H1 and M2 corrections.
+The owner has since authorized offline implementation and testing of the
+restricted probe launcher and exporter for Increment 6B.2A. The original
 investigation below is historical evidence. Its initial recommendation led
 to the bounded StageOne proof and then the accepted default C#/Java
 persistent architecture. The source overlay has grown to 38 native source
@@ -30,11 +30,13 @@ or macro execution IPC.
 | Controlled synthetic datastore write completion | [H1](#implemented-synthetic-datastore-completion-h1) |
 | Controlled ordinary-init preflight, peer dispatch evidence and external supervision | [Increment 6A](#implemented-controlled-scenarios-increment-6a) |
 | Offline connected-client startup, fixed ordinary probe and model comparison | [Increment 6B.1](#offline-connected-client-harness-increment-6b1) |
+| Restricted live probe entry points and fixed archive export, offline validation only | [Increment 6B.2A](#restricted-live-probe-launcher-increment-6b2a) |
 
 The previous pre-PF2E hold is superseded for the approved synthetic work
-through 6B.1. Live 6B validation, including credentials and campaign
-preparation, all real framework execution, peer execution, shared mutations
-and 6C remain unapproved.
+through 6B.2A. Live campaign preparation and observation (6B.2B) and one
+runner execution and subsequent fresh observation (6B.2C) require separate
+owner authorization. All real framework execution, peer execution, shared
+mutations and 6C remain unapproved.
 The earlier R1-R5 review requirements concern the synthetic registration
 implementation and are distinct from the legacy C# Milestone 6.4 F1-F9
 reliability audit. See the [validation history](../CHANGELOG.md).
@@ -1411,10 +1413,69 @@ The harness compares observer and runner evidence from repeated synthetic
 inputs, and the runner compares its own state before and after registration.
 These comparisons detect observed client-model differences. They establish
 neither atomic cross-model observation nor server persistence. The harness
-uses no real TCP connection or server, and it has no live launcher. The
-ordinary adapter remains passive. The scope covers offline harness
+used no real TCP connection or server, and the 6B.1 checkpoint had no live
+launcher. The ordinary adapter remains passive. Its scope covered offline harness
 implementation and tests only. See the
 [offline test command](../src/MapTool.Headless.Java/README.md#build-and-test).
+
+### Restricted live probe launcher (increment 6B.2A)
+
+`NativeProbeExporter` writes the exact deterministic `NativeProbeLibrary`
+archive to a fresh isolated data directory and reports its path, MapTool MD5
+asset key and SHA-256. It takes no client arguments and uses no connection.
+The pinned upstream sources describe what to expect during a future
+separately authorized preparation.
+
+- `model/library/addon/AddOnLibrary.java:597–631` sets the first-init flag
+  false even when no dedicated first-init callback is defined.
+- `model/library/addon/AddOnLibraryData.java:196–219` initializes the shared
+  library datastore and maintains the first-init value.
+- `model/library/LibraryManager.java:197–210` permits the hosting GM to
+  advertise the registered add-on. `model/library/addon/AddOnLibraryImporter.java:199–212`
+  retains the original archive bytes as an asset.
+
+`NativeLiveLauncher` and `NativeProbeExporter` live in `src/test/java`.
+The restricted launcher actions build into new directories and hash the
+normalized UTF-8 inputs in overlay patch order against the pinned digest,
+in addition to the original application JAR check. The same guarded
+`NativeConnectedFixtureClient` and `NativeConnectedSession` from 6B.1
+would connect over native TCP at `127.0.0.1`. Each phase would supervise one
+fresh child JVM with isolated data, a 90-second session bound and forced
+termination on failure or timeout. Only the child retrieves
+`MAPTOOL_GM_PASSWORD`. The launcher suppresses child output and reports
+bounded status and digest evidence.
+
+The fixture validates incoming frames before native dispatch. It expects the
+shared-password handshake, the exact roster and repeated self announcement
+from `MapToolServer.installConnection`, one initial campaign and status
+messages for known participants. Only the runner may receive its requested
+asset. Each chunk must match the fixed bytes at its offset, and
+`NativeLibraryAssets.verify` checks the assembled archive before import.
+Peer execution, unsolicited transfers and campaign or datastore updates
+permanently invalidate the run, including changes later reversed. The guard
+monitors native receive activity through shutdown. Both observer sessions
+check that the probe made no asset request or local registration.
+
+An observation produces an attempt ID and a deterministic snapshot fingerprint.
+The runner requires matching prior observation evidence and an explicit
+ordinary-only argument. Its fixed synthetic probe may request only its
+approved asset and tests native ordinary registration without shared writes.
+Fresh verification requires matching observation and runner evidence and
+observes the same fingerprint from a new observer connection. Exclusive
+phase claims prevent replay within an attempt. Local evidence binds target,
+fixed identities, archive and fingerprint. These are operator-controlled
+records, with checksums for integrity and no independent authentication.
+The native snapshot comparison remains observational, with no atomic
+cross-model or concurrent-mutation guarantee.
+
+The owner controls campaign preparation and authorization between phases.
+Before each further phase, review the prior outcome and verify process exit
+and TCP disconnection externally. Stop on a failed or uncertain outcome.
+There is no automatic retry or restoration. 6B.2A covers offline implementation
+and testing only. Preparation and observation are reserved for separately
+authorized 6B.2B. A single runner and fresh post-observer are reserved for
+separately authorized 6B.2C. No live validation was performed in 6B.2A.
+See the [restricted launcher reference](../src/MapTool.Headless.Java/README.md#restricted-probe-launcher-increment-6b2a).
 
 ### Remaining questions
 
@@ -1440,9 +1501,9 @@ implementation and tests only. See the
 
 The specification originated in a documentation-only investigation.
 Completed passive runtime and controlled synthetic registration increments are
-recorded above and in the changelog. The owner accepted Increment 6A and
-authorized offline implementation and testing for Increment 6B.1. Live 6B
-and 6C remain unapproved. The original conditional scope
+recorded above and in the changelog. The owner accepted Increment 6B.1 and
+authorized offline implementation and testing for Increment 6B.2A. Live 6B
+phases and 6C remain unapproved. The original conditional scope
 for real PF2E initialization requires a verified
 exact archive, disposable target campaign, explicitly permitted effects and
 recipients, baseline and authoritative post-state comparisons, independent

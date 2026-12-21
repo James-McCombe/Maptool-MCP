@@ -190,7 +190,8 @@ public final class NativeEvents {
                 var msg = message.getUpdatePlayerStatusMsg();
                 client.getPlayerList().stream().filter(p -> p.getName().equals(msg.getPlayer())).findFirst()
                         .ifPresent(player -> {
-                            player.setZoneId(GUID.valueOf(msg.getZoneGuid()));
+                            player.setZoneId(client instanceof NativeConnectedFixtureClient && msg.getZoneGuid().isEmpty()
+                                    ? null : GUID.valueOf(msg.getZoneGuid()));
                             player.setLoaded(msg.getLoaded());
                             NativeAdapter.event("player_status_changed", Map.of("name", player.getName(),
                                     "mapId", msg.getZoneGuid(), "loaded", msg.getLoaded()));

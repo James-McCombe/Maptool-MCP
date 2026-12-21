@@ -348,8 +348,19 @@ guards restrict outbound traffic to the approved synthetic startup, heartbeat
 and runner asset request. Separate observer and runner processes compare
 synchronized native campaign and datastore snapshots under repeated synthetic
 inputs. This provides evidence of client-model preservation. Server persistence
-and live traffic remain unverified. The fixture has no ordinary adapter IPC
-or live launcher.
+and live traffic remain unverified. At the 6B.1 checkpoint the fixture had
+no ordinary adapter IPC or live launcher.
 See [Increment 6B.1](HEADLESS-RUNTIME-INVESTIGATION.md#offline-connected-client-harness-increment-6b1).
-Live 6B validation, credentials, campaign preparation, peer execution, shared
-mutations and Increment 6C require separate owner approval.
+Increment 6B.2A adds a restricted test launcher for offline validation and
+fixed archive exporter, outside ordinary adapter IPC. Each live action
+would use one fresh supervised child, the same guarded native fixture and a
+loopback TCP endpoint. Explicit predecessor evidence binds an attempt to the
+target, fixed archive and snapshot fingerprint. Local evidence and checksums
+are operator-controlled records and provide no independent authentication.
+The owner must authorize and review each phase, and OS-level disconnection
+must be checked before proceeding. See
+[Increment 6B.2A](HEADLESS-RUNTIME-INVESTIGATION.md#restricted-live-probe-launcher-increment-6b2a).
+Campaign preparation and observation (6B.2B) and the single ordinary probe
+run and fresh post-observer (6B.2C) require separate authorization. No live
+verification is authorized by 6B.2A. Real framework execution, peer
+execution, shared mutations and Increment 6C remain unapproved.

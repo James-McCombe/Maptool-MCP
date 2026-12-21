@@ -10,10 +10,11 @@ unaffiliated with [RPTools](https://github.com/RPTools/maptool).
 
 ## Start here
 
-**Accepted baseline** `e7add00` (synthetic-only Increment 6A, following the
-Increment 5 M1 timeout, H1 datastore and M2 campaign replacement corrections).
-The owner has authorized offline harness implementation and testing for
-[Increment 6B.1](docs/HEADLESS-RUNTIME-INVESTIGATION.md#offline-connected-client-harness-increment-6b1).
+**Accepted baseline** `a20b6b1` covers offline Increment 6B.1, synthetic
+Increment 6A and the M1, H1 and M2 corrections to Increment 5.
+The owner has authorized offline implementation and testing of the restricted
+probe launcher and exporter for
+[Increment 6B.2A](docs/HEADLESS-RUNTIME-INVESTIGATION.md#restricted-live-probe-launcher-increment-6b2a).
 
 | Mode | Established capabilities |
 | --- | --- |
@@ -21,6 +22,7 @@ The owner has authorized offline harness implementation and testing for
 | Explicit `--legacy-protocol` | Independent C# TCP client. Snapshot, watch, inspection, targeting, confirmed token/initiative operations and outbound GM chat. |
 | Java `StageOne` | Historical bounded native GM connectivity and observation entry point, still available with the native launcher. |
 | Isolated Java fixtures | Synthetic controlled registration, semantic/presentation callbacks, ordinary-init preflight and rejected native peer dispatch. Includes a supervised in-memory connected-client probe and synchronized model comparison. |
+| Restricted probe launcher | Test-source launcher for one fixed synthetic archive, with separate export, observer, runner and fresh verification entry points. Live use awaits separate owner authorization. |
 
 The Increment 5 integration passed 33 native Java scenario processes and
 408 C# tests with a clean Release build. The subsequent M1, H1 and M2
@@ -29,10 +31,11 @@ Earlier native live validation established one distinct GM connection, matching
 campaign data and independent selection. Execution evidence from Increment 4
 onward is synthetic.
 The ordinary native adapter reports `executionReady: false`. Current
-authorization covers the offline work through Increment 6B.1. Live 6B
-validation, including credentials and campaign preparation, real framework
-execution, peer execution, shared mutations and 6C require separate owner
-authorization. Shell approval confers no campaign permissions.
+authorization covers offline work through Increment 6B.2A. Campaign preparation
+and observation (6B.2B) require separate owner approval, as do a single
+runner session and fresh verification (6B.2C). Real framework
+execution, peer execution, shared mutations and 6C remain unapproved.
+Shell approval confers no campaign permissions.
 
 | Need | Read |
 | --- | --- |

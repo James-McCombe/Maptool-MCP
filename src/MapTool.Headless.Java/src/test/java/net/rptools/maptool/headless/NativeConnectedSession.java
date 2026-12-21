@@ -25,9 +25,12 @@ final class NativeConnectedSession {
         boolean runner = NativeConnectedFixtureClient.RUNNER.equals(username);
         require(runner || NativeConnectedFixtureClient.OBSERVER.equals(username), "Unexpected fixture identity");
         if (runner) require(expectedFingerprint != null, "Prior observer fingerprint required");
+        require(expectedFingerprint == null || expectedFingerprint.matches("[0-9a-f]{64}"),
+                "Invalid approved snapshot fingerprint");
 
         String fingerprint;
         boolean initialized = false;
+        boolean completed = false;
         try {
             MapTool.initializeStageOne(client);
             initialized = true;
@@ -41,13 +44,32 @@ final class NativeConnectedSession {
             if (runner) {
                 fingerprint = runProbe(client, campaignId, baseline.fingerprint());
             } else {
-                require(!client.assetRequested(), "Passive observer requested an add-on asset");
                 fingerprint = baseline.fingerprint();
             }
-            onEdt(() -> { requireReady(client, campaignId); return null; });
+            onEdt(() -> {
+                requireReady(client, campaignId);
+                requireRegistrationOutcome(client, runner);
+                return null;
+            });
+            completed = true;
         } finally {
-            StageOne.stopping.countDown();
+            // Close intake and drain already queued native messages before declaring
+            // success. Stopping first would discard pending native event work.
+            if (!completed) StageOne.stopping.countDown();
             try {
+                client.close();
+                require(client.getState() == MapToolClient.State.Closed && !client.getConnection().isAlive()
+                                && !client.guardedConnection().isAlive(),
+                        "Connected fixture failed to disconnect cleanly");
+                if (completed) onEdt(() -> {
+                    require(client.clean() && StageOne.failure.get() == null
+                                    && StageOne.stopping.getCount() != 0,
+                            "Connected fixture failed before clean disconnect");
+                    requireRegistrationOutcome(client, runner);
+                    return null;
+                });
+            } finally {
+                StageOne.stopping.countDown();
                 if (initialized) {
                     onEdt(() -> {
                         NativeLibraryAssets.close();
@@ -56,15 +78,22 @@ final class NativeConnectedSession {
                     });
                     NativeLibraryAssets.awaitVerificationCleanup();
                 }
-            } finally {
-                client.close();
-                require(client.getState() == MapToolClient.State.Closed && !client.getConnection().isAlive()
-                                && !client.guardedConnection().isAlive(),
-                        "Connected fixture failed to disconnect cleanly");
             }
         }
         require(client.clean() && StageOne.failure.get() == null, "Connected fixture failed during cleanup");
         return fingerprint;
+    }
+
+    private static void requireRegistrationOutcome(NativeConnectedFixtureClient client, boolean runner) {
+        require(client.assetRequested() == runner, "Unexpected probe asset request outcome");
+        var aliases = UserDefinedMacroFunctions.getInstance();
+        require(new LibraryManager().addOnLibraryExists(NativeProbeLibrary.NAMESPACE) == runner
+                        && JSMacro.isFunctionDefined("js.fixture.sixbprobe") == runner
+                        && aliases.isFunctionDefined("fixture.sixbalias") == runner,
+                "Unexpected native registration outcome");
+        if (runner) require(("target@lib:" + NativeProbeLibrary.NAMESPACE)
+                        .equals(aliases.getFunctionLocation("fixture.sixbalias")),
+                "Expected native MTScript alias location missing");
     }
 
     private static void awaitReady(NativeConnectedFixtureClient client, String campaignId) throws Exception {

@@ -22,7 +22,9 @@ public final class NativeConnectedHarness {
         for (String scenario : List.of("runner", "observer", "observer-asset", "wrong-asset", "repeated-asset",
                 "local-first", "raw-peer", "raw-asset", "raw-channel", "malformed", "unknown", "wrong-heartbeat",
                 "raw-join", "roster", "addon-duplicate", "addon-case-duplicate", "addon-repeat-add",
-                "addon-noop-remove", "addon-clear")) {
+                "addon-noop-remove", "addon-clear", "async-handshake", "authentication-failure", "handshake-disconnect",
+                "status", "inbound-peer", "inbound-peer-link", "inbound-asset", "observer-inbound-asset",
+                "wrong-inbound-chunk", "campaign-drift", "datastore-drift", "inbound-malformed", "cleanup-inbound")) {
             run(root, "transport-" + scenario, NativeConnectedTransportTests.class,
                     "PASS connected transport " + scenario, scenario);
         }
@@ -43,7 +45,7 @@ public final class NativeConnectedHarness {
         requireUnchangedFixture(fixturePath, fixture, runner);
 
         for (String scenario : List.of("wrong-campaign", "wrong-roster", "wrong-asset", "true-flag",
-                "wrong-fingerprint", "replaced-campaign")) {
+                "wrong-fingerprint", "replaced-campaign", "incomplete-transfer", "interrupted-transfer", "late-transfer")) {
             Path directory = run(root, "session-" + scenario, NativeConnectedSessionTests.class,
                     "PASS native connected session " + scenario, scenario, baseline);
             if (Files.exists(directory.resolve("snapshot.sha256"))) {

@@ -1,5 +1,37 @@
 # Milestone history and validation
 
+## Native runtime increment 6B.2A — Restricted probe launcher and exporter
+
+The restricted test-source launcher provides separate supervised observation,
+ordinary-only execution and fresh verification phases for the fixed synthetic
+probe. Its phase claims bind prior snapshot evidence and prevent phase replay.
+The standalone exporter produces the deterministic archive with its MD5 asset
+key and SHA-256. See the [6B.2A implementation and limitations](docs/HEADLESS-RUNTIME-INVESTIGATION.md#restricted-live-probe-launcher-increment-6b2a)
+and [restricted launcher reference](src/MapTool.Headless.Java/README.md#restricted-probe-launcher-increment-6b2a).
+
+Windows policy blocked the unsigned PowerShell launcher before compilation.
+The equivalent direct pinned Java 21 compilation succeeded for 74 sources
+(exit 0), with unchecked-operation notes only. The initial offline
+`NativeProbeExporterTests` and `NativeLiveLauncherTests` passed. A single
+isolated standalone export produced matching archive hashes. The first
+sandboxed harness run encountered Windows Java Preferences access failure.
+The command-level approved rerun passed all 45 child scenarios (exit 0),
+including one snapshot, 32 transport and 12 session scenarios. The scripted
+observer and runner evidence matched. All 48 earlier socket-free regressions
+passed, including the 6A watchdog.
+
+After expanding coverage of the supervisor pipe, a fresh 74-source build
+and both focused test processes exited 0. Synthetic child JVMs exercised
+the observation, run and verification handoffs and rejected a wrong parent
+PID and truncated input. Across both builds, all 51 socket-free top-level
+test cases passed. Independent review found no blocking defects.
+
+The owner authorized offline implementation and testing only. Validation
+excluded C# tests and the loopback `LifecycleTests`. No live commands,
+owner credentials, campaign changes or Increment 6C work were involved.
+Preparation and observation (6B.2B) require separate owner approval, as do
+one ordinary run and a fresh verification (6B.2C).
+
 ## Native runtime increment 6B.1 — Offline connected-client harness
 
 The offline harness drives native client startup and ordinary-only registration

@@ -2,35 +2,62 @@ param(
     [Parameter(Mandatory)] [string] $JavaHome,
     [Parameter(Mandatory)] [string] $MapToolApp,
     [Parameter(Mandatory)] [string] $UpstreamSource,
-    [ValidateSet('Build', 'Test', 'TestSemantic', 'TestDatastore', 'TestControlled', 'TestHarness', 'Run')] [string] $Action = 'Build',
+    [ValidateSet('Build', 'Test', 'TestSemantic', 'TestDatastore', 'TestControlled', 'TestHarness',
+        'TestLauncher', 'ExportProbe', 'LiveObserve', 'LiveRun', 'LiveVerify', 'Run')] [string] $Action = 'Build',
     [string[]] $ClientArguments = @()
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$build = Join-Path $repo 'artifacts/native-headless'
+$buildPath = 'artifacts/native-headless'
+$livePhases = @{ LiveObserve = 'observe'; LiveRun = 'run'; LiveVerify = 'verify' }
+$livePhase = $livePhases[$Action]
+$liveRoot = Join-Path $repo "$buildPath/live-probe"
+if ($livePhase) {
+    # Never let client arguments expand to Java argument files or select an internal child mode.
+    if (!$ClientArguments.Count -or ($ClientArguments | Where-Object { $_ -match '^@' })) {
+        throw 'Explicit restricted probe arguments required'
+    }
+} elseif ($Action -in @('TestLauncher', 'ExportProbe') -and $ClientArguments.Count) {
+    throw 'The offline launcher checks and fixed probe export accept no client arguments'
+}
+$restrictedBuild = $livePhase -or $Action -in @('TestLauncher', 'ExportProbe')
+if ($restrictedBuild) {
+    # Do not load stale classes from a previous adapter or fixture build.
+    $buildPath += '/probe-' + [Guid]::NewGuid().ToString('N')
+}
+$build = Join-Path $repo $buildPath
 $source = Join-Path $build 'upstream'
 $classes = Join-Path $build 'classes'
 $jar = Join-Path $repo 'MapTool-1.18.9.jar'
 $patch = Join-Path $PSScriptRoot 'native-stage-one.patch'
 $java = Join-Path $JavaHome 'bin/java.exe'
 $javac = Join-Path $JavaHome 'bin/javac.exe'
-$upstream = Join-Path $UpstreamSource 'src/main/java'
+$upstream = (Resolve-Path -LiteralPath (Join-Path $UpstreamSource 'src/main/java')).Path
 if ((Get-FileHash $jar -Algorithm SHA256).Hash -ne '23cad5dc002750980adb3398a77a5f3f71a4fea4e6533e102d87c3a7cd1d12f9') {
     throw 'MapTool JAR does not match pinned provenance'
 }
 New-Item -ItemType Directory -Force $source, $classes | Out-Null
 # Restore just the original files touched by the version-pinned patch.
-Get-Content $patch | Where-Object { $_.StartsWith('--- a/') } | ForEach-Object {
-    $relative = $_.Substring(6)
-    $target = Join-Path $source $relative
-    New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
-    Copy-Item -LiteralPath (Join-Path $upstream $relative) -Destination $target -Force
-    # The source archive may be checked out with Windows line endings.
-    [IO.File]::WriteAllText($target, [IO.File]::ReadAllText($target).Replace("`r`n", "`n"), [Text.UTF8Encoding]::new($false))
-}
+$sourceHash = if ($restrictedBuild) { [System.Security.Cryptography.IncrementalHash]::CreateHash('SHA256') }
+try {
+    Get-Content $patch | Where-Object { $_.StartsWith('--- a/') } | ForEach-Object {
+        $relative = $_.Substring(6)
+        $target = Join-Path $source $relative
+        New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
+        # Hash the exact normalized UTF-8 inputs in patch order, including extracted source trees.
+        $content = [IO.File]::ReadAllText((Join-Path $upstream $relative)).Replace("`r`n", "`n")
+        $bytes = [Text.Encoding]::UTF8.GetBytes($content)
+        if ($sourceHash) { $sourceHash.AppendData($bytes) }
+        [IO.File]::WriteAllBytes($target, $bytes)
+    }
+    if ($sourceHash -and [BitConverter]::ToString($sourceHash.GetHashAndReset()).Replace('-', '') -ne
+            'E28B1274D3F550BEA7B5D1979FBB01DC1B1748C347B3438D66E6D49EAD7D49C3') {
+        throw 'Probe overlay inputs do not match the pinned MapTool source'
+    }
+} finally { if ($sourceHash) { $sourceHash.Dispose() } }
 Push-Location $repo
 try {
-    & git apply --no-index --directory=artifacts/native-headless/upstream $patch
+    & git apply --no-index "--directory=$buildPath/upstream" $patch
     if ($LASTEXITCODE -ne 0) { throw 'Native patch failed to apply' }
 } finally { Pop-Location }
 $dependencies = @(Get-ChildItem -LiteralPath $MapToolApp -Filter '*.jar' | Where-Object Name -ne 'MapTool.jar' | ForEach-Object FullName)
@@ -103,6 +130,22 @@ if ($Action -in @('Test', 'TestHarness')) {
     # Deliberately omit client arguments. These cases use an in-memory server script only.
     & $java @vm net.rptools.maptool.headless.NativeConnectedHarness
     if ($LASTEXITCODE -ne 0) { throw "Offline connected harness failed: $LASTEXITCODE" }
+}
+if ($Action -in @('Test', 'TestLauncher')) {
+    foreach ($testClass in @('NativeProbeExporterTests', 'NativeLiveLauncherTests')) {
+        $data = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $data | Out-Null
+        $vm = @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-DMAPTOOL_DATADIR=$data", "-DMAPTOOL_LOGDIR=$data/logs", '-cp', $classpath)
+        & $java @vm "net.rptools.maptool.headless.$testClass"
+        if ($LASTEXITCODE -ne 0) { throw "Offline $testClass failed: $LASTEXITCODE" }
+    }
+}
+if ($Action -eq 'ExportProbe') {
+    & $java @vm net.rptools.maptool.headless.NativeProbeExporter
+}
+if ($livePhase) {
+    # Each separately authorized action supervises exactly one isolated session.
+    & $java @vm "-Dmaptool.liveRoot=$liveRoot" net.rptools.maptool.headless.NativeLiveLauncher $livePhase @ClientArguments
 }
 if ($Action -eq 'Run') {
     & $java @vm net.rptools.maptool.headless.StageOne @ClientArguments

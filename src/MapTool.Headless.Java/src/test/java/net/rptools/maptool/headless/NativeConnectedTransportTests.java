@@ -8,6 +8,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import net.rptools.clientserver.ActivityListener;
 import net.rptools.clientserver.simple.DisconnectHandler;
 import net.rptools.clientserver.simple.MessageHandler;
@@ -16,6 +18,7 @@ import net.rptools.lib.MD5Key;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.client.MapToolClient;
 import net.rptools.maptool.model.GUID;
+import net.rptools.maptool.model.Campaign;
 import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
 import net.rptools.maptool.model.library.proto.AddOnLibraryDto;
 import net.rptools.maptool.model.library.proto.AddOnLibraryListDto;
@@ -45,8 +48,8 @@ final class NativeConnectedTransportTests {
         var name = scenario.startsWith("observer") ? NativeConnectedFixtureClient.OBSERVER : NativeConnectedFixtureClient.RUNNER;
         var reference = NativeProbeLibrary.reference();
         var libraries = AddOnLibraryListDto.newBuilder();
-        boolean invalidHandshake = scenario.equals("addon-duplicate") || scenario.equals("addon-case-duplicate");
-        if (invalidHandshake) {
+        boolean duplicateHandshake = scenario.equals("addon-duplicate") || scenario.equals("addon-case-duplicate");
+        if (duplicateHandshake) {
             String namespace = scenario.equals("addon-case-duplicate")
                     ? reference.namespace().toUpperCase(Locale.ROOT) : reference.namespace();
             libraries.addLibraries(addOn(namespace, reference.version(), "0".repeat(32)));
@@ -56,19 +59,24 @@ final class NativeConnectedTransportTests {
                 .setAddOnLibraryListDto(libraries)
                 .setGameDataDto(DataStoreDto.newBuilder().setDataStoreType("default")).build();
         var transport = new ScriptedConnection(name, success);
+        boolean invalidHandshake = duplicateHandshake || scenario.equals("authentication-failure")
+                || scenario.equals("handshake-disconnect");
+        if (scenario.startsWith("async-") || invalidHandshake) transport.asynchronousHandshake(scenario);
         var client = new NativeConnectedFixtureClient(new LocalPlayer(name, TEST_PASSWORD), transport, OWNER, PLAYER);
         MapTool.initializeStageOne(client);
         try {
             client.start();
+            check(transport.awaitHandshake(), "scripted native handshake completed or failed");
+            if (invalidHandshake) {
+                check(!client.clean() && StageOne.failure.get() != null, "invalid handshake permanently rejected");
+                rejects(() -> client.getServerCommand().heartbeat(name));
+                check(transport.applicationMessages().isEmpty(), "invalid handshake cannot send application frames");
+                return;
+            }
             check(client.getState() == MapToolClient.State.Connected && client.getConnection().isAlive()
                     && client.getPlayer().isGM() && client.clean(), "native handshake connected");
             EventQueue.invokeAndWait(() -> check("ready".equals(NativeGameData.status()), "native handshake datastore"));
-            if (invalidHandshake) {
-                EventQueue.invokeAndWait(() -> check(!NativeAddOns.isOnlyReference(reference)
-                        && StageOne.failure.get() != null, "duplicate raw handshake advertisement rejected"));
-                rejects(() -> client.getServerCommand().heartbeat(name));
-                check(transport.applicationMessages().isEmpty(), "invalid handshake cannot send application frames");
-            } else runConnectedScenario(scenario, name, reference, transport, client);
+            runConnectedScenario(scenario, name, reference, transport, client);
         } finally {
             client.close();
         }
@@ -79,6 +87,11 @@ final class NativeConnectedTransportTests {
     private static void runConnectedScenario(String scenario, String name, NativeAddOns.Reference reference,
                                              ScriptedConnection transport, NativeConnectedFixtureClient client) throws Exception {
         EventQueue.invokeAndWait(() -> check(NativeAddOns.isOnlyReference(reference), "exact original add-on advertisement"));
+        if (!List.of("roster", "raw-join").contains(scenario)) {
+            startup(transport, name);
+            EventQueue.invokeAndWait(() -> check(client.rosterMatches() && StageOne.campaignGeneration() == 1,
+                    "complete native startup"));
+        }
         var key = new MD5Key(NativeProbeLibrary.assetKey());
         var campaign = client.getCampaign();
         var originalLanding = campaign.getLandingMapId();
@@ -96,6 +109,7 @@ final class NativeConnectedTransportTests {
                 check(client.assetRequested() && client.clean(), "fixed asset requested exactly once");
             }
             case "observer" -> check(!client.assetRequested() && client.clean(), "passive observer");
+            case "async-handshake" -> check(client.clean(), "asynchronous handshake and startup");
             case "observer-asset" -> rejects(() -> client.getServerCommand().getAsset(key));
             case "wrong-asset" -> rejects(() -> client.getServerCommand().getAsset(new MD5Key("0".repeat(32))));
             case "repeated-asset" -> {
@@ -135,6 +149,44 @@ final class NativeConnectedTransportTests {
                 transport.deliver(roster(name, "GM")); // stock startup self broadcast
                 EventQueue.invokeAndWait(() -> check(client.rosterMatches(), "exact native roster"));
             }
+            case "status" -> {
+                transport.deliver(Message.newBuilder().setUpdatePlayerStatusMsg(UpdatePlayerStatusMsg.newBuilder()
+                        .setPlayer(PLAYER).setZoneGuid("").setLoaded(false)).build());
+                EventQueue.invokeAndWait(() -> check(client.clean(), "known native status permitted"));
+            }
+            case "inbound-peer" -> transport.deliver(Message.newBuilder().setExecFunctionMsg(
+                    ExecFunctionMsg.newBuilder().setSource(OWNER).setTarget(PLAYER).setFunctionName("fixture.invalid")).build());
+            case "inbound-peer-link" -> transport.deliver(Message.newBuilder().setExecLinkMsg(
+                    ExecLinkMsg.newBuilder().setSource(OWNER).setTarget(PLAYER).setLink("fixture-invalid")).build());
+            case "inbound-asset", "observer-inbound-asset" -> transport.deliver(assetHeader());
+            case "wrong-inbound-chunk" -> {
+                EventQueue.invokeAndWait(() -> NativeLibraryAssets.request(NativeProbeLibrary.parameters(),
+                        client.getServerCommand()::getAsset));
+                transport.deliver(assetHeader());
+                byte[] bytes = NativeProbeLibrary.archive();
+                bytes[0] ^= 1;
+                transport.deliver(assetChunk(bytes));
+                transport.deliver(assetChunk(NativeProbeLibrary.archive()));
+            }
+            case "campaign-drift" -> {
+                var original = client.getCampaign().toDto();
+                transport.deliver(Message.newBuilder().setSetCampaignMsg(SetCampaignMsg.newBuilder()
+                        .setCampaign(original.toBuilder().setName("changed"))).build());
+                transport.deliver(Message.newBuilder().setSetCampaignMsg(SetCampaignMsg.newBuilder()
+                        .setCampaign(original)).build());
+                EventQueue.invokeAndWait(() -> check(StageOne.campaignGeneration() == 1, "changed campaign never applied"));
+            }
+            case "datastore-drift" -> {
+                transport.deliver(Message.newBuilder().setRemoveDataStoreMsg(RemoveDataStoreMsg.getDefaultInstance()).build());
+                transport.deliver(Message.newBuilder().setUpdateDataStoreMsg(UpdateDataStoreMsg.newBuilder()
+                        .setStore(DataStoreDto.newBuilder().setDataStoreType("default"))).build());
+                EventQueue.invokeAndWait(() -> check("ready".equals(NativeGameData.status()), "datastore drift rejected before application"));
+            }
+            case "inbound-malformed" -> transport.deliverBytes(new byte[]{(byte) 0xff});
+            case "cleanup-inbound" -> {
+                transport.deliverDuringClose(Message.newBuilder().setRemoveDataStoreMsg(RemoveDataStoreMsg.getDefaultInstance()).build());
+                client.close();
+            }
             case "addon-repeat-add" -> transport.deliver(Message.newBuilder().setAddAddOnLibraryMsg(
                     AddAddOnLibraryMsg.newBuilder().addAddOns(TransferableAddOnLibraryDto.newBuilder()
                             .setNamespace(reference.namespace()).setVersion(reference.version())
@@ -145,21 +197,42 @@ final class NativeConnectedTransportTests {
                     RemoveAllAddOnLibrariesMsg.getDefaultInstance()).build());
             default -> throw new IllegalArgumentException("Unknown transport scenario");
         }
-        boolean assetAllowed = scenario.equals("runner") || scenario.equals("repeated-asset");
+        boolean assetAllowed = List.of("runner", "repeated-asset", "wrong-inbound-chunk").contains(scenario);
         var expected = assetAllowed
                 ? List.of(Message.MessageTypeCase.HEARTBEAT_MSG, Message.MessageTypeCase.GET_ASSET_MSG)
                 : List.of(Message.MessageTypeCase.HEARTBEAT_MSG);
         check(transport.applicationMessages().equals(expected), "only expected application messages reached transport");
         if (scenario.startsWith("addon-")) {
-            EventQueue.invokeAndWait(() -> check(!NativeAddOns.isOnlyReference(reference)
+            EventQueue.invokeAndWait(() -> check(NativeAddOns.isOnlyReference(reference)
                     && StageOne.failure.get() != null, "add-on notification permanently rejects eligibility"));
             rejects(() -> client.getServerCommand().heartbeat(name));
         }
-        if (!List.of("runner", "observer", "roster", "raw-join").contains(scenario)) {
+        if (!List.of("runner", "observer", "roster", "status", "async-handshake").contains(scenario)) {
             check(!client.clean() && StageOne.failure.get() != null, "violation permanently recorded");
             rejects(() -> client.getServerCommand().heartbeat(name));
             check(transport.applicationMessages().equals(expected), "guard remains closed after violation");
         }
+    }
+
+    private static void startup(ScriptedConnection transport, String name) {
+        transport.deliver(roster(name, "GM"));
+        transport.deliver(roster(OWNER, "GM"));
+        transport.deliver(roster(PLAYER, "PLAYER"));
+        transport.deliver(roster(name, "GM"));
+        transport.deliver(Message.newBuilder().setSetCampaignMsg(SetCampaignMsg.newBuilder()
+                .setCampaign(new Campaign().toDto())).build());
+    }
+
+    private static Message assetHeader() {
+        return Message.newBuilder().setStartAssetTransferMsg(StartAssetTransferMsg.newBuilder()
+                .setHeader(AssetTransferHeaderDto.newBuilder().setId(NativeProbeLibrary.assetKey())
+                        .setName("sixb-probe").setSize(NativeProbeLibrary.archive().length))).build();
+    }
+
+    private static Message assetChunk(byte[] bytes) {
+        return Message.newBuilder().setUpdateAssetTransferMsg(UpdateAssetTransferMsg.newBuilder()
+                .setChunk(AssetChunkDto.newBuilder().setId(NativeProbeLibrary.assetKey())
+                        .setData(ByteString.copyFrom(bytes)))).build();
     }
 
     private static AddOnLibraryListDto.AddOnLibraryEntryDto addOn(String namespace, String version, String key) {
@@ -192,11 +265,16 @@ final class NativeConnectedTransportTests {
         private final String name;
         private final ConnectionSuccessfulMsg success;
         private final List<MessageHandler> handlers = new CopyOnWriteArrayList<>();
+        private final List<DisconnectHandler> disconnectHandlers = new CopyOnWriteArrayList<>();
         private final List<Message.MessageTypeCase> application = new CopyOnWriteArrayList<>();
+        private final CountDownLatch handshakeDone = new CountDownLatch(1);
         private volatile boolean alive;
         private int handshakeFrames;
         private CipherUtil.Key key;
-        private boolean serveArchive;
+        private String archiveMode;
+        private String handshakeMode;
+        private volatile Thread assetWorker;
+        private Message closeMessage;
         private Runnable afterLivenessCheck;
         private int checksBeforeCallback;
 
@@ -205,7 +283,15 @@ final class NativeConnectedTransportTests {
             this.success = success;
         }
 
-        void serveProbeArchive() { serveArchive = true; }
+        void serveProbeArchive() { serveProbeArchive("runner"); }
+
+        void serveProbeArchive(String mode) { archiveMode = mode; }
+
+        void asynchronousHandshake(String mode) { handshakeMode = mode; }
+
+        boolean awaitHandshake() throws InterruptedException { return handshakeDone.await(10, TimeUnit.SECONDS); }
+
+        void deliverDuringClose(Message message) { closeMessage = message; }
 
         List<Message.MessageTypeCase> applicationMessages() { return List.copyOf(application); }
 
@@ -227,9 +313,16 @@ final class NativeConnectedTransportTests {
                     byte[] challenge = CipherUtil.createSymmetricEncryptor(key, iv).doFinal(
                             (name + CHALLENGE_TEXT).getBytes(StandardCharsets.UTF_8));
                     handshakeFrames++;
-                    deliverBytes(HandshakeMsg.newBuilder().setUseAuthTypeMsg(UseAuthTypeMsg.newBuilder()
+                    var request = HandshakeMsg.newBuilder().setUseAuthTypeMsg(UseAuthTypeMsg.newBuilder()
                             .setAuthType(AuthTypeEnum.SHARED_PASSWORD).setSalt(ByteString.copyFrom(salt))
-                            .setIv(ByteString.copyFrom(iv)).addChallenge(ByteString.copyFrom(challenge))).build().toByteArray());
+                            .setIv(ByteString.copyFrom(iv)).addChallenge(ByteString.copyFrom(challenge))).build().toByteArray();
+                    if (handshakeMode == null) deliverBytes(request);
+                    else Thread.ofVirtual().start(() -> {
+                        if (handshakeMode.equals("handshake-disconnect")) {
+                            disconnect();
+                            handshakeDone.countDown();
+                        } else deliverBytes(request);
+                    });
                 } else if (handshakeFrames == 1) {
                     var auth = HandshakeMsg.parseFrom(bytes).getClientAuthMessage();
                     byte[] decoded = CipherUtil.createSymmetricDecryptor(key, auth.getIv().toByteArray())
@@ -238,24 +331,36 @@ final class NativeConnectedTransportTests {
                             "native shared-password challenge response");
                     handshakeFrames++;
                     key = null;
-                    deliverBytes(HandshakeMsg.newBuilder().setConnectionSuccessfulMsg(success).build().toByteArray());
+                    var response = handshakeMode != null && handshakeMode.equals("authentication-failure")
+                            ? HandshakeMsg.newBuilder().setHandshakeResponseCodeMsg(HandshakeResponseCodeMsg.INVALID_PASSWORD)
+                            : HandshakeMsg.newBuilder().setConnectionSuccessfulMsg(success);
+                    deliverBytes(response.build().toByteArray());
+                    handshakeDone.countDown();
                 } else {
                     var message = Message.parseFrom(bytes);
                     application.add(message.getMessageTypeCase());
-                    if (serveArchive && message.hasGetAssetMsg()) {
+                    if (archiveMode != null && message.hasGetAssetMsg()) {
                         check(NativeProbeLibrary.assetKey().equals(message.getGetAssetMsg().getAssetId()), "fixed archive requested");
-                        var archive = NativeProbeLibrary.archive();
-                        deliver(Message.newBuilder().setStartAssetTransferMsg(StartAssetTransferMsg.newBuilder()
-                                .setHeader(AssetTransferHeaderDto.newBuilder().setId(NativeProbeLibrary.assetKey())
-                                        .setName("sixb-probe").setSize(archive.length))).build());
-                        deliver(Message.newBuilder().setUpdateAssetTransferMsg(UpdateAssetTransferMsg.newBuilder()
-                                .setChunk(AssetChunkDto.newBuilder().setId(NativeProbeLibrary.assetKey())
-                                        .setData(ByteString.copyFrom(archive)))).build());
+                        assetWorker = Thread.ofVirtual().start(this::transferArchive);
                     }
                 }
             } catch (Exception error) {
                 throw new AssertionError("Scripted transport response failed", error);
             }
+        }
+
+        private void transferArchive() {
+            var archive = NativeProbeLibrary.archive();
+            int middle = archive.length / 2;
+            deliver(assetHeader());
+            deliver(assetChunk(Arrays.copyOfRange(archive, 0, middle)));
+            if (archiveMode.equals("interrupted-transfer")) {
+                disconnect();
+                return;
+            }
+            if (archiveMode.equals("incomplete-transfer")) return;
+            deliver(assetChunk(Arrays.copyOfRange(archive, middle, archive.length)));
+            if (archiveMode.equals("late-transfer")) deliver(assetChunk(new byte[]{archive[0]}));
         }
 
         void deliver(Message message) {
@@ -269,7 +374,24 @@ final class NativeConnectedTransportTests {
         }
 
         @Override public void open() { alive = true; }
-        @Override public void close() { alive = false; }
+        private void disconnect() {
+            alive = false;
+            for (var handler : disconnectHandlers) handler.handleDisconnect(this);
+        }
+
+        @Override public void close() {
+            if (alive && closeMessage != null) {
+                var message = closeMessage;
+                closeMessage = null;
+                deliver(message);
+            }
+            if (alive) disconnect();
+            var worker = assetWorker;
+            if (worker != null && worker != Thread.currentThread()) {
+                try { check(worker.join(java.time.Duration.ofSeconds(5)), "asset worker stopped"); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new AssertionError(interrupted); }
+            }
+        }
         @Override public boolean isAlive() {
             if (afterLivenessCheck != null && --checksBeforeCallback == 0) {
                 var callback = afterLivenessCheck;
@@ -282,8 +404,8 @@ final class NativeConnectedTransportTests {
         @Override public String getError() { return null; }
         @Override public void addMessageHandler(MessageHandler handler) { handlers.add(handler); }
         @Override public void removeMessageHandler(MessageHandler handler) { handlers.remove(handler); }
-        @Override public void addDisconnectHandler(DisconnectHandler handler) {}
-        @Override public void removeDisconnectHandler(DisconnectHandler handler) {}
+        @Override public void addDisconnectHandler(DisconnectHandler handler) { disconnectHandlers.add(handler); }
+        @Override public void removeDisconnectHandler(DisconnectHandler handler) { disconnectHandlers.remove(handler); }
         @Override public void addActivityListener(ActivityListener listener) {}
         @Override public void removeActivityListener(ActivityListener listener) {}
     }

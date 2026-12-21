@@ -31,6 +31,7 @@ final class NativeLibraryAssets {
 
     private static final class Transfer {
         final NativeAddOns.Reference reference;
+        final boolean connectedFixture;
         final Timer timer;
         AssetConsumer consumer;
         Path directory;
@@ -44,6 +45,7 @@ final class NativeLibraryAssets {
 
         Transfer(NativeAddOns.Reference reference) {
             this.reference = reference;
+            connectedFixture = net.rptools.maptool.client.MapTool.getClient() instanceof NativeConnectedFixtureClient;
             timer = new Timer(TIMEOUT_MS, ignored -> fail(this, "timeout"));
             timer.setRepeats(false);
         }
@@ -200,6 +202,12 @@ final class NativeLibraryAssets {
             var assets = new java.util.concurrent.ConcurrentHashMap<MD5Key, Asset>();
             try {
                 if (Files.size(file) == transfer.size) {
+                    if (transfer.connectedFixture) {
+                        byte[] expected = NativeProbeLibrary.archive();
+                        // Check the assembled file itself before any native importer runs.
+                        if (transfer.size != expected.length || !Arrays.equals(expected, Files.readAllBytes(file)))
+                            throw new IOException("Unexpected connected fixture archive bytes");
+                    }
                     archive = NativeLibraryArchive.read(file, transfer.reference);
                     library = new AddOnLibraryImporter(assets).importFromFile(file.toFile());
                     if (!library.getAssetKey().toString().equalsIgnoreCase(transfer.reference.assetKey())

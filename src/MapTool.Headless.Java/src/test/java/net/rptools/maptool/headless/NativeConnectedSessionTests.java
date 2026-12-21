@@ -40,7 +40,8 @@ public final class NativeConnectedSessionTests {
     private static final String OWNER_GM = "sixb-test-gm";
     private static final String OWNER_PLAYER = "sixb-test-player";
     private static final Set<String> CASES = Set.of("observer", "runner", "post-observer", "wrong-campaign",
-            "wrong-roster", "wrong-asset", "true-flag", "wrong-fingerprint", "replaced-campaign");
+            "wrong-roster", "wrong-asset", "true-flag", "wrong-fingerprint", "replaced-campaign",
+            "incomplete-transfer", "interrupted-transfer", "late-transfer");
 
     public static void main(String[] args) {
         Thread.ofVirtual().start(() -> {
@@ -72,7 +73,7 @@ public final class NativeConnectedSessionTests {
         var dataDirectory = Path.of(System.getProperty("MAPTOOL_DATADIR"));
         var fixturePath = dataDirectory.getParent().resolve("fixture-campaign.pb");
         var connection = new NativeConnectedTransportTests.ScriptedConnection(username, handshake(scenario));
-        if (!observer) connection.serveProbeArchive();
+        if (!observer) connection.serveProbeArchive(scenario);
         var client = new NativeConnectedFixtureClient(new LocalPlayer(username, NativeConnectedTransportTests.TEST_PASSWORD),
                 connection, OWNER_GM, OWNER_PLAYER);
         String approvedFingerprint = scenario.equals("wrong-fingerprint")
@@ -93,7 +94,10 @@ public final class NativeConnectedSessionTests {
         check(connection.applicationMessages().stream().allMatch(kind -> kind == Message.MessageTypeCase.GET_ASSET_MSG
                         || kind == Message.MessageTypeCase.HEARTBEAT_MSG), "Unexpected synthetic outbound frame");
         boolean ranProbe = scenario.equals("runner");
-        check(assets == (ranProbe ? 1 : 0) && client.assetRequested() == ranProbe, "Exact probe asset request count");
+        boolean requestedProbe = ranProbe || Set.of("incomplete-transfer", "interrupted-transfer", "late-transfer")
+                .contains(scenario);
+        check(assets == (requestedProbe ? 1 : 0) && client.assetRequested() == requestedProbe,
+                "Exact probe asset request count");
         check(JSMacro.isFunctionDefined("js.fixture.sixbprobe") == ranProbe, "Exact JavaScript callback registration outcome");
         check(UserDefinedMacroFunctions.getInstance().isFunctionDefined("fixture.sixbalias") == ranProbe,
                 "Exact MTScript callback registration outcome");
@@ -106,20 +110,20 @@ public final class NativeConnectedSessionTests {
         } else {
             check(failure != null && observed == null, "Invalid fixture was accepted");
             String required = switch (scenario) {
-                case "wrong-campaign", "replaced-campaign" -> "Unexpected synthetic campaign identity";
-                case "wrong-roster", "wrong-asset" -> "Connected fixture failed during startup";
+                case "wrong-campaign" -> "Unexpected synthetic campaign identity";
+                case "wrong-roster", "wrong-asset", "replaced-campaign" -> "Connected fixture failed during startup";
+                case "incomplete-transfer" -> "Approved probe asset transfer timed out";
+                case "interrupted-transfer", "late-transfer" -> "Connected synthetic fixture is no longer ready";
                 case "true-flag" -> "Synthetic ordinary initialization requires a native Boolean false flag";
                 case "wrong-fingerprint" -> "Native campaign or datastore fingerprint mismatch";
                 default -> throw new IllegalStateException("Unknown failure case");
             };
             if (!hasCause(failure, required)) reportFailure(failure);
             check(hasCause(failure, required), "Unexpected failure phase for " + scenario);
-            if (scenario.equals("wrong-roster"))
-                check("Native event failed: PLAYER_CONNECTED_MSG (IllegalStateException)".equals(StageOne.failure.get()),
-                        "Native event guard did not reject roster drift");
-            if (scenario.equals("wrong-asset"))
-                check("Connected fixture requires the exact original add-on advertisement".equals(StageOne.failure.get()),
-                        "Native handshake guard did not reject unexpected add-on identity");
+            if (Set.of("wrong-roster", "wrong-asset", "replaced-campaign", "interrupted-transfer", "late-transfer")
+                    .contains(scenario))
+                check("Connected fixture inbound traffic rejected".equals(StageOne.failure.get()),
+                        "Native ingress guard did not reject unexpected traffic or disconnect");
         }
     }
 
