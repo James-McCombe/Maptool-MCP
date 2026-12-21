@@ -8,8 +8,8 @@ Develop a customized, headless MapTool client with extensible features exposed
 through an API, designed to enable AI-assisted interaction and control of
 MapTool. The client should conceptually behave like a normal MapTool client
 without a graphical interface. MapTool remains authoritative for campaign state
-and execution. MapTool MCP is the initial integration interface, not the full
-identity of the product.
+and execution. The console is the current product interface. MCP and other
+interfaces are future integrations.
 
 The long-term objective is to allow a human GM to participate as a player while an AI GM manages encounters, NPCs, narrative and game mechanics under human supervision.
 
@@ -28,14 +28,17 @@ Each stage should provide independently useful functionality.
 The natural development direction, subject to separate owner approval, is:
 
 1. Macro discovery and inspection (implemented and owner-validated in 7.1).
-2. Native headless execution context and runtime integration investigation (7.2).
+2. Native runtime, local selection and button inspection through 7.2g.2,
+   followed by archive discovery, passive services and synthetic execution
+   through Increment 5. General execution in 7.2 remains open.
 3. Macro execution and authoritative verification, following owner approval of the implementation approach.
 4. Additional focused queries and operations as requirements emerge.
 5. Capability discovery and registry.
 6. Reusable AI skills and specialized integrations.
 
-These are roadmap priorities. The 7.2 investigation is approved, and macro
-execution implementation remains subject to the next owner checkpoint.
+These are roadmap priorities. See the [current hold](../BACKLOG.md#current-checkpoint)
+for the owner decision before any further review or implementation. The
+validated fixture path does not establish real-framework readiness.
 
 The headless client implements operations and maintains the working campaign
 state needed for efficient interaction. Interfaces expose these capabilities.
@@ -44,20 +47,19 @@ objects can be retrieved on demand when supported. Consumers need not receive
 or retain the full campaign state. Diagnostic logging remains independent from
 information returned through AI interfaces.
 
-The client remains independent of MCP transport as practical. MCP is its initial
-AI integration interface. Other applications may eventually use the same client
+The client remains independent of MCP transport as practical. MCP is a
+planned AI integration interface. Other applications may eventually use the same client
 functionality. This direction does not require a new API abstraction. Robo-GM
 is an eventual AI consumer, not the headless client itself.
 
 ## Integration direction
 
-1. Continue testing the native protocol library against the pinned MapTool
-   version and improve synchronization coverage where upstream semantics are
-   confirmed.
-2. Add further protocol operations as small, explicitly verified milestones,
-   with authoritative server-state checks for mutations.
-3. Design and implement a separate MCP server that exposes carefully scoped
-   campaign inspection and control tools over the native protocol client.
+1. Preserve the native Java adapter and independent legacy protocol library,
+   with focused compatibility and synchronization work when authorized.
+2. Add client capabilities as small, explicitly verified milestones with
+   authoritative server-state checks for mutations.
+3. Explore HTTP and MCP interfaces to expose carefully scoped reusable C#
+   application capabilities over the client runtime.
 4. Explore agent roles such as assistant GM, autonomous GM and AI-controlled
    player characters, plus optional adapters for external rules and campaign
    memory services.
@@ -157,7 +159,7 @@ that survives initiative rounds, context resets and model changes without
 retaining the full conversation. Potential information includes motivations,
 current objectives, awareness and known threats, last known threat locations,
 and active or unfinished plans with progress or completion status. For
-example, a Goblin Chef might pursue recovering and cooking a defeated Watchmage
+example, a creature with a cooking objective might pursue recovering a defeated opponent
 after combat while still prioritizing immediate survival.
 
 Keep three concepts distinct: mechanical state maintained by MapTool and its
@@ -236,21 +238,18 @@ Prefer invoking existing MapTool/framework operations over duplicating their mec
 Future framework-first workflows may discover available token macros, inspect
 relevant metadata, determine execution contexts and required inputs, execute
 appropriate existing macros, observe resulting chat and mechanical changes,
-and reconcile authoritative state when needed. Native peer macro execution is
-available, and the exact invocation context, dependencies and outcome
-evidence require further validation before implementation. Avoid direct property
+and reconcile authoritative state when needed. Stock MapTool has native peer
+macro execution messages, whose invocation context, dependencies and outcome
+evidence need further validation before any authorized use by the adapter. Avoid direct property
 manipulation when an appropriate framework operation exists.
 
 The [native client functionality preservation decision](ARCHITECTURE.md#native-client-functionality-preservation)
 establishes independent programmatic map, selection and macro context as the
-direction for supported GM operations. The current investigation identified a
-client-local native selection model and client-runtime macro interpreter.
-Future work should adapt the smallest necessary native runtime services,
-preserve existing framework execution and reconcile the resulting protocol
-events. Establish a harmless proof of concept using the headless client's own
-GM execution context before extending to interactive or combat workflows.
-The runtime integration and process/connection boundaries remain subject to
-owner approval. See [native headless execution context](PROTOCOL.md#native-headless-execution-context-investigation).
+direction for supported GM operations. The implemented Java child provides an independent selection model, native
+interpreter services and controlled synthetic execution. Real framework effects,
+invocation and interactive or combat workflows remain prospective. The accepted
+process and connection boundaries are recorded in the architecture, while the
+[backlog](../BACKLOG.md#current-checkpoint) defines the present hold. See [native headless execution context](PROTOCOL.md#native-headless-execution-context-investigation).
 
 ## MCP Integration
 
@@ -268,7 +267,10 @@ Expose reusable MapTool capabilities through an MCP server.
 - [ ] Clear mutation results and authoritative verification.
 - [ ] Appropriate authorization and safety controls.
 
-The MCP server should consume the independent protocol library rather than contain native protocol implementation details.
+The prospective MCP server would expose focused reusable C# application
+capabilities, with the same internal runtime and authority boundaries. The
+independent protocol library continues serving its legacy clients. No new
+API abstraction has been authorized.
 
 Keep operations predictable and composable, with stable identifiers, compact
 structured outputs and optional detail, and explicit success, failure or
@@ -489,4 +491,6 @@ The native persistent session and read-only interactive queries are available. F
 
 ## Deferred macro discovery and execution
 
-See the [deferred candidate in the backlog](../BACKLOG.md#deferred-candidate--token-macro-discovery-and-execution) for native macro discovery and execution investigation.
+Macro button discovery, inspection and verified archive preparation are
+implemented. For remaining real-framework execution requirements and
+authorization, see the [deferred candidate in the backlog](../BACKLOG.md#deferred-candidate--token-macro-discovery-and-execution).

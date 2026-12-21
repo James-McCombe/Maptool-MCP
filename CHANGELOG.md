@@ -1,5 +1,31 @@
 # Milestone history and validation
 
+## Native runtime implementation checkpoint
+
+At the documentation handoff, local HEAD, local main and GitHub main were
+verified at `cfeb11d5ad31267ae393a43f86ada8c6d9ac6939`. This is the
+implementation baseline. A later documentation commit can change HEAD.
+The earlier investigation `57b9073` and efficiency guidance
+`eb641cc` preceded the nine synchronized native-runtime commits:
+
+| Increment | Verified commit trail |
+| --- | --- |
+| 1 | `5cd62a5`, `ee1f797` |
+| 2 | `74e300e` |
+| 3 | `91cbfd1` |
+| 4 | `5e76cf0`, `87cd659`, `abf735d` |
+| 5 | `d8d72c9`, `cfeb11d` |
+
+Prior read-only native inspection, reference discovery and archive inspection
+were established by `672182c`, `1451745` and `33d406f`, respectively.
+These are synchronized commits, with validation evidence historically recorded
+below. Read-only handoff checks matched the seven schema hashes, pinned JAR
+digest and every direct package version against its lock file. Historical
+application results were retained without rerunning tests or live operations.
+Independent documentation checks covered the recorded claims only. No
+independent implementation review of completed Increments 4 and 5 is recorded.
+The separate pre-PF2E readiness review is on hold. Increment 6 is unapproved.
+
 ## Native runtime increment 5 — Semantic and presentation adapters
 
 The headless interpreter uses the existing native campaign, zone, token and
@@ -17,7 +43,8 @@ Checkpoint `d8d72c9` compiled externally and passed all nine initial
 `Invoke-NativeClient.ps1 @native -Action TestSemantic` scenario processes in
 the owner's PowerShell session. The extended targeted suite passed all 11
 scenarios (exit 0), followed by external `-Action Test` (exit 0) with all 33
-top-level scenario processes passing. This includes six StageOne processes,
+top-level scenario processes passing. Targeted counts overlap the integrated
+suite and are not additive. This includes six StageOne processes,
 one connection lifecycle process, one library asset process, four native
 registration cases, ten registration lifecycle cases and 11 semantic cases.
 The existing bounded timeout case verified its child process's uncertain
@@ -51,7 +78,8 @@ ordinary persistent operation remains passive. See the
 
 Checkpoint 4A (`5e76cf0`) compiled externally and `NativeLibraryAssetTests`
 passed (exit 0) after correcting two synthetic campaign fixture serialization
-errors. Checkpoint 4B (`87cd659`) compiled externally and all four isolated
+errors, including an unnamed synthetic Zone requiring valid serialization
+metadata. These were synthetic fixture defects. No live evidence was obtained. Checkpoint 4B (`87cd659`) compiled externally and all four isolated
 `NativeRegistrationTests` scenarios passed (exit 0 each). The owner ran the
 integrated `Invoke-NativeClient.ps1 @native -Action Test` externally using
 Java 21, MapTool 1.18.9 dependencies and pinned upstream revision
@@ -68,7 +96,7 @@ regression validation was performed. Increment 5 was pending owner approval at
 that checkpoint.
 
 
-## Native runtime increment 3 ? Verified native library preparation
+## Native runtime increment 3 — Verified native library preparation
 
 The verified MTLib transfer now retains the original archive and prepares a
 native AddOnLibrary using the pinned importer, isolated native Asset storage
@@ -106,9 +134,24 @@ because waiting for its delivery would block the event dispatcher.
 
 Owner-provided external PowerShell validation confirmed Java compilation,
 PASS passive game data, all existing native Java regression scenarios and
-exit code 0. Accepted without repeating the tests. No live validation was
-performed for this increment.
+exit code 0. The property-removal check uses native MemoryDataStore
+semantics: hasProperty false and an undefined DataValue, preserving siblings.
+Accepted without repeating the tests. No live validation was performed.
 
+
+## Native runtime increment 1 - Passive services and build harness
+
+Commits `5cd62a5` and `ee1f797` corrected the launcher to stop after javac
+failure, installed isolated passive native services, and added tests for
+native parser and bundled resource access, legacy library-token tracking
+without callback execution, duplicate initialization rejection, removed-zone
+tracking, zero windows and explicit test-process exit. The
+[corrected builtin lifecycle](docs/HEADLESS-RUNTIME-INVESTIGATION.md#corrected-builtin-lifecycle-boundary)
+explains why passive loading omits built-in stat-sheet initialization and
+the active add-on callbacks. Passive runtime status is separate from
+campaign and execution readiness. Later integrated suites include the
+Increment 1 coverage. A standalone validation count for this checkpoint
+is not recorded here.
 
 ## Native read-only MTLib asset and script inspection
 
@@ -205,8 +248,8 @@ passed. All 404 C# regression tests passed with zero failures or skips; the
 Release build succeeded with zero warnings or errors.
 
 Live testing connected to the authorized development campaign with a single
-Java-owned GM connection, switched between two maps, selected Goblin Pyro,
-selected Goblin Chef and Goblin Commando together, and cleared the selection.
+Java-owned GM connection, switched between two maps, selected a single token,
+selected two other tokens together, and cleared the selection.
 Each selection was verified by a follow-up query; six selection events and
 a heartbeat were received. The final status reported connected with zero
 windows and campaign queries remained available. The owner observed that
@@ -373,9 +416,9 @@ references can also be listed. Native macro and add-on reference change
 events update the working cache. Map reconciliation covers macro properties.
 See [protocol findings](docs/PROTOCOL.md#token-targeting-and-macro-discovery).
 
-Read-only validation on the shared GM development server at `127.0.0.1:51234`
-used the distinct `MCP-MacroDiscovery` identity and the existing environment
-credential. The campaign snapshot contained one map and five tokens. Four
+Read-only validation on the shared GM development server used a distinct
+GM identity and the existing environment credential. The campaign snapshot
+contained one map and five tokens. Four
 creature tokens exposed 32, 31, 28 and 32 native buttons respectively. One
 library token had no macro buttons. The campaign and GM panels exposed one
 and fifty buttons respectively, and the handshake advertised one add-on
@@ -399,7 +442,7 @@ execution and MCP transport remain deferred. GUI comparison and owner review
 were pending at the original implementation boundary. The owner subsequently
 confirmed 7.1 was validated in the Milestone 7.2 request.
 
-## Milestone 6.4c ? Receive-loop fairness and final integration verification
+## Milestone 6.4c — Receive-loop fairness and final integration verification
 
 The original independent audit classified F7 as a low-severity reliability
 risk. When a receive task and an operation request were both ready,
@@ -477,7 +520,7 @@ owner-observed evidence. No additional live server work was needed or
 performed. Native refresh correlation and atomicity limitations remain as
 recorded in the [protocol documentation](docs/PROTOCOL.md#persistent-session-lifecycle).
 
-## Milestone 6.4b.4 ? Cancellation and interactive console lifecycle
+## Milestone 6.4b.4 — Cancellation and interactive console lifecycle
 
 Remediated reliability audit findings F4, F6 and F8. The persistent receive
 loop previously treated cancellation of its linked refresh deadline as a
@@ -516,7 +559,7 @@ zero failures or skips. The Release solution build succeeded with zero
 warnings and errors. `git diff --check` passed.
 
 Separate live chat observation: the client authenticated as GM using
-`MCP-ChatVisibility-64b4` and transmitted one existing native channel-2
+a distinct GM identity and transmitted one existing native channel-2
 message, "Milestone 6.4b.4 channel 2 visibility test". The owner confirmed
 the message appeared in the GM GUI and was absent from the independent player
 GUI. The test client quit with exit code 0, reported TCP closure and its
@@ -525,7 +568,7 @@ acknowledgement, and GUI visibility does not establish confidentiality.
 No channel changes, token or initiative mutations, campaign saves or
 macro operations were performed.
 
-## Milestone 6.4b.3 ? Verified result preservation
+## Milestone 6.4b.3 — Verified result preservation
 
 Remediated reliability audit finding F3. Persistent token and initiative
 mutation results previously read the current cache after authoritative
@@ -628,17 +671,22 @@ Historical records describe the evidence available at each milestone. Later find
 - [Message size limit correction](#message-size-limit-correction), [environment-variable authentication](#environment-variable-authentication)
 - [5.1](#milestone-51--incoming-chat), [5.2a](#milestone-52a--authoritative-token-inspection), [5.2](#milestone-52--battlefield-synchronization), [5.3](#milestone-53--observation-and-diagnostics), [5.4](#milestone-54--cache-reconciliation-diagnostic)
 - [6.1](#milestone-61--persistent-session-foundation), [6.2](#milestone-62--interactive-read-only-commands), [6.3a](#milestone-63a--persistent-token-mutations-and-outbound-chat), [6.3b](#milestone-63b--persistent-initiative-operations), [6.3c](#milestone-63c--combined-persistent-session-mutation-validation)
+- [6.4 reliability audit](#milestone-64c--receive-loop-fairness-and-final-integration-verification), [F1](#milestone-64b1--native-property-matching-correctness), [F2/F5](#milestone-64b2--transmission-and-uncertainty-classification), [F3](#milestone-64b3--verified-result-preservation), [F4/F6/F8](#milestone-64b4--cancellation-and-interactive-console-lifecycle)
+- [7.1](#milestone-71--token-targeting-and-macro-discovery), [7.2 Phase A](#milestone-72--native-macro-execution-phase-a-owner-review), [7.2b](#milestone-72b--headless-runtime-and-native-interaction-investigation), [7.2c](#milestone-72c--stage-1-native-headless-gm-runtime-owner-review), [7.2d](#milestone-72d--persistent-native-runtime-and-cjava-integration), [7.2e](#milestone-72e--native-campaign-event-synchronization), [7.2f](#milestone-72f---native-map-and-token-selection), [7.2g.1](#milestone-72g1---native-macro-enumeration), [7.2g.2](#milestone-72g2---native-macro-inspection)
+- [Native runtime increments and commit trail](#native-runtime-implementation-checkpoint)
 - [Codex-assisted live testing](#codex-assisted-live-testing-capability)
 
 ## Milestone 4.1 — Token movement
 
 Recorded live test procedure:
 
-With the test campaign open on a MapTool 1.18.9 server at `127.0.0.1:51234`, run
-the following from an interactive PowerShell terminal:
+The authorized MapTool 1.18.9 development-server check used the legacy
+move command below. Historical command templates use the neutral
+[connection variables](README.md#console-examples) and substituted campaign
+identifiers. The original validation was owner-authorized.
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --move-token --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id 4A84C3FB887A4C62BD112205FD92B531 --x 600 --y 500
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --move-token --map-id '<target-map-id>' --token-id '<movement-token-id>' --x 600 --y 500
 ```
 
 Check the displayed map, token name and current/requested coordinates. Press
@@ -648,16 +696,15 @@ map refresh.
 
 ## Milestone 4.2 — Token property update
 
-Milestone 4.2 passed owner live validation against MapTool 1.18.9. The Mage
-token's `HP` property was changed from `40` to `25` using the native
+Milestone 4.2 passed owner live validation against MapTool 1.18.9. Participant B's `HP` property was changed from `40` to `25` using the native
 `setProperty` command. The authoritative map refresh confirmed `25`, and the
 owner independently verified the value in the MapTool UI.
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --set-token-property --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id E5F2BCD093844F008CCA6A2EF16FA665 --property-name HP --property-value 25
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --set-token-property --map-id '<target-map-id>' --token-id '<participant-B-id>' --property-name HP --property-value 25
 ```
 
-Check that the displayed token is Mage, the current raw value is `40`, and the
+Check that the displayed token is participant B, the current raw value is `40`, and the
 requested value is `25`. Press `Y` to apply it, or `N`, Enter or Escape to
 cancel. MapTool treats the property name as a string key and this client treats
 the value as an uninterpreted string.
@@ -669,7 +716,7 @@ verification passed all 256 tests, and the Release solution build completed
 with zero warnings or errors. The final controlled live protocol regression
 passed all 15 authorized operations across the seven initiative operations,
 including both repeated no-op cases. The original target-map initiative state
-was restored and Map2 initiative state remained unchanged. The owner also
+was restored and the unrelated map initiative state remained unchanged. The owner also
 observed live MapTool GUI changes during development, including initiative
 movement, holding and unholding, and connection and disconnection. Automated
 failure scenarios were not all reproduced live; automated, live protocol and
@@ -681,16 +728,16 @@ correct; the cause of the intermediate transition remains unverified.
 
 ### 4.3.1 — Advancement
 
-Milestone 4.3.1 passed owner live protocol validation on map `222`
-(`22B77CB4EC7A45D09BFF5F847CCBB6B9`). Mystic at round 1, entry 2 advanced to
-Troll at round 2, entry 0; then Troll at round 2, entry 0 advanced to Mage at
-round 2, entry 1. Both operations received authoritative server confirmation,
+Milestone 4.3.1 passed owner live protocol validation on the authorized
+target map. Participant A at round 1, entry 2 advanced to participant C at
+round 2, entry 0. Participant C at round 2, entry 0 then advanced to
+participant B at round 2, entry 1. Both operations received authoritative server confirmation,
 and all three initiative entries were retained. This records protocol
 validation only; no independent UI verification is claimed. The command used
 for the first advancement was:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --advance-initiative --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --advance-initiative --map-id '<target-map-id>'
 ```
 
 Review the displayed current and proposed entries before pressing `Y` to
@@ -699,69 +746,70 @@ authoritative refresh confirms the new initiative state.
 
 ### 4.3.2 — Entry management
 
-Milestone 4.3.2 passed owner live server validation on map `222`
-(`22B77CB4EC7A45D09BFF5F847CCBB6B9`). The owner added Elf with initiative
-value `10`; authoritative refresh confirmed the entry, holding `false`, and an
-increase from three to four entries while round 2 and Mage at active index 1
-remained unchanged. The owner then removed Elf; authoritative refresh confirmed
+Milestone 4.3.2 passed owner live server validation on the authorized target
+map. The owner added an additional token with initiative value `10`.
+Authoritative refresh confirmed the entry, holding `false`, and an increase
+from three to four entries while round 2 and participant B at active index 1
+remained unchanged. The owner then removed the additional token. Authoritative refresh confirmed
 the count returned to three with round and active entry unchanged. Both
 sessions disconnected cleanly. These results confirm server state; no
-independent UI verification or live confirmation of Elf's retained token
+independent UI verification or live confirmation of the additional token's retained
 properties was claimed from those operation sessions. In the owner's final
-campaign snapshot, Elf remained on map 222 after removal from initiative. The
+campaign snapshot, the additional token remained on the target map after removal from initiative. The
 owner confirmed its token ID, coordinates and all raw properties were
 unchanged: HP `55`, AC `20` and Dexterity `20`. Initiative contained the
-original three entries, round remained 2, and Mage remained active at index 1.
+original three entries, round remained 2, and participant B remained active
+at index 1.
 This snapshot confirms the retained token data and restored initiative state;
 no independent UI verification is claimed.
 
-First retrieve the campaign snapshot and identify the Elf token ID on map 222:
+First retrieve the campaign snapshot and identify the additional token ID on the target map:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60
 ```
 
-Then replace `REPLACE_WITH_ELF_TOKEN_ID_FROM_SNAPSHOT` with that token's ID to
+Then replace `<additional-token-id>` with that token's ID to
 add it with initiative value `10`:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --add-to-initiative --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id REPLACE_WITH_ELF_TOKEN_ID_FROM_SNAPSHOT --initiative-value 10
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --add-to-initiative --map-id '<target-map-id>' --token-id '<additional-token-id>' --initiative-value 10
 ```
 
 Remove that same entry (and any duplicate initiative occurrences) with:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --remove-from-initiative --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id REPLACE_WITH_ELF_TOKEN_ID_FROM_SNAPSHOT
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --remove-from-initiative --map-id '<target-map-id>' --token-id '<additional-token-id>'
 ```
 
 ### 4.3.3 — Initiative value editing
 
 Milestone 4.3.3 passed owner live protocol validation on MapTool 1.18.9. The
-snapshot showed Mage at `13.11`; the owner changed the value to `13.2` and
+snapshot showed participant B at `13.11`; the owner changed the value to `13.2` and
 restored it to `13.11`. Both mutations received authoritative server
 confirmation. Fractional values were retained without rounding or
-reformatting. Mage remained active at index 1 in round 2, and initiative order,
+reformatting. Participant B remained active at index 1 in round 2, and initiative order,
 unrelated values and holding flags were preserved. Token names and IDs
 displayed correctly, and both sessions disconnected cleanly. This records
 server and console verification; no independent UI verification or live
 duplicate-entry testing is claimed.
 
-To confirm Mage's current value, retrieve the snapshot:
+To confirm participant B's current value, retrieve the snapshot:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60
 ```
 
-Set Mage's value to `13.2`:
+Set participant B's value to `13.2`:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --set-initiative-value --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id E5F2BCD093844F008CCA6A2EF16FA665 --initiative-value 13.2
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --set-initiative-value --map-id '<target-map-id>' --token-id '<participant-B-id>' --initiative-value 13.2
 ```
 
-Restore Mage's value to `13.11` with:
+Restore participant B's value to `13.11` with:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --set-initiative-value --map-id 22B77CB4EC7A45D09BFF5F847CCBB6B9 --token-id E5F2BCD093844F008CCA6A2EF16FA665 --initiative-value 13.11
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --set-initiative-value --map-id '<target-map-id>' --token-id '<participant-B-id>' --initiative-value 13.11
 ```
 
 ### 4.3.4a — Sorting
@@ -769,7 +817,7 @@ dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuratio
 Milestone 4.3.4a passed owner live protocol validation against MapTool 1.18.9.
 Ascending and descending sorting both succeeded. Two already-sorted requests
 were recognized without sending an update. Fractional initiative `13.11` was
-preserved, as were entry count, holding flags and round. Mystic remained the
+preserved, as were entry count, holding flags and round. Participant A remained the
 active entry when ascending sorting moved it from index 2 to index 0. The
 server authoritatively verified every mutation. This records protocol
 validation; no separate UI verification is claimed. Manual initiative
@@ -778,12 +826,12 @@ reordering is covered separately under Milestone 4.3.4b.
 ### 4.3.4b — Manual reordering
 
 Milestone 4.3.4b passed owner live protocol validation against MapTool 1.18.9.
-The owner moved active Mystic from index 0 down to index 1; Mage became active
+The owner moved active participant A from index 0 down to index 1; participant B became active
 at index 0 and the server confirmed the change. The owner then moved non-active
-Mystic from index 1 up to index 0; Mage remained active and moved to index 1,
+participant A from index 1 up to index 0; participant B remained active and moved to index 1,
 again with server confirmation. Both moves preserved round 2, initiative
-values, holding flags and entry count. Final order was Mystic (`12`), Mage
-(`13.11`, active) and Troll (`22`). This records owner live protocol
+values, holding flags and entry count. Final order was participant A (`12`), participant B
+(`13.11`, active) and participant C (`22`). This records owner live protocol
 validation; no separate UI verification is claimed.
 
 ### 4.3.5 — Holding
@@ -886,7 +934,7 @@ movement, Haste and active effects reported three; movement, attacks and
 damage reported three; creature death and initiative removal reported zero;
 and token editing, initiative changes and token deletion reported zero.
 All six reported differences involved fields without incremental handlers:
-notes, gm_notes and gm_name. For both Watchmage and Goblin Chef, the values
+notes, gm_notes and gm_name. For both affected tokens, the values
 differed only between absent and empty string representations. The exact
 cause is unverified, and the owner accepted these metadata differences as
 non-blocking. No tracked gameplay-field discrepancies were reported.
@@ -938,8 +986,8 @@ refresh. The Release build passed with zero warnings or errors and
 `git diff --check` passed.
 
 Codex autonomously performed and passed bounded live validation against
-`127.0.0.1:51234` using the distinct
-`MCP-ReadOnly` username and the existing session-scoped credential. One
+the authorized development server using a distinct GM username and the
+existing session-scoped credential. One
 authentication and one TCP connection served help, status, map and token
 listing, single and multiple token inspection, initiative retrieval and an
 explicit refresh. The refresh reported a match; subsequent token and
@@ -976,8 +1024,7 @@ change, both sort directions, both movement directions, holding and its
 restoration, participant removal and re-addition, and advancement. Two
 repeated requests were confirmed as no-ops. All five original initiative
 entries, their order, values and holding flags were restored; round 1 remained
-unchanged and the active entry advanced from index 0 (Big Boss Goblin) to
-index 1 (Goblin Chef). The initial explicit refresh reported an unexplained difference. This is a
+unchanged and the active entry advanced from index 0 to index 1. The initial explicit refresh reported an unexplained difference. This is a
 non-blocking observation for future integration and reliability validation.
 Its cause has not been investigated. The final explicit refresh matched the cache.
 Token listing confirmed all original tokens and coordinates remained present. Six test-action chat
@@ -1001,7 +1048,7 @@ inaccessibility after shutdown, even after earlier successful mutations.
 
 The owner authorized the specific target and reversible batch following a
 separate read-only discovery connection. The combined validation used one
-authenticated `MCP-CombinedTest` connection to the development server and the
+authenticated distinct GM connection to the development server and the
 existing persistent-session API and confirmation callbacks. An initial
 authoritative refresh matched the cache. Six mutations were verified in an
 interleaved sequence: movement, initiative holding, property modification,

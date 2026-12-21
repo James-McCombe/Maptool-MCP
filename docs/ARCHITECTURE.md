@@ -2,12 +2,10 @@
 
 ## Product definition
 
-This project is a **customized, headless MapTool client with extensible
-features exposed through an API, designed to enable AI-assisted interaction
-and control of MapTool**. It is intended to behave conceptually like a normal
-MapTool client without requiring a graphical interface. MapTool remains
-authoritative for campaign state and execution. MapTool MCP is the initial
-integration interface, not the identity or limit of the product.
+MapTool MCP is a headless MapTool client designed for AI-assisted interaction
+and control. MapTool remains authoritative for campaign state and execution.
+The current interface is the C# console. External APIs, including MCP, are
+planned integrations.
 
 The client implements operations and maintains operational state. Interfaces
 expose client capabilities to AI applications and other consumers. AI
@@ -22,17 +20,19 @@ Established decisions and design rationale. Mandatory development constraints re
   authentication, protobuf DTOs generated from the pinned upstream schemas,
   snapshot handling, the in-memory cache, persistent session lifecycle,
   and confirmed token and initiative mutation operations.
-- `src/MapTool.Console` provides the console entry point, masked GM password
-  prompt, command-line options, confirmation prompt and diagnostics.
+- `src/MapTool.Console` provides the console entry point, process lifecycle,
+  correlated consumer requests, legacy command validation and confirmations.
+- `src/MapTool.Headless.Java` contains the native adapter, pinned source
+  overlay, bounded StageOne entry point and isolated synthetic fixtures.
 - `tests/MapTool.Protocol.Tests` contains focused unit and simulated-TCP tests.
 - `third_party/maptool/1.18.9` contains the unmodified upstream protobuf
   schemas, the upstream license, schema hashes and provenance record.
 
-The current C# implementation uses MapTool's standard framed TCP protocol
-directly, without loading the MapTool JAR, initializing its graphical
-interface, or requesting image assets. Campaign state is held in memory;
-there is no database or persistent cache. The execution runtime remains an
-architectural decision for the next implementation checkpoint.
+The accepted native reuse decision below establishes Java as an internal
+child of the default C# console. The original independent C# TCP client and
+verified operations are preserved in explicit legacy mode, requiring no JAR.
+The stock server and original JAR remain unmodified, and the pinned source overlay preserves
+desktop paths. Each session owns process-local campaign state.
 
 The headless MapTool client maintains authenticated persistent connections,
 monitors incoming events, caches the working campaign and token state, performs
@@ -43,16 +43,16 @@ operational state needed for efficient interaction. It is not a duplicate
 database of every native object.
 
 The underlying client functionality remains independent of MCP transport as
-practical. MCP is the initial interface through which AI applications discover
-and invoke capabilities. Other applications and interfaces may consume the
-same functionality in the future. This decision does not establish a new API
+practical. The console is the current interface. HTTP, MCP, discovery of capabilities and
+procedural AI skills are future proposals that could expose the same client
+functionality to multiple consumers. This decision does not establish a new API
 abstraction or implementation requirement.
 
 AI applications should use focused queries and documented interfaces to
 retrieve the information needed for a decision. They do not need to understand
 protobuf messages, native protocol details or complete campaign JSON. The
-client knows the campaign. The API exposes its capabilities. The AI decides
-what to do with them.
+client maintains the working campaign state. Future consumer interfaces
+would expose its capabilities for AI applications to use.
 
 The native protocol library and client remain independent of MCP and
 game-system-specific functionality. MapTool remains authoritative for
@@ -62,8 +62,11 @@ possible. For example, PF2E MTLib already handles attack rolls, damage,
 critical damage and resistance calculations. The project should not duplicate
 those mechanics in a new rules engine.
 
-Robo-GM is an eventual AI consumer of the client, alongside other AI assistants
-and applications. It is not the headless client itself.
+Framework integrations own ruleset-specific discovery, initialization and
+execution requirements within the generic client's authorization boundaries.
+The proposed Robo-GM would consume client capabilities for game decisions,
+specialized agent coordination and persistent campaign knowledge. The
+[development orchestrator](DEVELOPMENT.md) coordinates repository work only.
 
 ## Campaign state and information retrieval
 
@@ -141,11 +144,13 @@ confirmed native dependencies and candidate approaches.
 ### Independent native Java runtime
 
 Stage 1 demonstrated native startup using the pinned MapTool 1.18.9 JAR
-and seven-class source overlay. Milestone 7.2d makes the C# application
-the lifecycle and API boundary. Java is an internal child process and owns
-the single persistent native GM connection and campaign model. C# owns
-request validation, correlation, result interpretation and consumer
-authorization. MapTool remains authoritative for native campaign state.
+and seven-class source overlay. Since Milestone 7.2d, Java has owned the
+single persistent native GM connection and campaign model in default mode.
+`NativeConsole` manages the child process, checks command syntax and prints
+JSON results and events. `NativeAdapterProcess` checks response envelopes and
+correlates requests. Consumer-specific result interpretation and authorization
+belong at the C# application boundary in future integrations. The current
+console has no per-consumer authorization layer.
 
 The C# console launches Java and waits for readiness over UTF-8
 newline-delimited JSON. Responses correlate by request ID; structured
@@ -156,8 +161,9 @@ discarded on process exit.
 
 The existing C# protocol library and standalone command paths are
 preserved through explicit --legacy-protocol mode for transition and
-regression testing. The default console path uses only Java. Neither
-mode launches the other runtime.
+regression testing. The default C# console delegates MapTool communication to Java without a
+second C# socket or per-operation login. Legacy mode uses only the C#
+protocol client.
 
 The headless event adapter uses the same native Campaign, Zone, Token and
 InitiativeList model methods as the graphical client. The native receiver
@@ -176,9 +182,11 @@ The native protocol has no event sequence or revision identifier, so the
 session cannot detect every lost, duplicated or reordered application-level
 update. A fresh session obtains the initial authoritative campaign.
 
-Selection context, script callbacks, additional API migration and framework
-initialization remain future milestones.
-See [Stage 1 results](HEADLESS-RUNTIME-INVESTIGATION.md#stage-1-native-gm-runtime).
+Selection context, passive runtime services, game-data synchronization,
+verified archive preparation and synthetic controlled initialization are
+implemented through Increment 5. Ordinary native operation remains passive.
+Additional API migration, real framework initialization and general callback
+completion require separate approval. See [current runtime disposition](HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition).
 
 ## Human authority and incremental development
 
@@ -242,10 +250,10 @@ coverage information for unavailable runtime sources.
 
 Selection identifies candidate buttons for a future invocation. An actual
 macro invocation also requires a resolver context token, macro location,
-trust and runtime dependencies. Global preferences, add-on and built-in
-library scripts, and dynamically defined functions are outside the current
-native startup coverage. Enumeration uses neither library initialization
-nor parser execution. C# forwards requests and returns correlated JSON
+trust and runtime dependencies. Global preferences, add-on and built-in library scripts and dynamic functions
+remain outside the button inventory. Passive built-in metadata and verified
+add-on preparation now have separate coverage. Enumeration invokes neither
+active library initialization nor parser execution. C# forwards requests and returns correlated JSON
 through the existing persistent IPC channel.
 
 ## Native macro inspection (7.2g.2)
@@ -267,8 +275,8 @@ framework initialization would begin, and applies subsequent changes on the
 EDT. Reference discovery provides asset identity and version without loading
 framework scripts. An archive matching the advertised asset key can provide
 static source evidence; actual function registration remains a runtime
-concern. Any future asset acquisition must preserve the persistent native
-connection and avoid invoking registration or initialization callbacks.
+concern. The implemented asset acquisition preserves the persistent connection and
+prepares native resources without invoking registration or initialization callbacks.
 
 ## Read-only native add-on asset inspection
 
@@ -297,12 +305,27 @@ runtime evidence. The passive native importer constructs library metadata,
 resource mappings and event definitions. The synthetic-only native registration
 boundary is described in [controlled registration](HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-registration-boundary-increment-4).
 
-Native initialization authorization is owned by the Java adapter, bound to the
-exact prepared native object, advertised identity and current campaign/session
-generation. The fixture client has recording/failing commands and no socket.
-The existing native library manager, native data store, trusted add-on JS context
-and MTScript interpreter own registration and callback semantics. Actual callback
-completion determines execution readiness. Campaign replacement, cancellation,
-stale references and failures invalidate eligibility; a possibly partial native
-registration requires a fresh JVM. The ordinary persistent adapter is passive,
-and the synthetic path provides no general execution IPC.
+## Execution and interaction authority
+
+The ordinary adapter always reports `executionReady: false`. Its native
+selection is client-local and its resolver context, native trust and
+impersonation are separate concerns. Java's synthetic coordinator binds
+authorization to the exact prepared object, advertised identity, fixture
+client, campaign and generation. The native registry, datastore, trusted
+add-on JS context and MTScript interpreter provide registration and callback
+semantics. The coordinator preserves callback order and waits for completion.
+The socket-free fixture records and rejects outbound commands. Errors and
+unresolved interactions block readiness. Campaign replacement, cancellation,
+stale references and failures invalidate eligibility. A possibly partial
+registration requires a fresh JVM.
+Native local macro-list changes in these tests establish local semantics only.
+See the [implemented checkpoints](HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition)
+for source locations and evidence.
+
+Read-only queries, local selection, synthetic callbacks, real framework
+initialization, peer execution, shared mutations and recovery have distinct
+authorization boundaries. Native registration may have shared effects even
+when first-init is false. Human authority governs real execution, recipients,
+mutation and cleanup. No approved ordinary initialization IPC exists.
+The pending review and next owner decision are recorded in
+[BACKLOG.md](../BACKLOG.md#current-checkpoint).

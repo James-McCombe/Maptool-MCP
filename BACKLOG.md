@@ -2,20 +2,37 @@
 
 Scope, priority and implementation details remain subject to owner approval. Completion history is in [CHANGELOG.md](CHANGELOG.md). Consult [architecture](docs/ARCHITECTURE.md) and relevant [roadmap](docs/ROADMAP.md) sections for future compatibility.
 
+## Current checkpoint
+
+Implementation baseline `cfeb11d5ad31267ae393a43f86ada8c6d9ac6939` on main,
+through native runtime Increment 5. The planned independent pre-PF2E readiness
+review is on hold pending owner direction. Increment 6 is unapproved.
+The next decision is whether to resume that review. Neither review nor real
+framework execution is authorized by this backlog. Historical Milestone 6
+below describes the legacy persistent C# client, a different milestone from
+the proposed native runtime Increment 6.
+
+The default native adapter supports passive synchronization, selection,
+macro discovery and verified MTLib preparation. Synthetic-only registration
+and semantic/presentation adapters have passed the offline validation.
+The native execution gate remains closed in ordinary operation. See
+[checkpoint evidence](CHANGELOG.md#native-runtime-increment-5--semantic-and-presentation-adapters)
+and [the detailed runtime record](docs/HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition).
+
 ## Milestone 6 — Persistent interactive headless client
 
-Milestone 6 is approved for incremental implementation. Later integration priorities remain subject to owner review.
+Milestone 6 was approved for incremental implementation and completed in 6.4c. Subsequent integration priorities remain subject to owner review.
 
 - [x] 6.1 — Persistent session foundation.
 - [x] 6.2 — Interactive read-only commands.
 - [x] 6.3a — Persistent token mutations and outbound chat.
 - [x] 6.3b — Persistent initiative mutations.
 - [x] 6.3c — Combined live mutation validation (see [validation history](CHANGELOG.md#milestone-63c--combined-persistent-session-mutation-validation)).
-- [ ] 6.4 — Integration and reliability validation.
+- [x] 6.4 — Integration and reliability validation (completed in 6.4c).
 
 Milestone 6.4b.1 remediation: audit finding F1 (case-insensitive native
 property-name matching) is implemented and validated, including the persistent
-authoritative concurrency rejection scenario. Milestone 6.4 remains open for
+authoritative concurrency rejection scenario. At that checkpoint Milestone 6.4 remained open for
 its remaining reliability work. See [validation history](CHANGELOG.md#milestone-64b1--native-property-matching-correctness).
 
 Milestone 6.4b.2 remediation: findings F2 (post-transmission uncertainty)
@@ -28,7 +45,7 @@ Milestone 6.4b.3 remediation: finding F3 (verified result preservation) is
 implemented and validated. Persistent mutation results retain detached campaign observations
 captured during reconciliation, including no-op and declined outcomes.
 Current-state queries still require an active session. Findings F4, F6, F7
-and F8 remain outside this remediation. See
+and F8 remained outside that remediation and were completed in 6.4b.4/c. See
 [validation history](CHANGELOG.md#milestone-64b3--verified-result-preservation).
 
 Milestone 6.4b.4 remediation: findings F4 (cancellation versus timeout),
@@ -36,8 +53,8 @@ F6 (interactive session termination reporting) and F8 (recoverable command
 validation) are implemented and validated. Caller cancellation retains its classification
 and token, while actual deadlines retain timeout classification. Interactive
 input is cancellable, terminal session failures are observed, and known
-argument and target validation failures permit further commands. F7 remains
-open as a separate receive-loop fairness investigation. See
+argument and target validation failures permit further commands. F7 remained
+open at that checkpoint and was completed in 6.4c. See
 [validation history](CHANGELOG.md#milestone-64b4--cancellation-and-interactive-console-lifecycle).
 
 Milestone 6.4c completed F7 receive-loop fairness and F9 integration verification.
@@ -46,12 +63,12 @@ verification. See [validation history](CHANGELOG.md#milestone-64c--receive-loop-
 
 The client now authenticates once and accepts interactive commands while continuously watching incoming events. The shared persistent session supports explicitly identified maps/tokens, inspection, movement, refresh, initiative and clean disconnect; one-shot commands remain available. Eventual MCP reuse remains deferred.
 
-Established operation requirements and remaining milestone validation:
+Established operation requirements and completed milestone validation:
 
 - Preserve the distinction between command transmission, observed effects and authoritative verification; serialize operations where response correlation requires it.
 - [x] Validate interleaved mutation and query sequences against the disposable development campaign through one authenticated session.
 - [x] Obtain owner confirmation of native GM/player chat visibility. The single channel-2 test in 6.4b.4 was visible in the GM GUI and absent from the player GUI.
-- [ ] Obtain any remaining owner confirmation of native GUI observation.
+- [x] Complete 6.4 integration verification using the existing owner-observed channel-2 evidence. Further GUI compatibility observations remain separate future work.
 
 - [ ] Deferred candidate: classify `SetLiveTypingLabelMsg` as a transient
   event after verifying its native source behaviour.
@@ -171,10 +188,15 @@ The persistent bidirectional session and distinction between movement previews a
 - [x] 7.2g.2: inspect a scoped native macro identity and return the complete synchronized button DTO, ownership, selection context and conservative source hints. Automated and read-only live validation completed.
 - [x] Read-only framework dependency discovery: expose advertised add-on identities and synchronize reference changes. Match the live PF2E asset hash to the local MTLib archive, inspect its manifest and registration sources, and compare lexical dependencies from all 215 live buttons without registration or invocation.
 - [x] Native read-only asset retrieval and script inspection: bounded asynchronous native transfer, identity/digest validation, static archive metadata and individual script source inspection without framework initialization. Validated against the PF2E development server.
-- [ ] Resolve actual dynamically registered functions and invocation context. Requires a separately authorized runtime initialization/execution design because native initialization can invoke framework scripts and change campaign state.
-- [x] Approve native client map context and selection work.
+- [x] Native runtime Increment 1: passive services and safe build harness.
+- [x] Increment 2: passive game-data synchronization.
+- [x] Increment 3: verified native library preparation and scoped assets.
+- [x] Increment 4: controlled registration, native callback completion and failure lifecycle on synthetic socket-free fixtures.
+- [x] Increment 5: semantic and presentation adapters on synthetic fixtures.
+- [ ] Resolve real framework-registered functions, invocation context and actual shared effects under separate authorization. The synthetic fixture registry tests do not establish compatibility with real PF2E initialization.
+- [ ] Independent pre-PF2E review (on hold). Conditional Increment 6 remains unapproved. See the [runtime specification](docs/HEADLESS-RUNTIME-INVESTIGATION.md#incremental-implementation-specification-proposed).
 - [ ] Implement and test an authorized harmless macro in an independent native GM execution context, verifying token selection, native output and independence from the human GM's selection. Test macro creation/modification requires owner authorization.
-- [ ] Execution API, authorization, result handling, console and further live validation remain pending an approved implementation design. See [Phase A](docs/PROTOCOL.md#native-macro-execution-investigation).
+- [ ] General execution API, real-execution authorization, result handling and further live validation remain pending an approved implementation design. The passive console and synthetic initialization gate are implemented. See [Phase A](docs/PROTOCOL.md#native-macro-execution-investigation).
 
 ## Deferred development candidates
 
@@ -182,9 +204,9 @@ The following developer workflow and integration testing work remains deferred, 
 
 ### Deferred candidate — Token Macro Discovery and Execution
 
-- [ ] Investigate native add-on asset assembly/import and script discovery, including framework-registered functions and argument contracts.
+- [x] Native archive assembly, verified import preparation and static script discovery completed. Actual real-framework registry, argument contracts and execution effects remain open.
 - [ ] Observe manual macro execution and correlate chat output and state changes.
-- [x] Investigate where the macro interpreter executes, token context, library dependencies, dialogs and input requirements. Further executor-specific integration discovery is pending.
+- [x] Investigate where the macro interpreter executes, token context, library dependencies, dialogs and input requirements. Synthetic context and presentation paths are validated. Broader renderer, asynchronous interaction and real-framework compatibility remain open.
 - [ ] Validate one explicitly approved simple macro, then an existing PF2E attack macro; observe results and stop for human adjudication.
 - [ ] Do not assume macro discovery implies remote execution support. Defer autonomous tactics and arbitrary macro execution until the mechanism and authority boundaries are understood.
 
@@ -203,6 +225,11 @@ The following developer workflow and integration testing work remains deferred, 
 - [ ] Ensure credentials are not exposed in logs, exceptions or command-line arguments.
 - [ ] Keep configuration loading outside the protocol library.
 
+The native console already accepts non-secret explicit connection arguments
+and environment settings, with password from the environment. Legacy mode
+retains its masked prompt and explicit arguments. The following is a future
+.env proposal, subject to separate approval.
+
 Proposed configuration precedence:
 
 1. Explicit command-line arguments for non-secret settings.
@@ -213,9 +240,9 @@ Proposed configuration precedence:
 Example configuration:
 
 ```ini
-MAPTOOL_HOST=127.0.0.1
-MAPTOOL_PORT=51234
-MAPTOOL_USERNAME=MCP-GM
+MAPTOOL_HOST=<server-host>
+MAPTOOL_PORT=<server-port>
+MAPTOOL_USERNAME=<distinct-gm-username>
 MAPTOOL_GM_PASSWORD=
 ```
 
@@ -233,7 +260,9 @@ Development and normal gaming environments may use different hosts, campaigns an
 
 Review whether this remains necessary after local configuration support is implemented.
 
-The owner currently uses a local `Set-MapToolPassword.ps1` helper to populate the session environment variable through masked input. Review whether to retain or publish a credential-free helper separately.
+The repository already includes [Set-MapToolPassword.ps1](Set-MapToolPassword.ps1).
+It uses masked input to set `MAPTOOL_GM_PASSWORD` for the current PowerShell
+session. See the [password helper instructions](README.md#set-the-gm-password-for-a-powershell-session).
 
 ### Automated MapTool integration testing
 

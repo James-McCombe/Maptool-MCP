@@ -37,5 +37,6 @@ protocol behavior from these upstream sources at the pinned commit:
   standard role-password authentication and server-assigned GM role.
 
 Generated C# protobuf classes are build artifacts under `obj/`; the vendored
-upstream schemas remain the source of truth. No MapTool Java source files or
-executables are required or loaded by the console client.
+upstream schemas remain the source of truth. The original C# protocol client,
+available through `--legacy-protocol`, requires no MapTool Java sources or
+executables. The default console uses the [native Java adapter](../../../src/MapTool.Headless.Java/README.md).

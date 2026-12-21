@@ -13,7 +13,10 @@
   objects in AI context. Verbose protocol diagnostics and MCP response detail
   are separate concerns.
 - Do not imply that the in-memory cache survives client process termination.
-- Maintain an independent native MapTool protocol library.
+- Preserve the [native runtime boundary](docs/ARCHITECTURE.md#independent-native-java-runtime).
+  The default C# console manages the Java child, which owns the connection and
+  native campaign model. Keep the independent C# protocol library available
+  through explicit legacy mode.
 - Preserve compatibility with unmodified MapTool installations wherever practical.
 - Keep protocol implementation, console application, MCP integration, game-system rules, and AI orchestration separate.
 - Treat MapTool as authoritative for mechanical and campaign state it manages.
@@ -33,6 +36,19 @@
 - Continue through related authorized tasks without routine owner approval. Pause for
   significant architectural decisions, unexpected risks, or work outside the authorized
   scope.
+
+## Development orchestration
+
+- The development orchestrator enforces the approved scope and is accountable
+  for integration, verification and reporting.
+  The owner decides architectural direction, authorizes work and accepts milestones.
+  Delegation within an approved assignment grants no additional permissions.
+- Follow the [development guide](docs/DEVELOPMENT.md) for task ownership, model
+  selection, independent review and handoff. Use deterministic checks where possible.
+- Assign one writer per file and coordinate builds and shared artifacts. Only one
+  designated agent may use an explicitly authorized live environment at a time.
+- Verify delegated findings against primary evidence. Resolve conflicting findings
+  before integration and escalate significant uncertainty to the owner.
 
 ## Discovery and implementation
 
@@ -104,8 +120,9 @@
 - Run full regression suites at major integration milestones, before releases, after
   changes to shared infrastructure, or when impact is uncertain. Do not automatically run
   complete Java and C# regression suites after every increment.
-- Documentation-only changes do not require application regression tests.
-- Require successful compilation and `git diff --check`.
+- Require successful compilation for implementation changes. Documentation-only
+  changes need documentation checks, with no application build or regression run.
+- Require `git diff --check` for all changes.
 - Do not reduce the quality or coverage of newly implemented functionality.
 - Distinguish targeted test results from full regression results in reports.
 - Prefer representative protocol fixtures and confirmed upstream semantics.
@@ -147,11 +164,19 @@
 - [BACKLOG.md](BACKLOG.md) describes active and upcoming development work and relevant forward-compatibility requirements.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) records durable design decisions and rationale. Retrieve decisions relevant to the work.
 - [docs/PROTOCOL.md](docs/PROTOCOL.md) records established native behaviour, source references and limitations. Retrieve relevant sections for protocol implementation or investigation.
+- [Runtime investigation](docs/HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition) records native source findings, implemented boundaries and open questions.
+- [Native adapter README](src/MapTool.Headless.Java/README.md) covers Java prerequisites, launch and offline validation.
 - [CHANGELOG.md](CHANGELOG.md) records completed milestones and historical validation. Retrieve the relevant milestone entries when reviewing evidence.
 - [docs/ROADMAP.md](docs/ROADMAP.md) contains long-term direction and exploratory ideas. Review relevant sections when planning future architecture.
 - Use headings and cross-references to retrieve relevant material selectively. Retrieve additional relevant sections when dependencies, safety considerations or unexpected findings require them.
 - Keep these responsibilities distinct.
 - Update documentation when implemented behaviour changes.
+- Documentation consistency is a milestone acceptance condition. When architecture
+  changes, reconcile affected decisions, instructions, usage, examples and
+  references with the implementation.
+  Mark superseded decisions and historical evidence in place. Check relative links,
+  anchors and example syntax. Report unresolved conflicts and any required backlog
+  corrections to the owner if edits are outside the approved scope.
 - Do not describe proposed capabilities as implemented.
 - Do not duplicate the entire backlog into other documents.
 - Record durable technical findings in the appropriate project documentation. Avoid
@@ -186,6 +211,7 @@ At milestone completion, report:
 - Implemented behaviour.
 - Changed files.
 - Build and test results.
+- Documentation checks, independent review findings and unresolved discrepancies.
 - Live verification status.
 - Known limitations and risks.
 - Assumptions and decisions made without explicit guidance.

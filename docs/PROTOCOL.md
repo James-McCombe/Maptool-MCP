@@ -4,12 +4,17 @@ Established behaviour and limitations for MapTool 1.18.9. See [supported version
 
 ## Contents
 
+- [Authentication and session modes](#authentication-and-session-modes)
 - [Framing and message limits](#framing-and-message-limits)
 - [Authoritative token inspection](#authoritative-token-inspection)
 - [Watch cache and transient events](#watch-cache-and-transient-events)
 - [Persistent session lifecycle](#persistent-session-lifecycle)
 - [Token targeting and macro discovery](#token-targeting-and-macro-discovery)
 - [Native macro execution investigation](#native-macro-execution-investigation)
+- [Persistent native adapter IPC (7.2d)](#persistent-native-adapter-ipc-72d)
+- [Native campaign event synchronization (7.2e)](#native-campaign-event-synchronization-72e)
+- [Native selection IPC (7.2f)](#native-selection-ipc-72f)
+- [Passive game data](#passive-game-data)
 - [Native macro enumeration IPC (7.2g.1)](#native-macro-enumeration-ipc-72g1)
 - [Native macro inspection IPC (7.2g.2)](#native-macro-inspection-ipc-72g2)
 - [Native add-on reference and framework dependency discovery](#native-add-on-reference-and-framework-dependency-discovery)
@@ -23,6 +28,32 @@ Established behaviour and limitations for MapTool 1.18.9. See [supported version
   - [Cancellation and uncertain outcomes](#mutation-verification-cancellation-and-uncertain-outcomes), [persistent operations](#persistent-initiative-operations)
 - [Chat delivery and confidentiality](#chat-delivery-and-confidentiality)
 
+## Authentication and session modes
+
+The native framed wire protocol is shared by the default Java and explicit
+legacy C# modes. Standard role-password authentication uses native challenge
+handling, a player identity and key fingerprint, followed by the server's
+assigned role and policy. Both paths require a server-assigned GM role.
+The initial `ConnectionSuccessfulMsg` carries shared game data and advertised
+library references, followed by normal roster and `SetCampaignMsg` delivery.
+Authentication alone does not establish native campaign readiness or library
+execution authorization. Easy Connect is outside the supported role-password
+scope. The pinned Java handshake rejects public-key enrollment in headless
+StageOne/NativeAdapter. See the [source provenance](../third_party/maptool/1.18.9/provenance.md)
+for the legacy authentication implementation's cryptographic and framing
+sources.
+
+Native heartbeats maintain the open TCP session. The server discards them
+without acknowledging them, so a local heartbeat notification or write does
+not prove subsequent server processing. Separate authoritative observations,
+terminal error status and cleanup evidence establish the state of a session.
+Legacy C# session procedures are described under
+[persistent session lifecycle](#persistent-session-lifecycle). The default
+native child protocol is described under [adapter IPC](#persistent-native-adapter-ipc-72d).
+Legacy inspection and mutation sections describe the explicit C# mode,
+and the source investigations retain historical findings about the native
+desktop and peer execution paths.
+
 ## Framing and message limits
 
 MapTool 1.18.9 uses a four-byte big-endian compressed frame length followed by
@@ -31,7 +62,7 @@ includes game data and add-on
 library metadata as well as the assigned role. A PF2E framework development
 campaign produced an authentication response of approximately 8.1 MiB compressed
 and a declared 53 MiB protobuf body, exceeding the original 16 MiB decompression
-limit. The client now uses independent limits throughout authentication,
+limit. The legacy C# client now uses independent limits throughout authentication,
 snapshots, watch mode and mutations:
 
 | Limit | Default | Console option |
@@ -182,6 +213,10 @@ and [AddOnLibrary.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a5
 The schema sources are `data_transfer_objects.proto`, `message_types.proto`,
 `message.proto`, `handshake.proto`, and `library.proto` in the pinned schema directory.
 
+The following cache and targeting operations describe the legacy C# session.
+The Java adapter has separate [per-map selection](#native-selection-ipc-72f)
+and [button inventory](#native-macro-enumeration-ipc-72g1) operations.
+
 Token macro updates use `UpdateTokenPropertyMsg` with `saveMacro`,
 `saveMacroList`, or `deleteMacro`. The first saves the first supplied button
 at its index. The list operation optionally clears old buttons and skips
@@ -224,18 +259,21 @@ are callable. The native client retrieves library assets via `GetAssetMsg`,
 `AddOnLibraryImporter`, and resolves scripts via library namespaces. The
 importer builds `MTScriptPropertiesDto` records from the add-on files. Their
 filename, description and auto-execution fields are outside the handshake list.
-The headless client does not yet implement asset assembly or library import.
-Fetching and interpreting those assets is deferred. There is no dedicated
+Legacy C# discovery stops at advertised references. The default Java adapter
+supports [verified archive assembly and passive import](#native-read-only-mtlib-asset-inspection).
+There is no dedicated
 macro definition request or peer macro definition query identified in these
 schemas. Native button execution occurs in the client via
 `MacroButtonProperties.executeMacro` and `executeCommand`. The separate
 native peer execution messages are documented in the following investigation.
-The current milestone exposes source without evaluating it. Framework
+Both discovery paths expose source without evaluating it. Framework
 functions registered dynamically and required arguments need additional
 investigation. GM authentication is required by the existing client; these
 queries do not define a player-facing authorization policy.
 
 ## Native macro execution investigation
+
+Historical Phase A source findings. See the [current runtime disposition](HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition) for the implemented synthetic boundary.
 
 Milestone 7.2 Phase A investigated MapTool 1.18.9 at pinned revision
 `0016acbddd8958a588caa0c8faaee862420251e9`. The application JAR's SHA-256
@@ -419,6 +457,8 @@ Pinned source references (all at the revision above):
 
 ## Native headless execution context investigation
 
+Historical 7.2 source findings and alternatives leading to the [accepted native runtime decision](ARCHITECTURE.md#independent-native-java-runtime).
+
 See the [Milestone 7.2b runtime and native interaction investigation](HEADLESS-RUNTIME-INVESTIGATION.md) for the follow-up findings and proposed proof of concept.
 
 The owner accepted Phase A and approved investigation of native client-side
@@ -545,11 +585,14 @@ rendering and drag-and-drop services. Even a hidden stock frame requires
 graphical runtime resources. A true no-display Java runtime requires an
 adaptation of the native context/UI boundaries. Merely loading the JAR in a
 JVM or instantiating `MapToolClient` does not establish that environment.
-The C# project currently targets .NET 10 and implements the native wire
-protocol; it has no Java execution engine. Its cache and DTOs cannot directly
-invoke those Java classes.
+The independent .NET 10 protocol library has no Java execution engine.
+Its cache and DTOs cannot directly invoke those Java classes. The default
+console now uses [a separate Java process](#persistent-native-adapter-ipc-72d).
 
 ### Smallest candidate approaches
+
+These alternatives and the recommendation below predate the
+[accepted process boundary](ARCHITECTURE.md#independent-native-java-runtime).
 
 | Approach | Assessment |
 | --- | --- |
@@ -590,7 +633,7 @@ Pinned source references:
 
 ## Persistent session lifecycle
 
-The protocol library exposes `MapToolSession.OpenPersistentSessionAsync`.
+Explicit legacy C# mode. The protocol library exposes `MapToolSession.OpenPersistentSessionAsync`.
 It authenticates once, receives the campaign snapshot and returns a
 `PersistentMapToolSession` that owns the connection and its in-memory cache.
 The existing watch and reconciliation diagnostic use this same session and
@@ -1024,10 +1067,22 @@ Verified against the pinned MapTool 1.18.9 source and matching JAR:
 
 ## Persistent native adapter IPC (7.2d)
 
+`Program.cs` dispatches to `NativeConsole` by default and selects the
+independent C# client only with a first application argument of
+`--legacy-protocol`. `NativeConsole` starts and coordinates
+`NativeAdapterProcess`; the latter correlates requests, delivers asynchronous
+events in order and bounds child shutdown. `NativeAdapter` owns the native
+session and model; `StageOne` provides shared initialization and the historical
+bounded observation entry point. `NativeEvents` serializes incoming model
+changes with queries on the EDT. `NativeSelection` maintains independent
+per-map native selection.
+
 The internal local transport is UTF-8 newline-delimited JSON over the child
 process streams. C# creates a unique ID per request and matches responses
 using that ID, independently of unsolicited events. Writes are serialized.
-Java dispatches requests on the native EDT; each complete outbound message
+Every request includes a nonblank string `id`, a string `operation` and a
+`parameters` object (use `{}` for operations without arguments).
+Java dispatches requests on the native event dispatch thread (EDT). Each complete outbound message
 is serialized under a common writer lock. Diagnostics use standard error.
 
 Example request:
@@ -1037,7 +1092,7 @@ Example request:
 
 Example successful response:
 ```json
-{"id":"request-001","success":true,"result":{"connected":true,"role":"GM","state":"Connected","windows":0}}
+{"id":"request-001","success":true,"result":{"connected":true,"role":"GM","state":"Connected","windows":0,"synchronizing":false,"passiveRuntimeReady":true,"executionReady":false,"gameDataStatus":"ready"}}
 ```
 
 Example error:
@@ -1050,17 +1105,57 @@ Example asynchronous event:
 {"event":"heartbeat","version":1,"data":{"queued":true}}
 ```
 
-Operations are get_status, get_campaign_info, get_runtime_info, list_maps,
-list_tokens (parameters.mapId is required), and shutdown. Map and token
-results contain identifiers and basic metadata. Java owns the native model;
+The current dispatch index at Increment 5 is:
+
+| Request | IPC parameters |
+| --- | --- |
+| `get_status`, `get_runtime_info`, `get_campaign_info`, `list_maps` | none |
+| `list_tokens`, `get_initiative` | mapId |
+| `get_token` | mapId, tokenId |
+| `get_current_map`, `get_selected_tokens`, `clear_selection` | none |
+| `set_current_map` | mapId |
+| `select_tokens` | mapId, tokenIds array |
+| `list_macros` | scope |
+| `inspect_macro` | category, index, id, mapId/tokenId only for token or library |
+| `list_add_on_libraries` | none |
+| `get_add_on_archive`, `cancel_add_on_archive` | namespace, assetKey |
+| `inspect_add_on_script` | namespace, assetKey, path |
+| `shutdown` | none |
+
+Map and token results contain identifiers and basic metadata. The console
+renders results and events as JSON, with commands detailed in the
+[native launcher README](../src/MapTool.Headless.Java/README.md#persistent-c-console-72e).
+There is no initialization, arbitrary macro execution, peer execution or
+campaign mutation request in this dispatch table. Java owns the native model;
 C# stores only the responses needed by the caller. Unexpected process exit
 or malformed output fails pending requests. Request cancellation stops waiting
 for a result; read-only operations already submitted may complete. Shutdown
 acknowledgement precedes native close and the disconnected event. C# checks
 process exit status and bounds shutdown duration.
 
-Native source provenance and limitations remain as documented under Stage 1.
-Chat uses the confirmed MessageMsg/TextMessageDto contract and EDT dispatch.
+Status distinguishes connected transport, reconciliation, infrastructure
+`passiveRuntimeReady`, `gameDataStatus` and the ordinary adapter's fixed
+`executionReady: false`. A connected GM session can still have unavailable
+game data or pending reconciliation. Readiness for controlled callbacks
+belongs to the internal synthetic coordinator.
+
+Version-1 asynchronous events from the dispatcher are:
+
+| Group | Events |
+| --- | --- |
+| Startup and termination | connection_established, campaign_initialized, ready, connection_lost, runtime_error, disconnected, heartbeat |
+| Campaign and maps | campaign_changed, map_added, map_removed, map_updated, map_view_requested, map_sync_pending, map_reconciled |
+| Tokens and initiative | token_added, token_removed, token_moved, token_updated, initiative_updated |
+| Roster/chat | player_connected, player_disconnected, player_status_changed, chat |
+| Local context | selection_changed |
+| Library resources | add_on_libraries_changed, add_on_archive_changed |
+| Runtime observations | game_data_status, presentation |
+
+Presentation observations outside a controlled callback scope use the
+`presentation` event. Controlled observations are retained with their
+initialization in memory for fixture verification. Native source provenance
+and limitations remain in the runtime investigation. Chat uses the confirmed
+MessageMsg/TextMessageDto contract and EDT dispatch.
 
 ## Native campaign event synchronization (7.2e)
 
@@ -1107,7 +1202,7 @@ operations cannot be detected from message bytes alone. An unexpected unknown ma
 invalid message or unsupported state-changing event remains terminal.
 Native no-op cases such as a late grid update during map removal are preserved.
 A new adapter session obtains a full campaign snapshot. There is no automatic
-reconnection or independent Java campaign cache.
+reconnection or second cache alongside the Java native campaign model.
 
 ## Native selection IPC (7.2f)
 
@@ -1137,9 +1232,34 @@ native SelectionModel to the authoritative current Zone. There is no native
 selection wire message. See the pinned selection sources linked above and
 [the investigation](HEADLESS-RUNTIME-INVESTIGATION.md).
 
+## Passive game data
+
+The patched `ClientHandshake` passes `ConnectionSuccessfulMsg` game data to
+`NativeGameData.receiveHandshake`. The adapter validates/imports it on the EDT
+through native `GameDataImporter` and
+`DataStoreManager.getDefaultDataStoreForRemoteUpdate`, before the initial
+campaign is ready. `NativeGameData.report` emits `game_data_status` for
+handshake outcomes and synchronization failures. `clear` resets the status
+to `pending` without an event. Successful incremental updates leave the
+initial synchronization status unchanged. The states
+are pending (initial/reset), missing (no DTO), malformed (invalid DTO),
+failed (import/synchronization error), and ready (successful import).
+Failure clears partial initial state. An uncached asset-valued property
+fails passively instead of waiting on the dispatcher needed to deliver it.
+
+Incoming `UpdateDataStoreMsg`, `UpdateDataNamespaceMsg`, `UpdateDataMsg`,
+`RemoveDataStoreMsg`, `RemoveDataNamespaceMsg` and `RemoveDataMsg` go
+through `NativeEvents` and the same native remote-update datastore. Updates
+and removal preserve EDT ordering and do not echo local write commands.
+An invalid subsequent update fails the session. On shutdown the local
+store is cleared. Removal evidence is `hasProperty == false` and an
+undefined native DataValue, with unrelated properties intact. See [Increment 2 evidence](../CHANGELOG.md#native-runtime-increment-2--passive-game-data).
+
 ## Native macro enumeration IPC (7.2g.1)
 
-`list_macros` accepts a required string `scope` parameter. The response
+`NativeMacros.list` reads the synchronized native buttons; `NativeMacros.inspect`
+resolves the individual scoped identity. `list_macros` accepts a required
+string `scope` parameter. The response
 contains `scope`, `context` (mapId and tokenIds), `macros` and `coverage`.
 
 | Scope | Included native macro buttons |
@@ -1176,9 +1296,10 @@ finds `Lib:` names across maps and `LibraryToken.getMTScriptMacroInfo` resolves
 named macros and unknown-macro fallback. The inventory reports library-token
 candidates, including duplicates, without resolving namespace precedence.
 `LibraryManager` manages token, add-on and built-in libraries, while
-`AddOnLibrary` resolves public and private script names. Initializing these
-services can introduce runtime dependencies and event handlers. Their scripts
-and dynamically registered functions are unavailable in the current startup.
+`AddOnLibrary` resolves public and private script names. Initializing active libraries can introduce runtime dependencies and event
+handlers. Passive built-in resources and library-token tracking are initialized,
+and verified add-on resources can be prepared separately. The button inventory
+coverage still excludes add-on scripts, built-in scripts and dynamic functions.
 Global buttons use `MacroButtonPrefs` backed by user preferences, which are
 excluded from the isolated inventory. The coverage object explicitly reports
 these limitations. A zero count of library-token buttons does not establish
@@ -1239,8 +1360,9 @@ these limits matter. `library/mtscript/public/onInit.mts` enumerates library
 contents, defines `ca.pz2e.*` functions from MTScript filenames, evaluates
 JavaScript URI scripts in its namespace, sets library properties and invokes
 creation of GM/campaign macros and UI updates. `events.json` registers
-initialization and legacy initiative/movement/mouse events. The local source
-is illustrative until its asset hash is matched to the server advertisement.
+initialization and legacy initiative/movement/mouse events. At the time of inspection the local source was illustrative. Subsequent
+[read-only archive discovery](#native-add-on-reference-and-framework-dependency-discovery)
+matched that asset hash to the server advertisement.
 The native button DTO contains neither these script assets nor the dynamic
 registry. Inspecting their definitions requires the corresponding MTLib
 archive; confirming actual registration requires runtime evidence.
@@ -1280,16 +1402,15 @@ Its public MTScript lookup resolves `mtscript/public/<name>.mts` and uses
 per-script properties where present. `AddOnLibraryManager.registerLibrary`
 calls `initialize`, which can run initialization scripts. The matching
 archive permits static analysis without using this initialization path.
-Without an exact local archive, the native transport would need to request
+During the original discovery checkpoint, a future acquisition path was
+identified. Without an exact local archive, the transport needed to request
 the advertised asset key via `GetAssetMsg`, receive a `StartAssetTransferMsg`
 header and `UpdateAssetTransferMsg` chunks (or a `PutAssetMsg` broken-asset
 response), assemble and verify the bytes. `AssetConsumer` considers a
-transfer complete when received bytes reach the announced size; a future
-read-only retrieval path must enforce expected identity, size and digest
-and keep incomplete files isolated. Normal MapTool startup installs an
-asset transfer manager and completion handler, which the headless startup
-currently omits. Asset acquisition and archive indexing need asynchronous
-handling because IPC requests and native campaign events share the EDT.
+transfer complete when received bytes reach the announced size; the adapter
+therefore enforces expected identity, size and digest and keeps incomplete
+files isolated. The read-only acquisition and native preparation path detailed
+below implements this finding asynchronously on the persistent session.
 
 Pinned source references:
 
@@ -1298,7 +1419,11 @@ Pinned source references:
 
 ## Native read-only MTLib asset inspection
 
-`get_add_on_archive` requires the advertised `namespace` and `assetKey`.
+`NativeAddOns` tracks the advertised reference list. `NativeLibraryAssets`
+coordinates bounded transfer, verification, preparation, cancellation and
+expiry. `NativeLibraryArchive` validates archive metadata and indexes static
+script evidence. `get_add_on_archive` requires the advertised `namespace`
+and `assetKey`.
 The first request sends native `GetAssetMsg`. Subsequent requests for the
 same identity return its current state and coalesce while pending. The
 response includes namespace, version, assetKey, state, receivedBytes, size,
@@ -1337,15 +1462,19 @@ with an isolated per-library asset map. Unsupported media types whose native
 factory would discard bytes are represented as native DATA assets to retain
 the original contents. The normal desktop importer continues using AssetManager.
 At most four prepared libraries and 128 transfer identities are retained
-per session, with one verification worker at a time.
+per session, with one verification worker at a time. These bounds constrain
+transfer and expanded content. Total heap usage also includes native objects
+and other retained state.
 Cleanup removes the temporary assembly on completion or transfer failure.
 An interrupted process or filesystem error can leave isolated session files,
 which are never reused as verified content. Verified metadata and scripts
 are retained in memory within the session together with original archive
 bytes and native resource mappings. The exact advertised namespace, version
 and asset key govern access; identity changes invalidate both archive and
-prepared resource storage. The native library manager contains no prepared
-active registrations, so global lib:// resolution of add-ons remains deferred.
+prepared resource storage. In ordinary passive mode the native add-on manager contains no active
+registrations of those prepared objects, so global lib:// resolution of add-ons
+remains unavailable. Controlled synthetic registration uses the native registry
+only within its separate authorization boundary.
 The internal prepared native object's resource and macro lookup methods are
 available for controlled preparation validation.
 

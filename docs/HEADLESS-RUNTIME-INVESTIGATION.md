@@ -1,11 +1,41 @@
 # Milestone 7.2b — Headless execution runtime and native interactions
 
-Status: source and application-bytecode investigation for owner review.
-The implementation and live proof of concept require a subsequent approval.
+This document preserves the original source and application-bytecode investigation
+and its subsequent implementation checkpoints.
 This extends [Phase A and the native context investigation](PROTOCOL.md#native-headless-execution-context-investigation)
 and applies the [approved architecture](ARCHITECTURE.md#native-client-functionality-preservation).
 
+## Current disposition
+
+The implementation baseline is native runtime Increment 5. The original
+investigation below is historical evidence. Its initial recommendation led
+to the bounded StageOne proof and then the accepted default C#/Java
+persistent architecture. The source overlay has grown to 34 native source
+files. The ordinary adapter remains passive and has no general initialization
+or macro execution IPC.
+
+| Scope | Disposition |
+| --- | --- |
+| Display-free startup, single connection and lifecycle | [Stage 1](#stage-1-native-gm-runtime), [7.2d](#milestone-72d--persistent-native-adapter) |
+| Ordered native event processing and reconciliation | [7.2e](#milestone-72e--native-campaign-event-synchronization) |
+| Local native per-map selection | [7.2f](#milestone-72f---native-map-and-selection-context) |
+| Macro inventory, definitions, add-on discovery and script inspection | [Protocol reference](PROTOCOL.md#native-macro-enumeration-ipc-72g1) |
+| Passive native services and game data | [Increment 1](#implemented-passive-services-increment-1), [Increment 2](#implemented-passive-game-data-increment-2) |
+| Verified preparation and scoped resources | [Increment 3](#implemented-preparation-boundary-increment-3) |
+| Trusted synthetic registration and actual completion | [Increment 4](#implemented-controlled-registration-boundary-increment-4) |
+| Semantic context and presentation capture | [Increment 5](#implemented-semantic-and-presentation-adapters-increment-5) |
+
+The independent pre-PF2E readiness review is on hold and native runtime
+Increment 6 is unapproved. Documentation review does not establish
+implementation readiness for Increments 4 and 5. The earlier R1-R5 review requirements apply
+to the synthetic registration implementation, and are distinct from the
+legacy C# Milestone 6.4 F1-F9 reliability audit. See [current owner hold](../BACKLOG.md#current-checkpoint)
+and [validation history](../CHANGELOG.md#native-runtime-increment-5--semantic-and-presentation-adapters).
+
 ## Recommendation
+
+Historical recommendation from the original 7.2b investigation, superseded
+as a mode description by the accepted persistent native adapter.
 
 Start with a separate, adapted native Java client process with its own GM
 connection, isolated application preferences and native campaign state.
@@ -21,8 +51,9 @@ the parser already produces HTML before any renderer consumes it, and the
 existing form handlers eventually call the native macro-link dispatcher.
 An adapter can extract the native presentation and submission processing from
 the Swing/JavaFX containers. The stock startup and executor are substantially
-coupled to those containers. Strict display-free startup, complete framework
-initialization and dynamic HTML interactions remain unproven.
+coupled to those containers. At this point display-free startup was unproven.
+[Stage 1](#stage-1-native-gm-runtime) subsequently demonstrated it. Complete
+framework initialization and dynamic HTML interactions remain unproven.
 
 ## A. Native runtime lifecycle
 
@@ -52,9 +83,9 @@ lightweight components can exist without top-level windows, but the stock
 MapToolFrame derives from JFrame, ZoneRenderer initializes drag/drop, input
 uses Toolkit.getScreenSize and JDialog, and HTML5 uses JFXPanel/WebView.
 Suppressing setVisible does not establish strict Java headless operation.
-The application JAR contains Java 21 class files (major 65); the default
-shell Java is 11. Use a compatible runtime in a future experiment.
-No successful display-free initialization has been demonstrated.
+The application JAR contains Java 21 class files (major 65). The shell
+originally selected Java 11. The [native launcher](../src/MapTool.Headless.Java/README.md#windows-prerequisites)
+uses an explicit Java 21 JDK.
 
 Preserve native EDT ordering initially, or demonstrate equivalent serialized
 dispatch before replacing it. JavaFX has a separate application thread.
@@ -393,6 +424,9 @@ form submission or GUI observation was performed.
 
 ## Stage 1 native GM runtime
 
+Historical Stage 1 validation. Later default runtime changes are recorded
+under 7.2d-f and Increments 1-5.
+
 The implementation in [MapTool.Headless.Java](../src/MapTool.Headless.Java)
 uses the exact application JAR with SHA-256
 `23cad5dc002750980adb3398a77a5f3f71a4fea4e6533e102d87c3a7cd1d12f9`
@@ -414,8 +448,9 @@ ExportDialog. The normal native handshake and message handler require
 frame widgets, renderer installation and framework callbacks.
 
 The adapter therefore uses a small pinned source patch, applied only in the
-ignored build directory and compiled against the original JAR. The overlay
-contains seven native classes, with regular application paths preserved.
+ignored build directory and compiled against the original JAR. The original Stage 1
+overlay contained seven native classes, with regular application paths preserved.
+The subsequent Increment 5 patch touches 34 upstream files.
 
 - `AppPreferences`: uses a dedicated headless preference node.
 - `MapTool`: skips the default personal server, retains the native parser
@@ -433,7 +468,7 @@ contains seven native classes, with regular application paths preserved.
   `Campaign.fromDto` conversion; installs the campaign in the native
   client without rendering or running campaign-load callbacks.
 
-All other native runtime classes come directly from the existing JAR
+At Stage 1 all other native runtime classes came directly from the existing JAR
 and bundled dependencies, including `ConnectionFactory`,
 `SocketConnection`, `LocalPlayer`, `ServerCommandClientImpl`,
 `MapToolLineParser`, `MapToolExpressionParser`, `Zone` and `Token`.
@@ -466,24 +501,23 @@ observed established and subsequently in TIME_WAIT after process exit. Heartbeat
 are keepalives. MapTool's server discards them without an acknowledgement.
 The native receiver may log Socket closed during normal disconnect.
 
-The proof intentionally does not initialize framework registration,
-asset loading, game data, renderer-backed map context, SelectionModel,
-or macro execution. Framework imports and campaign load events can run
-scripts, so those remain deferred until explicitly approved. The native
-selection model is available in the JAR but requires the later map-context
-adaptation. Campaign-changing events outside initial synchronization
-cause a diagnostic and terminate the Stage 1 process. Peer macro messages
-are never executed in this mode. Campaign identity and tokens are verified
-at initial snapshot time. Ongoing full native synchronization is Stage 2
-work. No GUI owner observation of the live session was performed.
+The original proof omitted framework registration, asset loading, game
+data, renderer-backed map context, SelectionModel and macro execution.
+Campaign-changing events outside initial synchronization terminated that
+proof. It verified campaign identity and tokens at initial snapshot time.
+No GUI owner observation of the live session was performed. The retained
+`StageOne` entry point now shares passive startup and event handling with
+`NativeAdapter` and reports `GAME_DATA` separately from GM readiness.
+Neither entry point executes incoming peer macros.
 
-Recommended Stage 2: extract the native non-rendering map lifecycle and
-selection context, preserve serialized event ordering, and adapt campaign
-event handling while guarding script callbacks. Validate isolated map and
-selection readback before enabling any explicitly authorized macro.
+The original Stage 2 recommendation called for non-rendering map lifecycle,
+serialized event handling and isolated selection readback while guarding
+script callbacks. The following 7.2d–f checkpoints record the implementation.
 
 
 ## Milestone 7.2d — Persistent native adapter
+
+Historical implementation checkpoint before incremental native event synchronization.
 
 The C# console launches the compiled Java adapter directly with a dedicated
 data directory, inherited password environment variable, and redirected
@@ -510,10 +544,10 @@ and regression testing; it launches no Java process.
 
 ### Live observation
 
-The C# console launched the distinct MCP-Stage1-Java GM against the
-development server. It received connection, campaign and ready events,
+The C# console launched a distinct GM identity against the development
+server. It received connection, campaign and ready events,
 then successfully requested status, runtime information, campaign metadata,
-one map and all five token summaries. The campaign was pf2eTestCampaign.
+one map and all five token summaries in the development campaign.
 Two native heartbeat submissions were observed during the 45-second
 observation interval. TCP inspection confirmed a single established client
 connection owned by the Java child, with no connection owned by C#.
@@ -537,6 +571,8 @@ reported zero warnings and errors. The pinned MapTool JAR SHA-256 remains
 
 ## Milestone 7.2e — Native campaign event synchronization
 
+Historical implementation checkpoint before local native selection and passive runtime initialization.
+
 Source inspection of pinned 1.18.9 confirmed the following native paths.
 All supported headless model operations and IPC state queries run on the
 EDT. Receive order matters for replacements, deletions and subsequent
@@ -547,7 +583,7 @@ partial updates.
 | SetCampaignMsg | ClientMessageHandler calls MapTool.setCampaign; headless uses MapToolClient.setCampaign(Campaign.fromDto). Complete campaign replacement. Server installs roster before sending initial campaign. |
 | PutZoneMsg, RemoveZoneMsg | Campaign.putZone/removeZone update the GUID-indexed model. PutZone completely replaces an existing map, including tokens and initiative. No renderer is created. |
 | RenameZoneMsg, ChangeZoneDisplayNameMsg, SetZoneVisibilityMsg, SetZoneGridSizeMsg, SetZoneHasFowMsg, SetVisionTypeMsg, SetBoardMsg | Native Zone setters modify existing map state. Rename and display alias are distinct. |
-| EnforceZoneMsg, EnforceZoneViewMsg, RestoreZoneViewMsg | GUI renderer navigation and view state. Enforced map is reported as a view request; player map changes use UpdatePlayerStatusMsg and native Player fields. Independent local selection/current renderer is deferred. |
+| EnforceZoneMsg, EnforceZoneViewMsg, RestoreZoneViewMsg | GUI renderer navigation and view state. Enforced map is reported as a view request; player map changes use UpdatePlayerStatusMsg and native Player fields. At 7.2e independent local selection was deferred; implemented in 7.2f without a renderer. |
 | SetCampaignNameMsg, SetCampaignLandingMapMsg, UpdateCampaignMsg, UpdateCampaignMacrosMsg, UpdateGmMacrosMsg | Native campaign metadata, CampaignProperties replacement and macro definition arrays. No macro execution. |
 | PutTokenMsg, EditTokenMsg | Token.fromDto followed by Zone.putToken/editToken. Complete token replacement; native ordered token list is updated by GUID. Edit also posts TokenEdited. |
 | RemoveTokenMsg, RemoveTokensMsg | Zone.removeToken/removeTokens remove GUIDs from both map and ordered list. Repeated removal is harmless. |
@@ -626,6 +662,8 @@ removal, or remote roster departure was observed in the live windows.
 
 ## Milestone 7.2f - Native map and selection context
 
+Historical implementation checkpoint before the synthetic runtime adapters.
+
 SelectionModel's constructor only stores the Zone. Its replaceSelection,
 removeTokensFromSelection and getSelectedTokenIds methods can operate in
 headless mode, with one qualification: isSelectable calls Zone.isTokenVisible,
@@ -649,8 +687,8 @@ client/functions/MapFunctions.java, client/ui/MapToolFrame.java,
 client/AppUtil.java, model/Zone.java, and events/MapToolEventBus.java.
 
 Live verification used the authorized development campaign with two maps.
-The adapter switched to the alternate map and back, selected Goblin Pyro,
-selected Goblin Chef and Goblin Commando together, and cleared selection.
+The adapter switched to the alternate map and back, selected a single token,
+selected two other tokens together, and cleared selection.
 Follow-up IPC queries confirmed membership at each step. Six selection events
 and one heartbeat were observed, campaign queries succeeded, and native status
 reported connected with zero windows. The owner confirmed that the human GM's
@@ -659,6 +697,9 @@ mutations were outside this test; incremental event synchronization remains
 covered by the existing native Java regression scenarios.
 
 ## Native runtime initialization — owner review specification
+
+Historical source investigation and implementation specification. Completed
+dispositions are documented below.
 
 ### Evidence and minimum runtime
 
@@ -675,11 +716,13 @@ data loader, UI update, event metadata and macro-panel sources examined below
 match the corresponding archive entries after line-ending normalization.
 The previous live discovery remains the evidence for the advertised identity.
 
-The native parser is already constructed. The missing work is to supply its
-client services and establish a usable library lifecycle. Use the existing
-Java process, native facade, overlay patch and serialized native model.
+At the time of this investigation the native parser was already constructed.
+The table records the original service requirements. The implemented
+[passive services](#implemented-passive-services-increment-1) and
+[scoped asset storage](#implemented-preparation-boundary-increment-3)
+supersede the original proposal to populate the global asset manager.
 
-| Native component (paths relative to the pinned Java source root) | Required service and current boundary |
+| Native component (paths relative to the pinned Java source root) | Original findings and proposed services |
 | --- | --- |
 | `client/MapTool.java`, `client/MapToolLineParser.java`, `client/MapToolExpressionParser.java` | MapTool owns the line parser; its static expressionParser registers native functions through the expression parser constructor. Reuse these singletons. Native `runMacro` establishes macro context and resolves library macros. Token fallback searches renderer lists; parser completion refreshes the frame conditionally. |
 | `client/MapToolVariableResolver.java`, `client/functions/UserDefinedMacroFunctions.java` | Resolver supplies scope, token and variables. Undefined-variable prompts and initiative permission checks need interaction/context adapters. defineFunction registers aliases in the native parser; enumerate actual aliases for evidence. |
@@ -811,8 +854,8 @@ is already present and the first-init flag is false.
 
 ### Compatibility and authorization boundary
 
-The minimum useful next step is native services and local registration
-evidence in an isolated fixture, with explicit initialization authorization.
+The proposed first step led to [controlled registration in isolated
+fixtures](#implemented-controlled-registration-boundary-increment-4).
 Do not enable full PF2E onInit on existing live connections by default.
 There is no verified framework-provided registration-only entry point.
 Running only the initial registration lines would change framework lifecycle
@@ -837,6 +880,13 @@ Full Swing/JavaFX rendering, external macro access preferences, asynchronous
 legacy callbacks and complete PF2E execution remain separate work.
 
 ### Incremental implementation specification (proposed)
+
+Historical owner-review specification. Increments 1-5 below were approved,
+implemented and tested with synthetic-only execution. Refer to the
+implemented boundaries for their actual behavior and validation. Step 6
+is a conditional record of the original proposal, on hold and unapproved.
+It grants no authority to perform readiness review, real framework
+initialization, a campaign operation or a macro invocation.
 
 Each increment is independently reviewable and testable. Implement only
 after owner approval. Keep existing NDJSON, Java 21 launcher and pinned
@@ -957,22 +1007,25 @@ fixtures or a separately authorized disposable server/campaign.
    desktop branch compiles and existing state tests pass. Do not treat
    an unsupported presentation or deferred callback as a completed script.
 
-6. **Owner checkpoint before PF2E initialization.** Approve exact archived
-   version, disposable campaign, permitted shared data and macro-list
-   updates, map creation/rename if first-init is tested, and callback
-   recipients. Baseline campaign, library data, first-init flag, button
-   definitions and both GM contexts. Then run the original callbacks with
-   the native order, trace actual registered aliases (57 filename-derived
-   MTScript and 134 literal JS name candidates are the prior lexical
-   comparison baseline, not exact required totals), shared writes,
-   deferred callbacks, errors and interaction requests. Compare resulting
-   authoritative model against the baseline and the stock client where
-   authorized. Repeat on an already initialized disposable campaign and
-   with a second distinct GM, checking for duplicate/overwritten buttons,
-   lost enabled-source updates, duplicate maps, broadcast effects and
-   independent local selection. Stop on unexpected/uncertain outcomes.
-   Complete authorized cleanup and verify disconnect. No production
-   campaign use or arbitrary macro invocation is part of this specification.
+6. **Conditional owner checkpoint before PF2E initialization (unapproved, on hold).**
+   The original proposal identifies the need for an approved exact archived
+   version, disposable campaign, permitted shared data and macro-list updates,
+   map creation/rename permissions if first-init is considered, and callback
+   recipients. Any separately authorized validation would require baseline
+   campaign, library data, first-init flag, button definitions and both GM
+   contexts, actual native callback order and completion, registered aliases,
+   observed shared writes, deferred callbacks, errors and interaction requests.
+   The 57 filename-derived MTScript and 134 literal JS name candidates are
+   historical lexical comparisons, without establishing required registry totals.
+   The original scope also requires authoritative post-state comparison and
+   authorized stock-client comparison, repeated initialization and distinct
+   GM observations to investigate duplicate/overwritten buttons, lost enabled
+   sources, duplicate maps, broadcasts and independent selection. Unexpected
+   or uncertain effects require an immediate stop and owner decision.
+   Campaign cleanup requires explicit authorization, and disconnect
+   verification would be part of the approved validation.
+   Production-campaign use and arbitrary macro invocation are outside the
+   conditional scope.
 
 Run compilation and git diff --check for each increment, new targeted
 tests and directly affected regression tests; full suites at major child
@@ -980,6 +1033,41 @@ milestone/integration boundaries per AGENTS.md. Record exact commands and
 counts. Future execution readiness must depend on actual native registry
 and required callback completion, not on archive availability, handshake
 success or a static candidate count.
+
+### Implemented passive services (increment 1)
+
+`5cd62a5` corrected the Java harness to stop on a nonzero compiler exit.
+`ee1f797` initialized passive services before campaign dispatch.
+`MapTool.initializeStageOne` retains isolated preferences and native parser
+singletons, installs native asset/lib URL handlers and calls passive native
+library initialization once. Duplicate setup is rejected. Built-in loading
+inserts built-in namespace entries and reads resources while deferring
+stat-sheet initialization, active add-on registration and slash-command
+listeners. The native library-token manager tracks authoritative campaign
+and zone removal without dispatching legacy callbacks. See the
+[corrected builtin lifecycle](#corrected-builtin-lifecycle-boundary).
+
+`StageOne.passiveRuntimeReady` represents infrastructure readiness, separate
+from a received GM campaign and the controlled execution gate.
+`StageOneTests` exercises native parser functions, built-in URI resource
+resolution, passive tracking with no callback marker, duplicate setup,
+removed-zone invalidation and zero windows. Its client is closed in a finally block even on failure, and process exit
+is explicit because native library services can own background threads. The later full
+suite includes this coverage. A separate historical standalone test count
+for Increment 1 is not recorded.
+
+### Implemented passive game data (increment 2)
+
+`74e300e` imports handshake shared data into the native remote-update
+datastore and orders its six update/removal messages on the EDT without
+echoing writes. Initial malformed or failed imports clear local partial
+state. `NativeGameData` reports pending, missing, malformed, failed or
+ready, rejects uncached asset-valued data to avoid blocking the dispatcher,
+and clears the store on shutdown. A connected campaign alone permits
+no execution. Missing property's native DataValue is undefined and
+`hasProperty` is false after removal, with sibling properties intact.
+See the [wire and status contract](PROTOCOL.md#passive-game-data) and
+[historical validation](../CHANGELOG.md#native-runtime-increment-2--passive-game-data).
 
 ### Implemented preparation boundary (increment 3)
 
@@ -1052,7 +1140,11 @@ The lifecycle distinguishes prepared, initializing, ready, failed and stale;
 requests for the same current grant share one initialization. Registration events
 and namespace presence are insufficient. Cancellation, changed references,
 campaign replacement (even with the same campaign ID and library advertisement),
-and lost prerequisites invalidate eligibility. The coordinator rejects subsequent
+and lost prerequisites invalidate eligibility. On each accepted `SetCampaignMsg`,
+`NativeEvents.apply` installs the campaign and calls `StageOne.campaignReceived`,
+which increments the generation and calls `NativeExecution.invalidateStale`.
+This generation is local to the process and supplies no server revision or
+concurrency guarantee. The coordinator rejects subsequent
 initialization after a failure or stale active registration and requires a new
 JVM. It records actual JS/MTScript exceptions and recognizes rejected deferred
 execution commands through the recording transport and the next phase guard.
@@ -1107,8 +1199,9 @@ recording/failing transport still prevents all outbound commands.
 
 `NativePresentation` collects structured observations at the synchronous
 native JS and MTScript callback boundaries and the controlled sheet
-registration call. The observation carries its callback phase, campaign
-generation, selection context and sequence. Native message/error dialogs,
+registration call. Within a controlled scope, `NativePresentation.record`
+adds callback phase, campaign generation, selection context and sequence.
+Out-of-scope `presentation` events omit those fields. Native message/error dialogs,
 local chat display and HTML frame/dialog/overlay requests are captured
 without invoking Swing or JavaFX presentation. HTML captures retain the
 container kind/name, native options, title, HTML5 flag, input option and
@@ -1122,8 +1215,9 @@ The native presentation boundaries are `MapTool.showMessage`,
 `MapTool.addErrorMessage`, `MapTool.addServerMessage`,
 `HTMLFrameFactory.show` and `MacroDialogFunctions.showURL`.
 
-HTML that declares an input dialog, form, link, script or event handler is
-captured with a pending-interaction indication. Conservative static
+HTML capture marks an interaction pending for an input dialog, a `form`,
+`script`, `a[href]` or `meta[http-equiv]` element, or an attribute whose name
+starts with `on` (case-insensitive). Conservative static
 detection supplies the original HTML for later inspection and
 does not represent live DOM state, execution of browser-side JavaScript,
 or a successful deferred callback. Synchronous `input()` and undefined
@@ -1153,8 +1247,9 @@ the milestone history.
 
 ### Remaining questions
 
-- Whether built-in and library-token tracking can be initialized without
-  enabling load callbacks, and which built-in initialization needs assets.
+- Passive built-in and library-token tracking without load callbacks is
+  established by Increment 1. Broader built-in stat-sheet initialization,
+  uncached asset-valued data and renderer-dependent needs remain unverified.
 - Which Graal API bindings initialize successfully without GUI services,
   whether top-level PF2E JS script evaluations have additional side effects,
   and which semantic renderer adapters are needed by current registrations.
@@ -1174,7 +1269,14 @@ the milestone history.
 
 The specification originated in a documentation-only investigation.
 Completed passive runtime and controlled synthetic registration increments are
-recorded above and in the changelog; further execution remains subject to approval.
+recorded above and in the changelog. The independent pre-PF2E review and
+Increment 6 remain on hold. The existing conditional scope requires a verified
+exact archive, disposable target campaign, explicitly permitted effects and
+recipients, baseline and authoritative post-state comparisons, independent
+GM contexts, owner-authorized cleanup and a stop on unexpected or uncertain
+outcomes. A false first-init flag alone does not establish read-only
+ordinary initialization. Skipping callbacks or altering flags cannot establish
+framework compatibility.
 
 Source references: [pinned native Java source root](https://github.com/RPTools/maptool/tree/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool),
 the classes and methods identified above, [pinned protocol schemas](../third_party/maptool/1.18.9/proto),

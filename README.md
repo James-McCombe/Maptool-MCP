@@ -1,29 +1,56 @@
 # MapTool MCP
 
-A customized, headless MapTool client with extensible features exposed through
-an API, designed to enable AI-assisted interaction and control of MapTool. The
-client is intended to behave conceptually like a normal MapTool client without
-requiring a graphical interface. MapTool remains authoritative for campaign
-state and execution. MapTool MCP is the initial integration interface, not the
-full identity of the product.
+A launchable C# application providing headless MapTool client capabilities
+for AI-assisted interaction and control. Its console maintains a native GM
+session.
+HTTP, MCP transport, a capability index and procedural AI skills are future
+interfaces. MapTool remains authoritative for shared campaign state and
+mechanics. This independent project is licensed under the AGPL and is
+unaffiliated with [RPTools](https://github.com/RPTools/maptool).
 
-**The native MapTool client and console are functional. An MCP interface is a
-future integration and is not included yet.** This project is not affiliated
-with, endorsed by, or an official product of RPTools. MapTool is maintained by
-RPTools; see the official [MapTool repository](https://github.com/RPTools/maptool).
+## Start here
+
+**Implementation baseline** `cfeb11d5ad31267ae393a43f86ada8c6d9ac6939`
+(native runtime Increment 5). A subsequent documentation commit may change HEAD.
+
+| Mode | Established capabilities |
+| --- | --- |
+| Default C# console | Launches one persistent Java `NativeAdapter` GM session. Passive campaign/map/token/initiative and game-data synchronization, local map and token selection, macro definition discovery/inspection, verified MTLib preparation and script inspection. |
+| Explicit `--legacy-protocol` | Independent C# TCP client. Snapshot, watch, inspection, targeting, confirmed token/initiative operations and outbound GM chat. |
+| Java `StageOne` | Historical bounded native GM connectivity and observation entry point, still available with the native launcher. |
+| Isolated Java fixtures | Synthetic controlled registration and semantic/presentation callbacks with recorded/rejected outbound commands and no socket to a campaign. |
+
+The last completed validation at this baseline was 33 integrated native Java
+scenario processes and 408 C# tests, all passing, with a clean Release build.
+Earlier native live validation established one distinct GM connection, matching
+campaign data and independent selection. Increment 4-5 execution evidence
+is synthetic.
+The ordinary native adapter reports `executionReady: false`. The independent
+pre-PF2E review is on hold, native runtime Increment 6 is unapproved, and real
+framework execution, peer execution and shared mutations require separate owner
+authorization. Shell approval confers no campaign permissions.
+
+| Need | Read |
+| --- | --- |
+| Operating constraints and current hold | [AGENTS.md](AGENTS.md), [development guide](docs/DEVELOPMENT.md), [BACKLOG.md](BACKLOG.md#current-checkpoint) |
+| Build, launch and offline validation | [Native adapter README](src/MapTool.Headless.Java/README.md), [C# build](#build-and-test) |
+| Process ownership and design decisions | [Architecture](docs/ARCHITECTURE.md) |
+| Wire, native IPC and legacy contracts | [Protocol reference](docs/PROTOCOL.md) |
+| Source findings, synthetic execution and interaction limits | [Runtime investigation](docs/HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition) |
+| Commits and validation evidence | [Changelog](CHANGELOG.md) |
+| Future product direction | [Roadmap](docs/ROADMAP.md) |
 
 ## Persistent native console (Milestone 7.2e)
 
-The default console mode launches an internal Java adapter and maintains a
-single native MapTool GM connection. It exposes runtime status, campaign
-metadata, synchronized map/token state, initiative queries, native events, and graceful shutdown.
-Build the adapter and configure Java as described in the
-[native adapter README](src/MapTool.Headless.Java/README.md).
+Build and configure the Java adapter using the
+[native adapter README](src/MapTool.Headless.Java/README.md). The default
+console maintains one authenticated connection and exposes the commands in
+[the IPC reference](docs/PROTOCOL.md#persistent-native-adapter-ipc-72d).
+Preparation of advertised MTLib resources is passive. The fixture-only
+initialization coordinator has no ordinary console command.
 
-The established C# protocol capabilities and usage examples below remain
-available in explicit legacy mode. Add --legacy-protocol immediately after
-the console argument separator when using those commands. The legacy
-console opens its own standalone C# session.
+The established C# capabilities and examples below use explicit legacy mode.
+Place `--legacy-protocol` first after the application argument separator.
 
 ## Legacy C# capabilities
 
@@ -67,9 +94,10 @@ The client targets unmodified MapTool **1.18.9** and currently supports:
 Watch cache coverage is incomplete. Unsupported message types are logged.
 Detailed native objects can be retrieved through supported inspection and
 refresh operations. Token targeting, native macro button discovery and
-inspection, and add-on library reference discovery are available in the
-persistent session. Add-on script retrieval, macro execution, MCP capability discovery, pathfinding and game-system-specific
-interpretation remain future work. See [native protocol behaviour](docs/PROTOCOL.md)
+inspection, and add-on library reference discovery are available in the legacy
+persistent session. The default native console also supports read-only add-on
+archive retrieval and script inspection. General macro execution, MCP capability
+discovery, pathfinding and game-system-specific interpretation remain future work. See [native protocol behaviour](docs/PROTOCOL.md)
 for supported retrieval and its limitations.
 
 ## Project direction
@@ -86,7 +114,7 @@ discovery describes available operations, arguments, results, permissions and
 limitations. AI skills teach models when and how to combine available
 capabilities. Progressive discovery avoids loading the complete registry into
 every AI context. Skills should reference available capabilities rather than
-reproduce their implementations. These capabilities and skills are future work
+reproduce their implementations. The capability index, external API interfaces and skills are future work
 requiring separate owner approval. See [architecture decisions](docs/ARCHITECTURE.md)
 and the [roadmap](docs/ROADMAP.md).
 
@@ -103,37 +131,44 @@ See [architectural decisions](docs/ARCHITECTURE.md) for detailed rationale.
   authentication, protobuf DTOs generated from the pinned upstream schemas,
   snapshot handling, the in-memory cache, persistent session lifecycle,
   and confirmed token and initiative mutation operations.
-- `src/MapTool.Console` provides the console entry point, masked GM password
-  prompt, command-line options, confirmation prompt and diagnostics.
+- `src/MapTool.Console` provides the console entry point, native child-process
+  lifecycle, IPC correlation and legacy command validation/confirmation.
+- `src/MapTool.Headless.Java` contains the pinned native classpath overlay,
+  persistent adapter, bounded StageOne entry point and synthetic fixtures.
 - `tests/MapTool.Protocol.Tests` contains focused unit and simulated-TCP tests.
 - `third_party/maptool/1.18.9` contains the unmodified upstream protobuf
   schemas, the upstream license, schema hashes and provenance record.
 
-The client uses MapTool's standard framed TCP protocol directly. It does not
-load or launch the MapTool JAR, initialize its graphical interface, or request
-image assets. Campaign state is held in memory; there is no database or
-persistent cache.
+Both modes use the native framed TCP wire protocol. The default Java child
+loads the pinned application JAR and dependencies with the overlay ahead of
+them. The legacy C# mode works independently of Java and the application JAR.
+Each mode holds its campaign state in memory for the process lifetime.
 
 ## Supported version
 
 The protocol implementation is pinned to MapTool **1.18.9**, upstream commit
 [`0016acbddd8958a588caa0c8faaee862420251e9`](https://github.com/RPTools/maptool/tree/0016acbddd8958a588caa0c8faaee862420251e9).
-Other versions are not claimed compatible until verified. The schemas in
+Other versions are not claimed compatible until verified. The seven unmodified schemas in
 `third_party/maptool/1.18.9/proto` are the source of truth for generated C# DTOs.
+Their SHA-256 hashes are recorded in `schema-sha256.json`, with the pinned
+application JAR and source identity recorded in [provenance](third_party/maptool/1.18.9/provenance.md).
 
 ## Prerequisites
 
-- Windows, Linux or macOS with the **.NET 10 SDK**. `global.json` pins SDK
-  10.0.405 and allows later patch releases in the same feature band.
-- A running MapTool 1.18.9 server reachable over TCP.
+- Both console modes use the **.NET 10 SDK** (`net10.0`). The legacy path
+  is portable to Windows, Linux and macOS. `global.json` pins SDK 10.0.405
+  and allows later patch releases in the same feature band.
+- For a separately authorized live session, a running MapTool 1.18.9 server
+  reachable over TCP. The offline test suites use synthetic fixtures.
 - Standard role-password authentication for GM login. Easy Connect is not
   supported by this client.
-- An interactive terminal for the masked password prompt and mutation
-  confirmation.
+- The native Windows path also requires Java 21 (including javac), PowerShell,
+  Git, the pinned source checkout, root application JAR and installed dependency
+  JARs. See [native setup](src/MapTool.Headless.Java/README.md#windows-prerequisites).
+- An interactive terminal for legacy password prompting and mutation confirmation.
 
-The standalone MapTool application is not a build or runtime dependency of this
-project. The supplied local JAR and campaign files are intentionally excluded
-from publication.
+The native JAR and private campaign files are local inputs excluded from Git.
+The legacy C# build and tests do not require the installed MapTool application.
 
 ## Build and test
 
@@ -151,6 +186,8 @@ vendored schemas. `Grpc.Tools` is a build-time dependency; the client does not
 use gRPC. NuGet packages are restored to the ignored `.packages/` directory.
 
 ## Message size limits
+
+These options apply to explicit legacy C# mode.
 
 | Limit | Default | Console option |
 | --- | --- | --- |
@@ -171,10 +208,21 @@ See [framing and message limits](docs/PROTOCOL.md#framing-and-message-limits) fo
 
 ## Console examples
 
-All commands use `MAPTOOL_GM_PASSWORD` from the current process environment
-when it is non-empty. Otherwise, they prompt for the GM password without
-exposing it as a command-line argument. Replace the sample host, port and
-username with values for the local server.
+The following are legacy C# examples. The native console setup is in the
+[native adapter README](src/MapTool.Headless.Java/README.md#persistent-c-console-72e).
+Legacy commands use `MAPTOOL_GM_PASSWORD` when nonempty, otherwise a masked
+password prompt. The native path requires the environment variable. Only
+use live commands with the owner-authorized target and scope.
+
+Set connection parameters in the current PowerShell session. Replace quoted
+map/token IDs and numeric placeholders in the examples with actual values
+from the authorized target:
+
+```powershell
+$serverHost = Read-Host "Authorized server host"
+$serverPort = [int](Read-Host "Server port")
+$gmUsername = Read-Host "Distinct GM username"
+```
 
 ### Set the GM password for a PowerShell session
 
@@ -186,7 +234,7 @@ PowerShell process:
 .\Set-MapToolPassword.ps1
 
 # Run the console application in the same PowerShell session:
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --auth-only
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --auth-only
 
 # Or launch VS Code from this session:
 code .
@@ -205,26 +253,26 @@ child processes, which should be closed when finished.
 Authenticate and retrieve the initial snapshot:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60
 ```
 
 Test only GM authentication:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --auth-only
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --auth-only
 ```
 
 Watch supported campaign changes until Ctrl+C:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --watch
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --watch
 ```
 
 For detailed observation, including unchanged assignments and full property
 values, add `--verbose`:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --watch --verbose
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --watch --verbose
 ```
 
 Normal watch mode summarizes stored property strings longer than 256 UTF-16
@@ -260,13 +308,15 @@ game-specific interpretation.
 Move a token after snapshot verification and interactive confirmation:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --move-token --map-id <map-id> --token-id <token-id> --x <x> --y <y>
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --move-token --map-id '<map-id>' --token-id '<token-id>' --x '<x>' --y '<y>'
 ```
 
 Movement success is reported only after a targeted server map refresh shows the
 requested coordinates. A sent message alone is not considered confirmation. See the [recorded Milestone 4.1 procedure](CHANGELOG.md#milestone-41--token-movement) for the historical example.
 
 ## One-shot operations
+
+Legacy C# mode only.
 
 Obtain map and token IDs from a campaign snapshot. All campaign mutations require explicit owner authorization and interactive confirmation. Review the displayed proposal before pressing `Y`; `N`, Enter or Escape cancels. Successful mutation results require authoritative verification. Reconcile uncertain outcomes before retrying.
 
@@ -276,10 +326,10 @@ Use the read-only inspection command with a map ID and one or more repeated
 `--token-id` arguments:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --inspect-tokens --map-id <map-id> --token-id <first-token-id> --token-id <second-token-id>
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --inspect-tokens --map-id '<map-id>' --token-id '<first-token-id>' --token-id '<second-token-id>'
 ```
 
-Replace the placeholder IDs with IDs obtained from a campaign snapshot.
+Replace quoted placeholders with actual IDs or values from an authorized campaign snapshot.
 
 ### Set one token property
 
@@ -316,7 +366,7 @@ lists, with token names and IDs, and requires interactive confirmation.
 Sort initiative explicitly, independently from editing initiative values:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --sort-initiative --map-id <map-id>
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --sort-initiative --map-id '<map-id>'
 ```
 
 MapTool's default sort is descending. To request ascending order, add
@@ -332,7 +382,7 @@ zero-based initiative entry index, so duplicate occurrences of the same token
 can be moved independently. Use `up` or `down`:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --move-initiative-entry --map-id <map-id> --entry-index <index> --direction up
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --move-initiative-entry --map-id '<map-id>' --entry-index '<index>' --direction up
 ```
 
 The command displays the current and proposed lists, including entry indexes,
@@ -345,7 +395,7 @@ Set or clear the holding flag on one initiative occurrence by its zero-based
 entry index. The command accepts only `true` or `false`:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-GM --snapshot-timeout 60 --set-initiative-holding --map-id <map-id> --entry-index <index> --holding true
+dotnet run --project .\src\MapTool.Console\MapTool.Console.csproj --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --set-initiative-holding --map-id '<map-id>' --entry-index '<index>' --holding true
 ```
 
 Use `--holding false` to clear it. The console shows the current and proposed
@@ -356,10 +406,12 @@ See [initiative protocol semantics](docs/PROTOCOL.md#initiative-operations) for 
 
 ## Interactive session
 
+Legacy C# mode only.
+
 Start one authenticated interactive session with:
 
 ```powershell
-dotnet run --project .\src\MapTool.Console --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-ReadOnly --interactive
+dotnet run --project .\src\MapTool.Console --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --interactive
 ```
 
 The password comes from `MAPTOOL_GM_PASSWORD` or the existing masked prompt.
@@ -438,14 +490,16 @@ All mutations retain the authorization and verification requirements above. See 
 
 ## Cache reconciliation diagnostic
 
+Legacy C# mode only.
+
 Use an interactive PowerShell terminal from the repository root. Obtain the
 map ID from the initial snapshot (use the existing GM password environment
 variable or masked prompt).
 
 ```powershell
-dotnet run --project .\src\MapTool.Console --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-Reconcile --snapshot-timeout 60
+dotnet run --project .\src\MapTool.Console --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60
 $mapId = Read-Host "Map ID from the snapshot"
-dotnet run --project .\src\MapTool.Console --configuration Release -- --host 127.0.0.1 --port 51234 --username MCP-Reconcile --snapshot-timeout 60 --reconcile --map-id $mapId
+dotnet run --project .\src\MapTool.Console --configuration Release -- --legacy-protocol --host $serverHost --port $serverPort --username $gmUsername --snapshot-timeout 60 --reconcile --map-id $mapId
 ```
 
 After the initial snapshot, press R to compare and refresh the selected map.
@@ -465,7 +519,7 @@ The diagnostic sends read-only map requests and normal authentication/heartbeat 
 - [BACKLOG.md](BACKLOG.md) — active and upcoming work.
 - [Architecture](docs/ARCHITECTURE.md) — design decisions.
 - [Protocol reference](docs/PROTOCOL.md) — native behaviour and limitations.
-- [CHANGELOG.md](CHANGELOG.md) — milestone and validation history, including campaign-specific test examples.
+- [CHANGELOG.md](CHANGELOG.md) — milestone and validation history, including historical validation evidence.
 - [Roadmap](docs/ROADMAP.md) — long-term direction and exploratory ideas.
 
 ## Licensing and attribution
