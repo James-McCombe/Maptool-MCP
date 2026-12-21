@@ -8,6 +8,7 @@ namespace MapTool.Protocol.Snapshots;
 public sealed class CampaignStateCache(CampaignDto campaign)
 {
     public CampaignDto Campaign { get; } = campaign ?? throw new ArgumentNullException(nameof(campaign));
+    internal Dictionary<string, AddOnLibrarySummary> AddOnLibraries { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <returns>A state-change description, or null for unsupported/non-state messages.</returns>
     public string? Apply(Message message) => Apply(message, out _);
@@ -145,6 +146,25 @@ public sealed class CampaignStateCache(CampaignDto campaign)
                 }
                 Campaign.Properties = message.UpdateCampaignMsg.Properties;
                 return "Campaign property definitions replaced.";
+            case Message.MessageTypeOneofCase.UpdateCampaignMacrosMsg:
+                Campaign.MacroButtonProperties.Clear();
+                Campaign.MacroButtonProperties.Add(message.UpdateCampaignMacrosMsg.Macros.Select(m => m.Clone()));
+                return "Campaign macros replaced.";
+            case Message.MessageTypeOneofCase.UpdateGmMacrosMsg:
+                Campaign.GmMacroButtonProperties.Clear();
+                Campaign.GmMacroButtonProperties.Add(message.UpdateGmMacrosMsg.Macros.Select(m => m.Clone()));
+                return "GM macros replaced.";
+            case Message.MessageTypeOneofCase.AddAddOnLibraryMsg:
+                foreach (var library in message.AddAddOnLibraryMsg.AddOns)
+                    AddOnLibraries[library.Namespace] = new(library.Namespace, library.Version, library.AssetKey);
+                return "Add-on library references updated.";
+            case Message.MessageTypeOneofCase.RemoveAddOnLibraryMsg:
+                foreach (var libraryNamespace in message.RemoveAddOnLibraryMsg.Namespaces)
+                    AddOnLibraries.Remove(libraryNamespace);
+                return "Add-on library references removed.";
+            case Message.MessageTypeOneofCase.RemoveAllAddOnLibrariesMsg:
+                AddOnLibraries.Clear();
+                return "Add-on library references cleared.";
             case Message.MessageTypeOneofCase.SetZoneVisibilityMsg:
             {
                 var update = message.SetZoneVisibilityMsg;
@@ -211,6 +231,9 @@ public sealed class CampaignStateCache(CampaignDto campaign)
         // Validate the complete argument list before applying any part of a compound operation.
         bool? valid = message.Property switch
         {
+            TokenUpdateDto.SaveMacro => Matches(ValueKind.Macros) && values[0].Macros.Macros.Count > 0,
+            TokenUpdateDto.SaveMacroList => Matches(ValueKind.Macros, ValueKind.BoolValue),
+            TokenUpdateDto.DeleteMacro => Matches(ValueKind.IntValue),
             TokenUpdateDto.SetProperty => Matches(ValueKind.StringValue, ValueKind.StringValue),
             TokenUpdateDto.ResetProperty or TokenUpdateDto.SetName or TokenUpdateDto.SetPropertyType or
                 TokenUpdateDto.AddOwner or TokenUpdateDto.SetSightType => Matches(ValueKind.StringValue),
@@ -253,6 +276,20 @@ public sealed class CampaignStateCache(CampaignDto campaign)
         warning = false;
         switch (message.Property)
         {
+            case TokenUpdateDto.SaveMacro:
+                var macro = values[0].Macros.Macros[0];
+                token.MacroProperties[macro.Index] = macro.Clone();
+                break;
+            case TokenUpdateDto.SaveMacroList:
+                if (values[1].BoolValue) token.MacroProperties.Clear();
+                foreach (var item in values[0].Macros.Macros)
+                    // Java String.trim removes code units up to and including ASCII space.
+                    if (item.Label.Any(c => c > ' ') && item.Command.Any(c => c > ' '))
+                        token.MacroProperties[item.Index] = item.Clone();
+                break;
+            case TokenUpdateDto.DeleteMacro:
+                token.MacroProperties.Remove(values[0].IntValue);
+                break;
             case TokenUpdateDto.SetProperty:
             case TokenUpdateDto.ResetProperty:
             {

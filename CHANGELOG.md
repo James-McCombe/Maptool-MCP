@@ -1,4 +1,19 @@
 # Milestone history and validation
+## Milestone 7.2b — Headless runtime and native interaction investigation
+
+The pinned Java source and application bytecode establish native pre-render
+HTML capture and macro-link submission boundaries, alongside a separate
+synchronous input() path. The recommended next experiment is a dedicated
+adapted Java GM process with isolated context and native execution, using
+a harmless static HTML form and callback. Display-free initialization and
+dynamic WebView compatibility remain unverified. See the
+[7.2b investigation](docs/HEADLESS-RUNTIME-INVESTIGATION.md).
+
+Validation: JAR hash verified, all seven embedded schemas match vendored
+copies, eight native classes disassembled, Release build succeeded with
+zero warnings and errors, and full regression passed 397 tests with zero
+failures or skips. No runtime implementation or live campaign activity.
+
 
 ## Milestone 7.2 — Owner architecture decision and native context investigation
 

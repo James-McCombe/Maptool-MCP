@@ -302,6 +302,7 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                                 throw RefreshCancellation(refresh, new OperationCanceledException(refreshDeadline.Token));
                             var comparison = MapCacheComparer.Compare(cache.Campaign.Zones.FirstOrDefault(z => z.Id == refresh.MapId), zone);
                             cache.Apply(message);
+                            ReconcileSelection();
                             refreshDeadline!.Cancel();
                             refreshDeadline.Dispose();
                             refreshDeadline = null;
@@ -315,11 +316,13 @@ public sealed partial class PersistentMapToolSession : IAsyncDisposable
                         else if (refresh is not null && message.RemoveZoneMsg?.ZoneGuid == refresh.MapId)
                         {
                             cache.Apply(message);
+                            ReconcileSelection();
                             throw new InvalidDataException("The selected map was removed while awaiting reconciliation.");
                         }
                         else
                         {
                             HandleMessage(message, onStateChange, onUnhandled, onChatMessage, onObservation);
+                            ReconcileSelection();
                         }
                     }
                     receivePredatesRefresh = false;

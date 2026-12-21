@@ -16,7 +16,23 @@ public static class InteractiveCommands
         {
             case "help" when parts.Length == 1:
                 Console.WriteLine("help | status | maps | tokens <map-id> | inspect <map-id> <token-id> [token-id ...] | initiative <map-id> | refresh <map-id> | move <map-id> <token-id> <x> <y> | set-property <map-id> <token-id> <property-name> <value> | chat <message> | quit");
+                Console.WriteLine("select-token <map-id> <token-id> | selected-token | library-tokens | add-on-libraries | macros <token|campaign|gm> [label filter] | inspect-macro <token|campaign|gm> <index>");
                 Console.WriteLine("advance-initiative <map-id> | add-to-initiative <map-id> <token-id> [initiative-value] | remove-from-initiative <map-id> <token-id> | set-initiative-value <map-id> <token-id> [initiative-value] | sort-initiative <map-id> <ascending|descending> | move-initiative-entry <map-id> <entry-index> <up|down> | set-initiative-holding <map-id> <entry-index> <true|false>"); break;
+            case "select-token" when parts.Length == 3:
+                Console.WriteLine(persistent.SelectToken(parts[1], parts[2])); break;
+            case "selected-token" when parts.Length == 1:
+                Console.WriteLine(persistent.GetSelectedToken()?.ToString() ?? "No selected token."); break;
+            case "library-tokens" when parts.Length == 1:
+                foreach (var library in persistent.GetLibraryTokens()) Console.WriteLine(library); break;
+            case "add-on-libraries" when parts.Length == 1:
+                foreach (var library in persistent.GetAddOnLibraries()) Console.WriteLine(library); break;
+            case "macros" when parts.Length >= 2 && TryMacroScope(parts[1], out var listScope):
+                var macros = persistent.ListMacros(listScope, parts.Length > 2 ? InteractiveCommandParser.Tail(line, 2) : null);
+                foreach (var macro in macros) Console.WriteLine(macro);
+                if (macros.Count == 0) Console.WriteLine("No matching macros.");
+                break;
+            case "inspect-macro" when parts.Length == 3 && TryMacroScope(parts[1], out var inspectScope) && int.TryParse(parts[2], out var macroIndex):
+                Console.WriteLine(Google.Protobuf.JsonFormatter.Default.Format(persistent.InspectMacro(inspectScope, macroIndex))); break;
             case "status" when parts.Length == 1:
                 Console.WriteLine($"Connected; cache available: {persistent.IsActive}; cached observations may not be fully current."); break;
             case "maps" when parts.Length == 1:
@@ -95,6 +111,9 @@ public static class InteractiveCommands
         }
         return null;
     }
+
+    private static bool TryMacroScope(string value, out MacroScope scope)
+        => Enum.TryParse(value, true, out scope) && Enum.IsDefined(scope) && !int.TryParse(value, out _);
 
     private static void PrintInitiative(InitiativeListDto initiative)
     {

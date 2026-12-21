@@ -61,5 +61,5 @@ public static class InteractiveConsoleLifecycle
 
     private static bool IsRecoverable(Exception error) =>
         error is MutationTargetValidationException ||
-        error is ArgumentException { ParamName: "mapId" or "tokenId" or "entryIndex" or "tokenIds" or "text" };
+        error is ArgumentException { ParamName: "mapId" or "tokenId" or "entryIndex" or "tokenIds" or "text" or "scope" or "index" };
 }

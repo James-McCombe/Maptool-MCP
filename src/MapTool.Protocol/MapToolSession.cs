@@ -1213,11 +1213,16 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             await client.ConnectAsync(host, port, cancellationToken);
             diagnostic?.Invoke("TCP connected.");
             var stream = client.GetStream();
+            AddOnLibraryListDto? libraries = null;
             var campaign = await AuthenticateAsync(stream, username, password, fingerprint,
-                cancellationToken, receiveSnapshot: true, snapshotTimeout);
+                cancellationToken, receiveSnapshot: true, snapshotTimeout, onLibraries: result => libraries = result);
             if (campaign is null) throw new InvalidDataException("No campaign snapshot was returned.");
             cancellationToken.ThrowIfCancellationRequested();
             var cache = new CampaignStateCache(campaign);
+            if (libraries is not null)
+                foreach (var entry in libraries.Libraries)
+                    if (entry.Details is { } details)
+                        cache.AddOnLibraries[details.Namespace] = new(details.Namespace, details.Version, entry.Md5Hash);
             onInitialized?.Invoke(cache);
             return new PersistentMapToolSession(client, new MapToolFrameStream(stream, messageLimits),
                 username, cache, timeout, cancellationToken, diagnostic, onStateChange, onUnhandled,
@@ -1269,7 +1274,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
 
     internal async Task<CampaignDto?> AuthenticateAsync(Stream stream, string username, string password,
         string fingerprint, CancellationToken cancellationToken, bool receiveSnapshot = true,
-        TimeSpan? snapshotTimeout = null)
+        TimeSpan? snapshotTimeout = null, Action<AddOnLibraryListDto?>? onLibraries = null)
     {
         var frames = new MapToolFrameStream(stream, messageLimits);
         using var authenticationDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -1300,6 +1305,7 @@ public sealed class MapToolSession(Action<string>? diagnostic = null)
             throw UnexpectedMessage();
         if (result.ConnectionSuccessfulMsg.RoleDto != RoleDto.Gm)
             throw MapToolAuthenticationException.FromProtocol("The server authenticated this client without the GM role.");
+        onLibraries?.Invoke(result.ConnectionSuccessfulMsg.AddOnLibraryListDto);
         Authenticated?.Invoke();
         diagnostic?.Invoke("Server confirmed authentication and assigned the GM role.");
         }

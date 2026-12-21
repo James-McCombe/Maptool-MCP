@@ -53,8 +53,9 @@ The client targets unmodified MapTool **1.18.9** and currently supports:
 
 Watch cache coverage is incomplete. Unsupported message types are logged.
 Detailed native objects can be retrieved through supported inspection and
-refresh operations. Framework and add-on discovery, macro discovery and
-execution, MCP capability discovery, pathfinding and game-system-specific
+refresh operations. Token targeting, native macro button discovery and
+inspection, and add-on library reference discovery are available in the
+persistent session. Add-on script retrieval, macro execution, MCP capability discovery, pathfinding and game-system-specific
 interpretation remain future work. See [native protocol behaviour](docs/PROTOCOL.md)
 for supported retrieval and its limitations.
 
@@ -368,6 +369,32 @@ command can be entered. Protocol failures and uncertain mutation outcomes end
 the interactive operation. Remote disconnection is reported while waiting
 for input. Ctrl+C cancels the session, and `quit` disconnects cleanly.
 Interactive mode requires a terminal.
+
+### Token targeting and macro discovery
+
+Use `maps` and `tokens <map-id>` to obtain native IDs, then run:
+
+```text
+select-token <map-id> <token-id>
+selected-token
+macros token
+macros token attack
+inspect-macro token <index>
+macros campaign
+macros gm
+inspect-macro campaign <index>
+library-tokens
+add-on-libraries
+```
+
+Selection is local to this session and clears if the target disappears from
+its map. Macro summaries include the native index, ID, label, group,
+tooltip and apply-to-tokens flag; use the index within the relevant scope
+to inspect a single native definition as JSON. `library-tokens` lists
+`Lib:` token candidates, which can be selected by map and token ID.
+`add-on-libraries` lists advertised library references. These are cached
+reads. Use `refresh <map-id>` to reconcile token data when needed.
+See [native macro storage and limitations](docs/PROTOCOL.md#token-targeting-and-macro-discovery).
 
 The session also supports these token mutations and outbound chat commands:
 

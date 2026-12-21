@@ -8,6 +8,57 @@ namespace MapTool.Protocol.Tests;
 public sealed class CampaignStateCacheTests
 {
     [TestMethod]
+    public void MacroDiscoveryEventsPreserveNativeScopeAndListSemantics()
+    {
+        var cache = new CampaignStateCache(CreateCampaign());
+        var token = cache.Campaign.Zones[0].Tokens[0];
+        var first = new MacroButtonPropertiesDto { Index = 3, Label = "Attack", Command = "[h: a = 1]\r\n" };
+        var second = new MacroButtonPropertiesDto { Index = 4, Label = "Attack", Command = "[h: a = 2]" };
+        TokenPropertyValueDto Macros(params MacroButtonPropertiesDto[] macros) => new()
+        {
+            Macros = new MacroButtonPropertiesListDto { Macros = { macros } }
+        };
+        Apply(cache, TokenUpdateDto.SaveMacro, Macros(first));
+        Apply(cache, TokenUpdateDto.SaveMacroList, Macros(second, new MacroButtonPropertiesDto { Index = 8 }), Bool(false));
+        Assert.AreEqual(2, token.MacroProperties.Count);
+        Assert.AreEqual(first.Command, token.MacroProperties[3].Command);
+        Apply(cache, TokenUpdateDto.DeleteMacro, Int(3));
+        Assert.IsFalse(token.MacroProperties.ContainsKey(3));
+        Apply(cache, TokenUpdateDto.SaveMacroList, Macros(first), Bool(true));
+        Assert.AreEqual(1, token.MacroProperties.Count);
+        Assert.IsFalse(token.MacroProperties.ContainsKey(4));
+        var malformed = new Message { UpdateTokenPropertyMsg = new UpdateTokenPropertyMsg
+            { ZoneGuid = cache.Campaign.Zones[0].Id, TokenGuid = token.Id, Property = TokenUpdateDto.SaveMacroList, Values = { Macros(second) } } };
+        cache.Apply(malformed, out var warning);
+        Assert.IsTrue(warning);
+        Assert.AreEqual(first, token.MacroProperties[3]);
+        cache.Apply(new Message { UpdateCampaignMacrosMsg = new UpdateCampaignMacrosMsg { Macros = { second } } });
+        cache.Apply(new Message { UpdateGmMacrosMsg = new UpdateGmMacrosMsg { Macros = { first } } });
+        Assert.AreEqual(second, cache.Campaign.MacroButtonProperties.Single());
+        Assert.AreEqual(first, cache.Campaign.GmMacroButtonProperties.Single());
+        cache.Apply(new Message { UpdateCampaignMacrosMsg = new UpdateCampaignMacrosMsg() });
+        Assert.AreEqual(0, cache.Campaign.MacroButtonProperties.Count);
+        Assert.AreEqual(1, cache.Campaign.GmMacroButtonProperties.Count);
+        Assert.AreEqual(1, token.MacroProperties.Count);
+    }
+
+    [TestMethod]
+    public void AddOnLibraryReferencesFollowNativeEvents()
+    {
+        var cache = new CampaignStateCache(CreateCampaign());
+        cache.Apply(new Message { AddAddOnLibraryMsg = new AddAddOnLibraryMsg { AddOns =
+        {
+            new TransferableAddOnLibraryDto { Namespace = "example", Version = "1", AssetKey = "asset-one" },
+            new TransferableAddOnLibraryDto { Namespace = "other", Version = "2", AssetKey = "asset-two" }
+        } } });
+        Assert.AreEqual(2, cache.AddOnLibraries.Count);
+        cache.Apply(new Message { RemoveAddOnLibraryMsg = new RemoveAddOnLibraryMsg { Namespaces = { "EXAMPLE" } } });
+        Assert.AreEqual("asset-two", cache.AddOnLibraries.Values.Single().AssetKey);
+        cache.Apply(new Message { RemoveAllAddOnLibrariesMsg = new RemoveAllAddOnLibrariesMsg() });
+        Assert.AreEqual(0, cache.AddOnLibraries.Count);
+    }
+
+    [TestMethod]
     public void ConditionsAndHealthBarsUseNativeStateSemantics()
     {
         var cache = new CampaignStateCache(CreateCampaign());

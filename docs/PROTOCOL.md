@@ -415,6 +415,8 @@ Pinned source references (all at the revision above):
 
 ## Native headless execution context investigation
 
+See the [Milestone 7.2b runtime and native interaction investigation](HEADLESS-RUNTIME-INVESTIGATION.md) for the follow-up findings and proposed proof of concept.
+
 The owner accepted Phase A and approved investigation of native client-side
 selection and execution context. The scope remains discovery and architecture.
 The findings below use the pinned 1.18.9 source and the supplied application

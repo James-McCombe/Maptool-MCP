@@ -213,6 +213,106 @@ public sealed class CampaignSnapshotTests
     }
 
     [TestMethod]
+    public async Task PersistentMacroDiscoveryUsesCurrentSelection()
+    {
+        var campaign = CreateCampaign();
+        var map = campaign.Zones[0];
+        var target = map.Tokens[0];
+        var script = "[h: x = 1]\r\n" + new string('x', 100_000);
+        target.MacroProperties[3] = new MacroButtonPropertiesDto { Index = 3, MacroId = "id-three", Label = "Attack", Command = script };
+        target.MacroProperties[4] = new MacroButtonPropertiesDto { Index = 4, Label = "Attack" };
+        campaign.MacroButtonProperties.Add(new MacroButtonPropertiesDto { Index = 3, Label = "Campaign" });
+        campaign.MacroButtonProperties.Add(new MacroButtonPropertiesDto { Index = 9, Label = "Ambiguous one" });
+        campaign.MacroButtonProperties.Add(new MacroButtonPropertiesDto { Index = 9, Label = "Ambiguous two" });
+        campaign.GmMacroButtonProperties.Add(new MacroButtonPropertiesDto { Index = 3, Label = "GM" });
+        campaign.Zones[1].Tokens.Add(new TokenDto { Id = "library", Name = "Lib:Example" });
+        campaign.Zones[1].Tokens.Add(new TokenDto { Id = "other", Name = target.Name });
+        var refreshed = map.Clone();
+        refreshed.Tokens[0].Name = "Renamed";
+        var removed = refreshed.Clone();
+        removed.Tokens.RemoveAt(0);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            var libraries = new AddOnLibraryListDto { Libraries =
+            {
+                new AddOnLibraryListDto.Types.AddOnLibraryEntryDto
+                {
+                    Details = new AddOnLibraryDto { Namespace = "example", Version = "1" }, Md5Hash = "asset"
+                }
+            } };
+            await SendInspectionBaselineAsync(frames, campaign, token, libraries);
+            await AssertInspectionRequestAsync(frames, token);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = refreshed } }.ToByteArray(), token);
+            await AssertInspectionRequestAsync(frames, token);
+            await frames.WriteAsync(new Message { PutZoneMsg = new PutZoneMsg { Zone = removed } }.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password);
+            Assert.IsNull(session.GetSelectedToken());
+            Assert.AreEqual("example", session.GetAddOnLibraries().Single().Namespace);
+            Assert.ThrowsExactly<ArgumentException>(() => session.ListMacros(MacroScope.Token));
+            Assert.ThrowsExactly<ArgumentException>(() => session.SelectToken("missing", target.Id));
+            Assert.ThrowsExactly<ArgumentException>(() => session.SelectToken(map.Id, "other"));
+            Assert.AreEqual("other", session.SelectToken("map-b", "other").TokenId);
+            Assert.AreEqual(0, session.ListMacros(MacroScope.Token).Count);
+            Assert.AreEqual("library", session.GetLibraryTokens().Single().TokenId);
+            Assert.AreEqual(target.Id, session.SelectToken("MAP-A", target.Id.ToUpperInvariant()).TokenId);
+            Assert.AreEqual(2, session.ListMacros(MacroScope.Token, "attack").Count);
+            CollectionAssert.AreEqual(new[] { 3, 4 }, session.ListMacros(MacroScope.Token).Select(m => m.Index).ToArray());
+            Assert.AreEqual(script, session.InspectMacro(MacroScope.Token, 3).Command);
+            Assert.AreEqual("", session.InspectMacro(MacroScope.Token, 4).Command);
+            Assert.AreEqual("", session.ListMacros(MacroScope.Token)[1].MacroId);
+            Assert.AreEqual("Campaign", session.InspectMacro(MacroScope.Campaign, 3).Label);
+            Assert.ThrowsExactly<ArgumentException>(() => session.InspectMacro(MacroScope.Campaign, 9));
+            Assert.AreEqual("GM", session.InspectMacro(MacroScope.Gm, 3).Label);
+            Assert.ThrowsExactly<ArgumentException>(() => session.InspectMacro(MacroScope.Token, 9));
+            session.InspectMacro(MacroScope.Token, 3).Command = "changed";
+            Assert.AreEqual(script, session.InspectMacro(MacroScope.Token, 3).Command);
+            await session.RefreshMapAsync(map.Id);
+            Assert.AreEqual("Renamed", session.GetSelectedToken()!.TokenName);
+            await session.RefreshMapAsync(map.Id);
+            Assert.IsNull(session.GetSelectedToken());
+            Assert.ThrowsExactly<ArgumentException>(() => session.ListMacros(MacroScope.Token));
+            await session.DisposeAsync();
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.GetSelectedToken());
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.ListMacros(MacroScope.Gm));
+        });
+    }
+
+    [TestMethod]
+    public async Task PersistentMacroDiscoveryClearsSelectionWhenTokenIsRemovedAndRecreated()
+    {
+        var campaign = CreateCampaign();
+        var map = campaign.Zones[0];
+        var target = map.Tokens[0];
+        var selected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var recreated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await WithServerAsync(async (frames, stream, token) =>
+        {
+            await SendInspectionBaselineAsync(frames, campaign, token);
+            await selected.Task.WaitAsync(token);
+            await frames.WriteAsync(new Message { RemoveTokenMsg = new RemoveTokenMsg { ZoneGuid = map.Id, TokenGuid = target.Id } }.ToByteArray(), token);
+            await frames.WriteAsync(new Message { PutTokenMsg = new PutTokenMsg { ZoneGuid = map.Id, Token = target } }.ToByteArray(), token);
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token));
+        }, async port =>
+        {
+            await using var session = await new MapToolSession().OpenPersistentSessionAsync("127.0.0.1", port, "MCP-GM",
+                AuthenticationTests.Fixtures.Vectors[0].Password,
+                onObservation: observation =>
+                {
+                    if (observation.Message.PutTokenMsg is not null) recreated.TrySetResult();
+                });
+            session.SelectToken(map.Id, target.Id);
+            selected.SetResult();
+            await recreated.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.IsNull(session.GetSelectedToken());
+            Assert.AreEqual(target.Id, session.SelectToken(map.Id, target.Id).TokenId);
+        });
+    }
+
+    [TestMethod]
     public async Task PersistentSessionProcessesEventsAndCoordinatesRepeatedRefreshes()
     {
         var campaign = CreateCampaign();
@@ -1872,12 +1972,13 @@ public sealed class CampaignSnapshotTests
         => new MapToolSession().InspectTokensAsync("127.0.0.1", port, "MCP-GM",
             AuthenticationTests.Fixtures.Vectors[0].Password, "map-a", ids, refreshTimeout: TimeSpan.FromSeconds(3));
 
-    private static async Task SendInspectionBaselineAsync(MapToolFrameStream frames, CampaignDto campaign, CancellationToken token)
+    private static async Task SendInspectionBaselineAsync(MapToolFrameStream frames, CampaignDto campaign, CancellationToken token,
+        AddOnLibraryListDto? libraries = null)
     {
         await ReadHandshakeAsync(frames, token);
         await SendAuthMethodAsync(frames, token);
         await ReadHandshakeAsync(frames, token);
-        await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm } }.ToByteArray(), token);
+        await frames.WriteAsync(new HandshakeMsg { ConnectionSuccessfulMsg = new ConnectionSuccessfulMsg { RoleDto = RoleDto.Gm, AddOnLibraryListDto = libraries } }.ToByteArray(), token);
         await frames.WriteAsync(new Message { SetCampaignMsg = new SetCampaignMsg { Campaign = campaign } }.ToByteArray(), token);
     }
 

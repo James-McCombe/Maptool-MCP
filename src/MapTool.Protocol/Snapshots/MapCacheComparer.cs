@@ -13,7 +13,7 @@ public sealed record MapCacheComparison(string MapId, IReadOnlyList<CacheDiffere
 /// <summary>Compares stored DTO fields without interpreting game-system values.</summary>
 public static class MapCacheComparer
 {
-    private const string TrackedTokenFields = "id name x y last_x last_y layer token_type token_shape property_type snap_to_grid snap_to_scale scale_x scale_y facing owner_list owner_type is_visible visible_only_to_owner is_always_visible has_sight sight_type terrain_modifier terrain_modifier_operation terrain_modifiers_ignored properties state";
+    private const string TrackedTokenFields = "id name x y last_x last_y layer token_type token_shape property_type snap_to_grid snap_to_scale scale_x scale_y facing owner_list owner_type is_visible visible_only_to_owner is_always_visible has_sight sight_type terrain_modifier terrain_modifier_operation terrain_modifiers_ignored properties state macro_properties";
 
     public static MapCacheComparison Compare(ZoneDto? cached, ZoneDto authoritative)
     {
