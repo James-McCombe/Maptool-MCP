@@ -148,6 +148,7 @@ public final class NativeEvents {
             case PLAYER_CONNECTED_MSG -> {
                 if (!message.getPlayerConnectedMsg().hasPlayer()) throw new IllegalArgumentException();
                 var player = Player.fromDto(message.getPlayerConnectedMsg().getPlayer());
+                if (client instanceof NativeConnectedFixtureClient fixture) fixture.validateRosterAnnouncement(player);
                 if (!client.getPlayerList().contains(player)) {
                     client.addPlayer(player);
                     NativeAdapter.event("player_connected", Map.of("name", player.getName(), "role", player.isGM() ? "GM" : "PLAYER"));
@@ -155,6 +156,8 @@ public final class NativeEvents {
             }
             case PLAYER_DISCONNECTED_MSG -> {
                 if (!message.getPlayerDisconnectedMsg().hasPlayer()) throw new IllegalArgumentException();
+                if (client instanceof NativeConnectedFixtureClient)
+                    throw new IllegalStateException("Unexpected synthetic fixture roster departure");
                 var player = Player.fromDto(message.getPlayerDisconnectedMsg().getPlayer());
                 if (client.getPlayerList().contains(player)) {
                     client.removePlayer(player);

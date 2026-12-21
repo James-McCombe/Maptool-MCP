@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)] [string] $JavaHome,
     [Parameter(Mandatory)] [string] $MapToolApp,
     [Parameter(Mandatory)] [string] $UpstreamSource,
-    [ValidateSet('Build', 'Test', 'TestSemantic', 'TestDatastore', 'TestControlled', 'Run')] [string] $Action = 'Build',
+    [ValidateSet('Build', 'Test', 'TestSemantic', 'TestDatastore', 'TestControlled', 'TestHarness', 'Run')] [string] $Action = 'Build',
     [string[]] $ClientArguments = @()
 )
 $ErrorActionPreference = 'Stop'
@@ -98,6 +98,11 @@ if ($Action -in @('Test', 'TestControlled')) {
     $vm = @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-DMAPTOOL_DATADIR=$data", "-DMAPTOOL_LOGDIR=$data/logs", '-cp', $classpath)
     & $java @vm net.rptools.maptool.headless.NativeControlledTests
     if ($LASTEXITCODE -ne 0) { throw "Java controlled registration supervisor failed: $LASTEXITCODE" }
+}
+if ($Action -in @('Test', 'TestHarness')) {
+    # Deliberately omit client arguments. These cases use an in-memory server script only.
+    & $java @vm net.rptools.maptool.headless.NativeConnectedHarness
+    if ($LASTEXITCODE -ne 0) { throw "Offline connected harness failed: $LASTEXITCODE" }
 }
 if ($Action -eq 'Run') {
     & $java @vm net.rptools.maptool.headless.StageOne @ClientArguments

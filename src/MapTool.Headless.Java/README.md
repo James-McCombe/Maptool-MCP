@@ -47,7 +47,9 @@ $native = @{
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestDatastore
 # Offline focused Increment 6A controlled scenario supervisor
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestControlled
-# Offline integrated suite (49 top-level processes):
+# Offline focused Increment 6B.1 connected-client harness
+.\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestHarness
+# Offline integrated suite (50 top-level processes)
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
 ```
 
@@ -62,6 +64,13 @@ and the deliberate rejected outbound `execFunction`. The `TestControlled`
 supervisor runs separate scenario children and result-checking probes,
 with separate logs and process deadlines. See
 [historical validation](../../CHANGELOG.md#native-runtime-increment-5--semantic-and-presentation-adapters).
+`TestHarness` uses separate, supervised JVMs with an in-memory scripted
+connection to exercise the native handshake, model synchronization and a
+fixed ordinary-init synthetic library. Its observer and runner snapshots
+compare synchronized native campaign and datastore data from repeated
+synthetic inputs. It tests no real TCP connection or server persistence.
+The integrated `Test` action includes this harness as one top-level process.
+See [Increment 6B.1](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#offline-connected-client-harness-increment-6b1).
 
 ## Bounded StageOne observation
 
@@ -229,8 +238,10 @@ bounds the synthetic child JVMs and classifies a timed-out callback outcome
 as uncertain. The process must be replaced after failure or uncertain
 completion. The ordinary adapter exposes no new operation for these fixtures.
 See [Increment 6A](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-scenarios-increment-6a)
-for scope and limitations. Real PF2E and further Increment 6 stages remain
-subject to separate owner authorization.
+for scope and limitations. Increment 6B.1 adds an offline-only harness with
+no live launcher or new ordinary adapter IPC. Live 6B validation, credentials,
+campaign preparation, real PF2E, peer execution, shared mutations and 6C
+remain subject to separate owner authorization.
 
 ## Troubleshooting and evidence boundaries
 

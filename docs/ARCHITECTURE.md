@@ -341,5 +341,15 @@ initialization, peer execution, shared mutations and recovery have distinct
 authorization boundaries. Native registration may have shared effects even
 when first-init is false. Human authority governs real execution, recipients,
 mutation and cleanup. No approved ordinary initialization IPC exists.
-The [Increment 6A checkpoint](HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-scenarios-increment-6a)
-records the current synthetic-only scope. Further stages require owner approval.
+Increment 6B.1 permits a connected synthetic fixture to register one fixed
+probe archive under ordinary-only authority. The fixture drives the native
+client over an in-memory scripted connection. Its transport and server-command
+guards restrict outbound traffic to the approved synthetic startup, heartbeat
+and runner asset request. Separate observer and runner processes compare
+synchronized native campaign and datastore snapshots under repeated synthetic
+inputs. This provides evidence of client-model preservation. Server persistence
+and live traffic remain unverified. The fixture has no ordinary adapter IPC
+or live launcher.
+See [Increment 6B.1](HEADLESS-RUNTIME-INVESTIGATION.md#offline-connected-client-harness-increment-6b1).
+Live 6B validation, credentials, campaign preparation, peer execution, shared
+mutations and Increment 6C require separate owner approval.

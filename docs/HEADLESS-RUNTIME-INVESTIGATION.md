@@ -7,9 +7,10 @@ and applies the [approved architecture](ARCHITECTURE.md#native-client-functional
 
 ## Current disposition
 
-The accepted implementation baseline is `56f5e93`, covering native runtime
-Increment 5 and the accepted M1, H1 and M2 corrections. The owner has since
-authorized synthetic-only Increment 6A. The original
+The accepted implementation baseline is `e7add00`, covering synthetic-only
+Increment 6A after Increment 5 and the M1, H1 and M2 corrections. The owner
+has since authorized offline harness implementation and testing for
+Increment 6B.1. The original
 investigation below is historical evidence. Its initial recommendation led
 to the bounded StageOne proof and then the accepted default C#/Java
 persistent architecture. The source overlay has grown to 38 native source
@@ -28,9 +29,12 @@ or macro execution IPC.
 | Semantic context and presentation capture | [Increment 5](#implemented-semantic-and-presentation-adapters-increment-5) |
 | Controlled synthetic datastore write completion | [H1](#implemented-synthetic-datastore-completion-h1) |
 | Controlled ordinary-init preflight, peer dispatch evidence and external supervision | [Increment 6A](#implemented-controlled-scenarios-increment-6a) |
+| Offline connected-client startup, fixed ordinary probe and model comparison | [Increment 6B.1](#offline-connected-client-harness-increment-6b1) |
 
-The previous pre-PF2E hold is superseded by the owner authorization for 6A
-only. Increments 6B and 6C and all real framework execution remain unapproved.
+The previous pre-PF2E hold is superseded for the approved synthetic work
+through 6B.1. Live 6B validation, including credentials and campaign
+preparation, all real framework execution, peer execution, shared mutations
+and 6C remain unapproved.
 The earlier R1-R5 review requirements concern the synthetic registration
 implementation and are distinct from the legacy C# Milestone 6.4 F1-F9
 reliability audit. See the [validation history](../CHANGELOG.md).
@@ -1355,9 +1359,10 @@ still unverified.
 `-Action TestControlled`, supervises `NativeControlledScenario` in separate
 JVMs with individual data directories, stdout/stderr files and no GM password
 environment variable. It runs ten scenario children and four supervisor
-result-checking probes. The integrated `-Action Test` includes this supervisor
-as one of 49 top-level processes. Nine normal scenario checks cover ordinary
-success, four flag denials, change of the flag after preflight, deferred self
+result-checking probes. At the 6A checkpoint, the integrated `-Action Test`
+included this supervisor as one of 49 top-level processes. Nine normal
+scenario checks cover ordinary success, four flag denials, change of the
+flag after preflight, deferred self
 and all requests, and expiration before deferred send. They have a 45-second
 process deadline. The tenth child must report entry into a blocked native
 callback before the supervisor allows the additional five-second wait.
@@ -1375,9 +1380,41 @@ rollback guarantee. See the [6A validation](../CHANGELOG.md#native-runtime-incre
 and [launcher settings](../src/MapTool.Headless.Java/README.md#build-and-test).
 
 The existing failure, uncertainty and fresh-JVM rules continue to apply.
-This supervisor is an offline fixture tool. The ordinary adapter stays
-passive, and real PF2E initialization, actual peer dispatch, live campaign
-operations and Increments 6B and 6C require separate authorization.
+At the 6A checkpoint the supervisor was an offline fixture tool. The
+ordinary adapter stayed passive, and subsequent stages required separate
+authorization. The approved 6B.1 offline extension is described below.
+
+### Offline connected-client harness (increment 6B.1)
+
+`NativeConnectedHarness` supervises separate JVMs with isolated data
+directories, process deadlines and completion evidence. The observer and
+runner use `NativeConnectedFixtureClient` over the in-memory
+`ScriptedConnection`. This exercises the native client startup, including
+handshake handling, campaign receipt, roster and datastore readiness. Both
+the native server-command guard and the raw-frame guard restrict outbound
+traffic. Only the runner can request the fixed probe asset. Unexpected
+identities, campaign replacement and unsupported traffic invalidate the
+scenario.
+
+`NativeProbeLibrary` generates a deterministic synthetic MTLib archive.
+`NativeConnectedSession` uses the existing verified archive preparation,
+requires the expected campaign, roster, advertisement and native Boolean
+false first-init flag, and grants ordinary-only synthetic registration.
+The fixed JavaScript callback registers a function whose result the
+MTScript callback checks before defining a local alias. The runner checks
+completion, registrations and the absence of dispatch and presentation
+attempts. The probe tests local registration without shared writes.
+
+`NativeServerSnapshot` samples synchronized native campaign and datastore
+DTOs around EDT barriers and computes a deterministic SHA-256 fingerprint.
+The harness compares observer and runner evidence from repeated synthetic
+inputs, and the runner compares its own state before and after registration.
+These comparisons detect observed client-model differences. They establish
+neither atomic cross-model observation nor server persistence. The harness
+uses no real TCP connection or server, and it has no live launcher. The
+ordinary adapter remains passive. The scope covers offline harness
+implementation and tests only. See the
+[offline test command](../src/MapTool.Headless.Java/README.md#build-and-test).
 
 ### Remaining questions
 
@@ -1403,8 +1440,9 @@ operations and Increments 6B and 6C require separate authorization.
 
 The specification originated in a documentation-only investigation.
 Completed passive runtime and controlled synthetic registration increments are
-recorded above and in the changelog. The owner authorized synthetic-only
-Increment 6A. Later stages remain unapproved. The original conditional scope
+recorded above and in the changelog. The owner accepted Increment 6A and
+authorized offline implementation and testing for Increment 6B.1. Live 6B
+and 6C remain unapproved. The original conditional scope
 for real PF2E initialization requires a verified
 exact archive, disposable target campaign, explicitly permitted effects and
 recipients, baseline and authoritative post-state comparisons, independent

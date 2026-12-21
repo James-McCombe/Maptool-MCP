@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 import net.rptools.maptool.client.MapTool;
+import net.rptools.maptool.client.MapToolClient;
 import net.rptools.maptool.model.Campaign;
 import net.rptools.maptool.model.gamedata.DataStoreManager;
 import net.rptools.maptool.model.gamedata.MTScriptDataConversion;
@@ -20,7 +21,7 @@ import net.rptools.maptool.model.library.LibraryManager;
 import net.rptools.maptool.model.library.addon.AddOnLibrary;
 import net.rptools.parser.ParserException;
 
-/** Execution authorization and lifecycle exist exclusively in the isolated synthetic session. */
+/** Execution authorization and lifecycle for the isolated synthetic sessions. */
 public final class NativeExecution {
     enum State { PREPARED, INITIALIZING, READY, FAILED, STALE }
     enum Scope { ORDINARY_ONLY, SYNTHETIC_LIFECYCLE }
@@ -31,24 +32,32 @@ public final class NativeExecution {
             "onFirstInit MTScript", "onInit JavaScript", "onInit MTScript");
 
     static final class Authorization {
-        private final NativeFixtureClient client;
+        private final MapToolClient client;
         private final Campaign campaign;
         private final long generation;
         private final NativeAddOns.Reference reference;
         private final AddOnLibrary library;
         private final Scope scope;
+        private final String approvedCampaignId;
 
-        private Authorization(NativeFixtureClient client, NativeAddOns.Reference reference, AddOnLibrary library,
-                              Scope scope) {
+        private Authorization(MapToolClient client, NativeAddOns.Reference reference, AddOnLibrary library,
+                              Scope scope, String approvedCampaignId) {
             this.client = client;
             this.campaign = client.getCampaign();
             this.generation = StageOne.campaignGeneration();
             this.reference = reference;
             this.library = library;
             this.scope = scope;
+            this.approvedCampaignId = approvedCampaignId;
         }
 
         AddOnLibrary library() { return library; }
+
+        private boolean connectedProbe() { return approvedCampaignId != null; }
+
+        private int fixtureAttempts() {
+            return client instanceof NativeFixtureClient fixture ? fixture.attempts().size() : 0;
+        }
     }
 
     // All lifecycle transitions occur on the EDT. Entries cannot outlive their prepared resources
@@ -86,6 +95,8 @@ public final class NativeExecution {
 
         void trackDispatch(NativeDispatch.Attempt attempt) { dispatchAttempts.add(attempt); }
 
+        boolean localOnlyProbe() { return authorization.connectedProbe(); }
+
         void requireDispatchPrerequisites() {
             if (state != State.INITIALIZING || !registrationVerified)
                 throw new IllegalStateException("Dispatch authorization expired");
@@ -110,7 +121,7 @@ public final class NativeExecution {
             if (scriptDataFailure != null) throw new CompletionException(scriptDataFailure);
             requirePrerequisites(authorization);
             if (!dispatchAttempts.isEmpty()) throw new IllegalStateException("Native peer execution attempted");
-            if (authorization.client.attempts().size() != initialAttempts)
+            if (authorization.fixtureAttempts() != initialAttempts)
                 throw new IllegalStateException("Outbound fixture command attempted");
             if (presentation.stream().anyMatch(NativePresentation.Observation::blocksReadiness))
                 throw new IllegalStateException("Unresolved native presentation or interaction");
@@ -213,10 +224,10 @@ public final class NativeExecution {
         var initialization = initializations.get(authorization);
         if (initialization.state == State.INITIALIZING || initialization.state == State.READY) return initialization;
         if (initialization.state != State.PREPARED) throw new IllegalStateException("Initialization unavailable");
-        if (!authorization.client.attempts().isEmpty())
+        if (authorization.fixtureAttempts() != 0)
             throw new IllegalStateException("Fixture has prior outbound attempts");
         initialization.state = State.INITIALIZING;
-        initialization.initialAttempts = authorization.client.attempts().size();
+        initialization.initialAttempts = authorization.fixtureAttempts();
         if (authorization.scope == Scope.ORDINARY_ONLY) initialization.preflight();
         else initialization.beginNativeRegistration();
         return initialization;
@@ -290,6 +301,8 @@ public final class NativeExecution {
             throw new ParserException(initialization.scriptDataFailure);
         try {
             requirePrerequisites(initialization.authorization);
+            if (initialization.localOnlyProbe())
+                throw new IllegalStateException("Connected synthetic probe does not authorize datastore writes");
             start.get().get(5, TimeUnit.SECONDS);
             requirePrerequisites(initialization.authorization);
         } catch (TimeoutException | InterruptedException error) {
@@ -329,7 +342,33 @@ public final class NativeExecution {
                 return existing;
             }
         }
-        var authorization = new Authorization(client, reference, library, scope);
+        var authorization = new Authorization(client, reference, library, scope, null);
+        initializations.put(authorization, new Initialization(authorization));
+        return authorization;
+    }
+
+    /** The connected synthetic runner has one fixed, local-only ordinary initializer. */
+    static Authorization authorizeConnectedSynthetic(NativeConnectedFixtureClient client, String approvedCampaignId) {
+        requireConnectedContext(client, approvedCampaignId);
+        invalidateStale();
+        requireConnectedContext(client, approvedCampaignId);
+        var reference = NativeProbeLibrary.reference();
+        var parameters = NativeProbeLibrary.parameters();
+        if (!NativeAddOns.isOnlyReference(reference))
+            throw new IllegalStateException("Unexpected connected probe add-on identity");
+        var library = NativeLibraryAssets.prepared(parameters);
+        // Bind exact approved bytes in addition to the native asset key, which is MD5.
+        if (!Arrays.equals(NativeProbeLibrary.archive(), NativeLibraryAssets.verifiedArchive(parameters)))
+            throw new IllegalStateException("Unexpected connected probe archive");
+        for (var existing : initializations.keySet()) {
+            if (existing.library == library && existing.reference.equals(reference)) {
+                if (existing.client != client || !approvedCampaignId.equals(existing.approvedCampaignId)
+                        || existing.scope != Scope.ORDINARY_ONLY)
+                    throw new IllegalStateException("Connected probe authorization changed");
+                return existing;
+            }
+        }
+        var authorization = new Authorization(client, reference, library, Scope.ORDINARY_ONLY, approvedCampaignId);
         initializations.put(authorization, new Initialization(authorization));
         return authorization;
     }
@@ -354,7 +393,7 @@ public final class NativeExecution {
             try {
                 requirePrerequisites(entry.getKey());
                 if (initialization.state == State.READY
-                        && entry.getKey().client.attempts().size() != initialization.initialAttempts)
+                        && entry.getKey().fixtureAttempts() != initialization.initialAttempts)
                     throw new IllegalStateException("Deferred outbound fixture command attempted");
             } catch (RuntimeException expired) {
                 boolean prepared = initialization.state == State.PREPARED;
@@ -366,12 +405,16 @@ public final class NativeExecution {
 
     static void requirePrerequisites(Authorization authorization) {
         if (authorization == null) throw new IllegalArgumentException("Missing library authorization");
-        requireContext(authorization.client);
+        if (authorization.connectedProbe())
+            requireConnectedContext((NativeConnectedFixtureClient) authorization.client, authorization.approvedCampaignId);
+        else requireContext((NativeFixtureClient) authorization.client);
         if (!initializations.containsKey(authorization)
                 || authorization.generation != StageOne.campaignGeneration()
                 || authorization.campaign != authorization.client.getCampaign())
             throw new IllegalStateException("Campaign authorization expired");
         var reference = authorization.reference;
+        if (authorization.connectedProbe() && !NativeAddOns.isOnlyReference(reference))
+            throw new IllegalStateException("Connected probe add-on identity changed");
         var parameters = new JsonObject();
         parameters.addProperty("namespace", reference.namespace());
         parameters.addProperty("assetKey", reference.assetKey());
@@ -381,10 +424,27 @@ public final class NativeExecution {
     }
 
     private static void requireContext(NativeFixtureClient client) {
+        requireRuntimeContext(client);
+        if (client.getState() != MapToolClient.State.New)
+            throw new IllegalStateException("Native fixture execution prerequisites unavailable");
+    }
+
+    private static void requireConnectedContext(NativeConnectedFixtureClient client, String approvedCampaignId) {
+        requireRuntimeContext(client);
+        if (approvedCampaignId == null || !approvedCampaignId.equals(client.getCampaign().getId().toString())
+                || !NativeConnectedFixtureClient.RUNNER.equals(client.getPlayer().getName())
+                || client.getState() != MapToolClient.State.Connected || !client.getConnection().isAlive()
+                || !client.clean() || !client.assetRequested() || !client.rosterMatches()
+                || client.getPlayerList().stream().noneMatch(player ->
+                        player.getName().equals(client.getPlayer().getName()) && player.isGM()))
+            throw new IllegalStateException("Connected synthetic probe execution prerequisites unavailable");
+    }
+
+    private static void requireRuntimeContext(MapToolClient client) {
         if (StageOne.campaignGeneration() > 1)
             throw new IllegalStateException("Fresh JVM required after campaign replacement");
         if (!EventQueue.isDispatchThread() || !Boolean.getBoolean("maptool.stageOne")
-                || MapTool.getClient() != client || client.getState() != net.rptools.maptool.client.MapToolClient.State.New
+                || client == null || MapTool.getClient() != client
                 || !StageOne.passiveRuntimeReady()
                 || StageOne.campaignGeneration() == 0 || StageOne.failure.get() != null
                 || StageOne.stopping.getCount() == 0 || NativeEvents.synchronizing()

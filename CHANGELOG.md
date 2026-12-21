@@ -1,5 +1,30 @@
 # Milestone history and validation
 
+## Native runtime increment 6B.1 — Offline connected-client harness
+
+The offline harness drives native client startup and ordinary-only registration
+of a fixed synthetic MTLib through an in-memory scripted connection. Independent
+observer and runner JVMs compare synchronized campaign and datastore model
+fingerprints. Review corrections strengthened original advertisement validation,
+made the validated outbound frame private and added independent post-run
+observer evidence. See the [6B.1 implementation and limitations](docs/HEADLESS-RUNTIME-INVESTIGATION.md#offline-connected-client-harness-increment-6b1).
+
+Direct pinned Java 21 compilation succeeded (exit 0) for 70 sources, with only
+the standard unchecked-operation notes. Fixture JVMs required command-level
+approval for Windows Java Preferences. `NativeConnectedHarness` ran without
+arguments and passed all 29 child scenarios (exit 0), including one snapshot,
+19 transport and nine session scenarios with a fresh post-run observer.
+All 48 existing socket-free regression cases also passed, including the 6A
+watchdog. All 49 top-level JVMs exited 0 with explicit pass markers. The
+integrated suite's separate loopback `LifecycleTests` case was omitted.
+Reproduce the focused offline run using `-Action TestHarness` in the
+[native adapter build and test instructions](src/MapTool.Headless.Java/README.md#build-and-test).
+
+The owner authorized offline harness implementation and tests only. The harness
+has no live launcher and uses no real TCP connection, campaign or credentials.
+Server persistence, live validation and the C# suite remain unverified in this
+increment.
+
 ## Native runtime increment 6A — Controlled synthetic scenarios
 
 The ordinary-only synthetic grant now checks the native flag before registration

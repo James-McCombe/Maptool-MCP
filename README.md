@@ -10,17 +10,17 @@ unaffiliated with [RPTools](https://github.com/RPTools/maptool).
 
 ## Start here
 
-**Accepted baseline** `56f5e93` (Increment 5 with the M1 timeout, H1
-datastore and M2 campaign replacement corrections). The owner has authorized
-synthetic-only Increment 6A, described in the
-[controlled scenario checkpoint](docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-scenarios-increment-6a).
+**Accepted baseline** `e7add00` (synthetic-only Increment 6A, following the
+Increment 5 M1 timeout, H1 datastore and M2 campaign replacement corrections).
+The owner has authorized offline harness implementation and testing for
+[Increment 6B.1](docs/HEADLESS-RUNTIME-INVESTIGATION.md#offline-connected-client-harness-increment-6b1).
 
 | Mode | Established capabilities |
 | --- | --- |
 | Default C# console | Launches one persistent Java `NativeAdapter` GM session. Passive campaign/map/token/initiative and game-data synchronization, local map and token selection, macro definition discovery/inspection, verified MTLib preparation and script inspection. |
 | Explicit `--legacy-protocol` | Independent C# TCP client. Snapshot, watch, inspection, targeting, confirmed token/initiative operations and outbound GM chat. |
 | Java `StageOne` | Historical bounded native GM connectivity and observation entry point, still available with the native launcher. |
-| Isolated Java fixtures | Synthetic controlled registration, semantic/presentation callbacks, ordinary-init preflight and rejected native peer dispatch, with supervised offline scenarios and no socket to a campaign. |
+| Isolated Java fixtures | Synthetic controlled registration, semantic/presentation callbacks, ordinary-init preflight and rejected native peer dispatch. Includes a supervised in-memory connected-client probe and synchronized model comparison. |
 
 The Increment 5 integration passed 33 native Java scenario processes and
 408 C# tests with a clean Release build. The subsequent M1, H1 and M2
@@ -28,9 +28,10 @@ corrections received targeted Java validation recorded in the [changelog](CHANGE
 Earlier native live validation established one distinct GM connection, matching
 campaign data and independent selection. Execution evidence from Increment 4
 onward is synthetic.
-The ordinary native adapter reports `executionReady: false`. The prior hold
-has been superseded for Increment 6A only. Increments 6B and 6C, real framework
-execution, peer execution and shared mutations require separate owner
+The ordinary native adapter reports `executionReady: false`. Current
+authorization covers the offline work through Increment 6B.1. Live 6B
+validation, including credentials and campaign preparation, real framework
+execution, peer execution, shared mutations and 6C require separate owner
 authorization. Shell approval confers no campaign permissions.
 
 | Need | Read |

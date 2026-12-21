@@ -122,7 +122,8 @@ public final class NativeControlledTests {
                 StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
     }
 
-    private static void terminate(Process child) throws InterruptedException {
+    // Shared by both offline supervisors to verify child JVM termination.
+    static void terminate(Process child) throws InterruptedException {
         if (!child.isAlive()) return;
         child.destroyForcibly();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SHUTDOWN_SECONDS);

@@ -8,7 +8,7 @@ import java.util.List;
 /** Tracks native peer execution requests originating in a controlled callback. */
 public final class NativeDispatch {
     enum State { PENDING, REJECTED }
-    enum Rejection { AUTHORIZATION, DISPATCH_FAILED, SCHEDULING, UNEXPECTED_RETURN }
+    enum Rejection { AUTHORIZATION, EFFECT_NOT_AUTHORIZED, DISPATCH_FAILED, SCHEDULING, UNEXPECTED_RETURN }
 
     static final class Attempt {
         private final String operation;
@@ -46,6 +46,11 @@ public final class NativeDispatch {
 
         var attempt = new Attempt(operation, initialization.phase(), deferred, targets);
         initialization.trackDispatch(attempt);
+        if (initialization.localOnlyProbe()) {
+            // No target is authorized, including self. Do not queue a native sender.
+            attempt.rejection = Rejection.EFFECT_NOT_AUTHORIZED;
+            throw new IllegalStateException("Connected synthetic probe does not authorize peer execution");
+        }
         if (deferred) {
             try {
                 EventQueue.invokeLater(() -> {
