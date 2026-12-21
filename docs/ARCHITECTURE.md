@@ -318,6 +318,8 @@ The socket-free fixture records and rejects outbound commands. Errors and
 unresolved interactions block readiness. Campaign replacement, cancellation,
 stale references and failures invalidate eligibility. A possibly partial
 registration requires a fresh JVM.
+Any accepted campaign replacement requires a new JVM for execution, even
+before registration begins.
 Native local macro-list changes in these tests establish local semantics only.
 See the [implemented checkpoints](HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition)
 for source locations and evidence.

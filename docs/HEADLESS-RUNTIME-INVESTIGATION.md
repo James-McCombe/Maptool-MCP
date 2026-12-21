@@ -1146,10 +1146,20 @@ and lost prerequisites invalidate eligibility. On each accepted `SetCampaignMsg`
 `NativeEvents.apply` installs the campaign and calls `StageOne.campaignReceived`,
 which increments the generation and calls `NativeExecution.invalidateStale`.
 This generation is local to the process and supplies no server revision or
-concurrency guarantee. The coordinator rejects subsequent
-initialization after a failure or stale active registration and requires a new
-JVM. It records actual JS/MTScript exceptions and recognizes rejected deferred
-execution commands through the recording transport and the next phase guard.
+concurrency guarantee. `NativeExecution.requireContext` allows grants only
+during initial campaign generation. After any accepted replacement, the JVM
+cannot issue a new grant, even if it never issued one before. A prepared grant
+expires on replacement.
+A ready datastore and unchanged advertisement do not establish that the data
+belongs to the replacement campaign. Passive synchronization, selection and
+inspection remain available, including after authoritative refresh. Another
+grant requires a fresh JVM session with its prerequisites. The client does not
+restart automatically.
+
+The coordinator rejects subsequent initialization after a failure or stale
+active registration and requires a new JVM. It records actual JS/MTScript
+exceptions and recognizes rejected deferred execution commands through the
+recording transport and the next phase guard.
 The deferred native `execFunction` path still queues its send on the EDT; its
 intentional rejection can appear as an EDT exception in fixture logs. Registration
 and local data or alias changes may remain partially applied. The tests exercised

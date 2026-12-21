@@ -1,5 +1,22 @@
 # Milestone history and validation
 
+## Native runtime correction — Campaign replacement grant boundary (M2)
+
+Accepted campaign replacement now permanently prevents new synthetic execution
+grants in the current JVM, including before a first grant and when campaign ID
+and library advertisement are unchanged. Prepared grants expire. Passive
+synchronization, selection and inspection remain available. See the
+[controlled registration boundary](docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-registration-boundary-increment-4).
+
+Both replacement regressions reproduced the previous inappropriate grant with
+exit code 1. Direct pinned Java 21 compilation equivalent to the launcher
+succeeded for 57 files (exit 0), with unchecked-operation notes. The final
+targeted run passed all 21 isolated synthetic cases, covering two library asset tests,
+12 registration lifecycle scenarios, four registration flag cases and three
+`StageOneTests` cases (default, selection and game-data). The expected deferred
+`execFunction` rejection appeared as an EDT exception, and the bounded timeout
+child exited 2. No full Java suite, C# tests or live verification was run.
+
 ## Native runtime correction — Synthetic datastore completion (H1)
 
 Controlled synthetic registration callbacks now await native `data.setData`

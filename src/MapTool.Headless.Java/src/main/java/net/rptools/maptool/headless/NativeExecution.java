@@ -292,6 +292,8 @@ public final class NativeExecution {
     }
 
     private static void requireContext(NativeFixtureClient client) {
+        if (StageOne.campaignGeneration() > 1)
+            throw new IllegalStateException("Fresh JVM required after campaign replacement");
         if (!EventQueue.isDispatchThread() || !Boolean.getBoolean("maptool.stageOne")
                 || MapTool.getClient() != client || client.getState() != net.rptools.maptool.client.MapToolClient.State.New
                 || !StageOne.passiveRuntimeReady()

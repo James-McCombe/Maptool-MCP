@@ -44,7 +44,7 @@ $native = @{
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestSemantic
 # Offline focused H1 datastore suite (12 processes):
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestDatastore
-# Offline integrated suite (47 top-level processes):
+# Offline integrated suite (48 top-level processes):
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
 ```
 
@@ -184,7 +184,8 @@ Java fixtures. It uses the native registry, shared datastore semantics and actua
 JS/MTScript callback completion through a recording/failing, socket-free client.
 The existing `-Action Test` runner exercises the four datastore flag cases,
 registration and lifecycle failures, stale authorization and bounded process
-shutdown. See [controlled registration](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-registration-boundary-increment-4).
+shutdown. It also tests campaign replacement before the first grant and with a
+prepared grant. See [controlled registration](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-registration-boundary-increment-4).
 Live registration and general macro execution remain deferred.
 
 The isolated increment 5 fixtures adapt native MTScript and JavaScript map,

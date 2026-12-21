@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.*;
 import net.rptools.lib.MD5Key;
+import net.rptools.maptool.model.gamedata.proto.*;
 import net.rptools.maptool.model.library.proto.*;
 import net.rptools.maptool.server.proto.*;
 
@@ -26,7 +27,7 @@ public final class NativeLibraryAssetTests {
     public static void main(String[] args) {
         int exit = 1;
         try {
-            run();
+            run(args.length > 0 && args[0].equals("replace-ungranted"));
             exit = 0;
         } catch (Throwable error) {
             error.printStackTrace();
@@ -35,7 +36,7 @@ public final class NativeLibraryAssetTests {
         }
     }
 
-    private static void run() throws Exception {
+    private static void run(boolean replaceUngranted) throws Exception {
         var client = new NativeFixtureClient();
         net.rptools.maptool.client.MapTool.initializeStageOne(client);
         var registrationEvents = new AtomicInteger();
@@ -91,28 +92,67 @@ public final class NativeLibraryAssetTests {
             var zone = new net.rptools.maptool.model.Zone();
             zone.setName("Fixture map");
             zone.setGrid(new net.rptools.maptool.model.SquareGrid());
+            zone.setBackgroundPaint(new net.rptools.maptool.model.drawing.DrawableColorPaint(0));
             campaign.putZone(zone);
             client.setCampaign(campaign);
             StageOne.campaignReceived();
             NativeAdapter.selection.reconcile(client);
             rejects(() -> NativeExecution.authorize(client, parameters, approved));
         });
-        NativeGameData.receiveHandshake(ConnectionSuccessfulMsg.newBuilder().setGameDataDto(
-                net.rptools.maptool.model.gamedata.proto.DataStoreDto.newBuilder().setDataStoreType("default")).build());
+        var flag = GameDataValueDto.newBuilder().setName("internal:needsInit").setBooleanValue(true).build();
+        var data = GameDataDto.newBuilder().setType("addon:").setNamespace("fixture.lib").addValues(flag).build();
+        var handshake = DataStoreDto.newBuilder().setDataStoreType("default").addData(data).build();
+        NativeGameData.receiveHandshake(ConnectionSuccessfulMsg.newBuilder().setGameDataDto(handshake).build());
         EventQueue.invokeAndWait(() -> {
             var approved = java.util.Set.of(NativeAddOns.resolve("fixture.lib", key));
             rejects(() -> NativeExecution.authorize(client, parameters, java.util.Set.of()));
-            authorization.set(NativeExecution.authorize(client, parameters, approved));
-            NativeExecution.requirePrerequisites(authorization.get());
-            // Even a replacement reusing the advertised library and campaign ID expires the grant.
-            var replacement = new net.rptools.maptool.model.Campaign();
-            replacement.setId(client.getCampaign().getId());
-            client.getCampaign().getZones().forEach(replacement::putZone);
-            client.setCampaign(replacement);
-            StageOne.campaignReceived();
-            NativeAdapter.selection.reconcile(client);
-            rejects(() -> NativeExecution.requirePrerequisites(authorization.get()));
+            if (!replaceUngranted) {
+                authorization.set(NativeExecution.authorize(client, parameters, approved));
+                NativeExecution.requirePrerequisites(authorization.get());
+            }
         });
+        var initialCampaign = client.getCampaign();
+        var initialMap = initialCampaign.getZones().iterator().next();
+        // Exercise the actual replacement event with the same campaign, map and advertised library IDs.
+        NativeEvents.enqueue(client, Message.newBuilder().setSetCampaignMsg(SetCampaignMsg.newBuilder()
+                .setCampaign(initialCampaign.toDto())).build());
+        EventQueue.invokeAndWait(() -> {
+            check(StageOne.failure.get() == null && StageOne.campaignGeneration() == 2, "replacement received");
+            check(client.getCampaign() != initialCampaign && client.getCampaign().getId().equals(initialCampaign.getId()),
+                    "campaign object replaced with same ID");
+            check(NativeAdapter.selection.hasCurrentMap(client)
+                    && NativeAdapter.selection.currentZone() != initialMap
+                    && NativeAdapter.selection.currentZone().getId().equals(initialMap.getId()), "map selection reconciled");
+            check(NativeGameData.status().equals("ready") && NativeLibraryAssets.prepared(parameters) == library,
+                    "data readiness and prepared library survive replacement");
+            if (authorization.get() != null) {
+                check(NativeExecution.state(authorization.get()) == NativeExecution.State.STALE, "prepared grant stale");
+                rejects(() -> NativeExecution.requirePrerequisites(authorization.get()));
+            }
+            rejectsReplacement(client, parameters, key);
+        });
+        var store = new net.rptools.maptool.model.gamedata.DataStoreManager().getDefaultDataStoreForRemoteUpdate();
+        check(store.getProperty("addon:", "fixture.lib", "internal:needsInit").get().asBoolean(), "original needsInit retained after replacement");
+        NativeEvents.enqueue(client, Message.newBuilder().setUpdateDataMsg(UpdateDataMsg.newBuilder()
+                .setType("addon:").setNamespace("fixture.lib").setValue(flag.toBuilder().setBooleanValue(false))).build());
+        NativeEvents.enqueue(client, Message.newBuilder().setRenameZoneMsg(RenameZoneMsg.newBuilder()
+                .setZoneGuid(initialMap.getId().toString()).setName("Replacement map")).build());
+        EventQueue.invokeAndWait(() -> {
+            check(StageOne.failure.get() == null, "passive updates remain available");
+            var maps = gson.toJsonTree(NativeAdapter.execute(client, "list_maps", new JsonObject())).getAsJsonArray();
+            check(maps.get(0).getAsJsonObject().get("name").getAsString().equals("Replacement map"), "map update reflected in query");
+            var map = gson.toJsonTree(NativeAdapter.execute(client, "get_current_map", new JsonObject())).getAsJsonObject();
+            check(map.get("mapId").getAsString().equals(initialMap.getId().toString()), "current map query available");
+            rejectsReplacement(client, parameters, key);
+        });
+        check(!store.getProperty("addon:", "fixture.lib", "internal:needsInit").get().asBoolean(), "passive needsInit update applied");
+        // A later ready handshake also cannot make this process eligible for execution again.
+        NativeGameData.receiveHandshake(ConnectionSuccessfulMsg.newBuilder().setGameDataDto(handshake).build());
+        EventQueue.invokeAndWait(() -> {
+            check(NativeGameData.status().equals("ready"), "refreshed data ready");
+            rejectsReplacement(client, parameters, key);
+        });
+        check(store.getProperty("addon:", "fixture.lib", "internal:needsInit").get().asBoolean(), "passive data refresh applied");
         check(!new net.rptools.maptool.model.library.LibraryManager().addOnLibraryExists("fixture.lib"), "no registration");
         check(registrationEvents.get() == 0, "no registration event");
         check(!new net.rptools.maptool.model.gamedata.DataStoreManager().getDefaultDataStoreForRemoteUpdate()
@@ -127,7 +167,8 @@ public final class NativeLibraryAssetTests {
                         .anyMatch(name -> name.getAsString().equals("js.fixture.sample"))), "literal JS declaration candidate");
         parameters.addProperty("path", "library/mtscript/public/sample.mts");
         EventQueue.invokeAndWait(() -> {
-            var script = gson.toJsonTree(NativeLibraryAssets.inspect(parameters)).getAsJsonObject().getAsJsonObject("script");
+            var script = gson.toJsonTree(NativeAdapter.execute(client, "inspect_add_on_script", parameters))
+                    .getAsJsonObject().getAsJsonObject("script");
             check(script.get("source").getAsString().equals(MACRO), "exact source returned without execution");
             parameters.addProperty("path", "../secret.txt");
             rejects(() -> NativeLibraryAssets.inspect(parameters));
@@ -141,6 +182,14 @@ public final class NativeLibraryAssetTests {
             rejects(object::asJsonObject);
             rejects(array::asJsonArray);
         });
+        if (replaceUngranted) {
+            EventQueue.invokeAndWait(NativeLibraryAssets::close);
+            NativeLibraryAssets.awaitVerificationCleanup();
+            check(client.attempts().isEmpty(), "no outbound native commands after ungranted replacement");
+            client.close();
+            System.out.println("PASS campaign replacement before any execution grant");
+            return;
+        }
         // A completed native object becomes unavailable when its advertised version changes.
         byte[] replacement = archive("fixture.lib", "2");
         var replacementKey = new MD5Key(replacement).toString();
@@ -334,6 +383,17 @@ public final class NativeLibraryAssetTests {
     private static void rejects(Runnable action) {
         try { action.run(); } catch (IllegalArgumentException | IllegalStateException expected) { return; }
         throw new AssertionError("Expected rejection");
+    }
+
+    private static void rejectsReplacement(NativeFixtureClient client, JsonObject parameters, String key) {
+        var approved = java.util.Set.of(NativeAddOns.resolve("fixture.lib", key));
+        try {
+            NativeExecution.authorize(client, parameters, approved);
+        } catch (IllegalStateException expected) {
+            check(expected.getMessage().equals("Fresh JVM required after campaign replacement"), "campaign replacement rejection reason");
+            return;
+        }
+        throw new AssertionError("Fresh authorization accepted after campaign replacement");
     }
 
     private static void check(boolean condition, String description) {
