@@ -657,3 +657,299 @@ reported connected with zero windows. The owner confirmed that the human GM's
 map and selection remained unchanged throughout the test. Live campaign
 mutations were outside this test; incremental event synchronization remains
 covered by the existing native Java regression scenarios.
+
+## Native runtime initialization — owner review specification
+
+### Evidence and minimum runtime
+
+This extends sections A, D7 and Stage 1 using the persistent adapter and the
+[verified MTLib inventory](PROTOCOL.md#native-add-on-reference-and-framework-dependency-discovery).
+The pinned source checkout reports revision
+`0016acbddd8958a588caa0c8faaee862420251e9`. The application JAR SHA-256
+matches Stage 1. Selected class signatures for the parser, add-on lifecycle,
+data store and Graal engine were also inspected with Java 21 javap (the
+command printed the signatures but reported a file-access error at exit).
+No interpreter or framework script was executed. The PF2E archive MD5 still
+matches `c6708ef88cbd167a4f45a29d880d75b4`; the initialization, first-init,
+data loader, UI update, event metadata and macro-panel sources examined below
+match the corresponding archive entries after line-ending normalization.
+The previous live discovery remains the evidence for the advertised identity.
+
+The native parser is already constructed. The missing work is to supply its
+client services and establish a usable library lifecycle. Use the existing
+Java process, native facade, overlay patch and serialized native model.
+
+| Native component (paths relative to the pinned Java source root) | Required service and current boundary |
+| --- | --- |
+| `client/MapTool.java`, `client/MapToolLineParser.java`, `client/MapToolExpressionParser.java` | MapTool owns the line parser; its static expressionParser registers native functions through the expression parser constructor. Reuse these singletons. Native `runMacro` establishes macro context and resolves library macros. Token fallback searches renderer lists; parser completion refreshes the frame conditionally. |
+| `client/MapToolVariableResolver.java`, `client/functions/UserDefinedMacroFunctions.java` | Resolver supplies scope, token and variables. Undefined-variable prompts and initiative permission checks need interaction/context adapters. defineFunction registers aliases in the native parser; enumerate actual aliases for evidence. |
+| `client/macro/MacroManager.java` | Slash commands and user-facing macro dispatch. Direct library initialization uses runMacro; complete button/chat dispatch is a later concern. |
+| `model/library/LibraryManager.java` | init initializes library-token tracking, loads built-ins and registers the add-on slash-command listener. Initialize once per process before campaign events can require tracking. Verify tracking from initial native campaign and subsequent reconciliation; avoid automatically executing library-token callbacks. |
+| `client/MapTool.java` startup URL factory | Register native RPTURLStreamHandlerFactory with asset and lib handlers once (cp provided by factory). Native lib URIs are needed for JS and HTML resources. Skip desktop startup, JavaFX, splash, sound and graphical AppSetup installation; retain isolated application directories/preferences, localization and native asset services as required. |
+| `model/gamedata/DataStoreManager.java`, `GameDataImporter.java`, `DataStoreUpdateClientsProxy.java` in same directory | The normal remote handshake imports game_data_dto into the remote-update memory store. Import before registering any framework; keep subsequent native data changes synchronized. The default store wraps this memory store and propagates local writes. |
+| `model/library/addon/AddOnLibraryImporter.java`, `AddOnLibraryManager.java`, `AddOnLibrary.java`, `AddOnLibraryData.java` | Import original verified archive, populate native AssetManager, resolve library URI/resource paths, track event metadata and native add-on namespace. Registration invokes initialization; use a deliberate execution boundary. |
+| `client/script/javascript/JSScriptEngine.java`, `api/JSAPIMTScript.java`, `JSMacro.java` | Graal JS context builder exports annotated host APIs, creates trusted add-on contexts and supplies MTScript bridge. registerMacro requires trusted context and installs native js-prefixed functions. Preserve native trust checks. Context creation and API bindings are distinct from evaluating framework scripts. |
+| `client/script/javascript/api/JSAPITokens.java`, `JSAPIToken.java` | Current/all-map token lookup and selected-token APIs assume renderer instances. Route required semantic operations through native Campaign/Zone/Token and existing NativeSelection; use matching native token objects and resolver context. |
+| `model/Campaign.java`, `client/functions/MacroFunctions.java` | Native GM/campaign button creation and update mutate campaign lists, then reset graphical panels. Extract/guard panel refresh in headless branch and preserve index and property semantics. Local panel-model changes are observable locally. Both lists are campaign-backed; the inspected add/save methods and GmPanel/CampaignPanel.reset themselves do not send updates. Verify persistence and synchronization independently before enabling writes. |
+| `client/functions/MacroLinkFunction.java`, `ExecFunction.java` | Native callbacks send server commands, including self-targets. Incoming execution is a separate authority boundary. Do not enable automatic peer execution by restoring the stock message handler wholesale. |
+
+The current `NativeLibraryAssets` transfer verifies the original MD5,
+size and metadata, then deletes the assembled archive while retaining
+inspection text and manifest. Native import needs the whole verified asset,
+including binary images and JSON data. Extend verified transfer ownership
+to retain the bounded archive in isolated session storage (or retain verified
+bytes) until invalidation/shutdown; do not reconstruct an MTLib from the
+inspection catalog. `NativeAddOns` remains the advertisement authority and
+`NativeEvents` remains the single incoming model dispatcher. The
+`native-stage-one.patch` handshake currently skips remote game data and
+imports; the native state dispatcher currently handles add-on references
+without registration.
+
+### Normal client load sequence and proposed headless ordering
+
+Stock MapTool startup installs URL handlers, initializes libraries and asset
+transfer services, creates the frame and installs a campaign. In
+`server/ClientHandshake.handle(ConnectionSuccessfulMsg)`, the remote client
+sets policy and player role, clears prior campaign data, imports the handshake
+game data and asynchronously resolves each advertised asset with
+AssetManager.getAssetAsynchronously. Its completion callback calls
+AddOnLibraryImporter.importFromAsset and LibraryManager.reregisterAddOnLibrary.
+The latter deregisters an existing namespace, registers the new object and
+posts library events. The initial SetCampaignMsg follows the handshake.
+There is no explicit combined campaign-and-library readiness barrier in this
+path. The headless implementation should wait for both initial authoritative
+campaign/context and game data before any initialization script starts.
+
+AddOnLibraryManager.registerLibrary inserts the namespace before calling
+AddOnLibrary.initialize. The native sequence is sheet registration, library
+data initialization, needs-init lookup, removal/recreation of the named
+trusted JS context, JS then MTScript onFirstInit if required, flag update,
+then JS and MTScript onInit. AddOnsAddedEvent follows initialize returning.
+The namespace may be visible despite failure. AddOnLibrary.initialize uses
+nested futures, and its off-EDT callMTSFunction queues execution with
+invokeLater and immediately returns a completed future. A join on the outer
+method or AddOnsAddedEvent cannot prove the callback finished. Calling the
+whole method on EDT and waiting for a future that needs EDT can deadlock.
+
+For the headless path, use a completion chain that awaits every data and
+script step, schedules interpreter work onto the native EDT, and resolves
+only after actual return or captured failure. Never block EDT waiting on
+a task that dispatches to it. Preserve native event order and context/trust.
+Report deferred callbacks separately from initial script completion. Keep
+normal desktop methods and their callers intact. An isolated process timeout
+is needed for non-returning scripts; a time limit cannot roll back their
+effects.
+
+### PF2E registration and effects
+
+| Matched archive entry | Behaviour and impact |
+| --- | --- |
+| `events.json` | onFirstInit and onInit MTScript callbacks; legacy onInitiativeChange, onTokenMove, onMouseOver. Future automatic callbacks need independent authorization and completion handling. |
+| `library/mtscript/public/onInit.mts` | Creates a named JS namespace with js.createNS, enumerates library.getContents, defines MTScript aliases from filenames and evaluates matching JS files through js.evalURI in that namespace. The JS registrations and parser alias registry are client-local. The library's native add-on JS context and explicitly created named script context both matter. |
+| Same onInit, after registration | Generates image_dict and writes it to Lib:ca.pz2e; saves pz2e_enabledSources, calls Load_Addon_JSON, restores the old enabled-source value, calls createGMMacros and createCampaignMacros, then defers execFunction(ca.pz2e.updateUI). |
+| `library/mtscript/public/Load_Addon_JSON.mts` | Reads static data JSON entries via data.getStaticData and writes properties, loads glossary and themes. The add-on's library properties are shared game data, even if values are unchanged. |
+| `library/public/script/Helper/macro_panels.js` | Reads GM and campaign macro lists. Recognizes generated buttons by known label and generated-tooltip marker, preserves existing index/group where matched and updates properties; otherwise creates buttons. This is partial re-entry tolerance, with potential duplicates/overwrites and local inventory changes. |
+| `library/mtscript/public/updateUI.mts`, `loadOverlays.mts`, `library/public/script/Display/party_overlay.js` | updateUI sends execLink targeting all clients. loadOverlays calls party_overlay, which reads PC library tokens, state and token images, then emits an overlay. The deferred self execFunction and subsequent all-client link are observable network execution requests. A local successful onInit is insufficient evidence of UI callback completion. |
+| `library/mtscript/public/onFirstInit.mts` | Repeats registration, sets system, theme, image data and custom-content defaults, renames Grasslands or creates Player Characters map, imports data, creates macros, opens Welcome frame5 and schedules UI update. Optionally configures DateTime add-on theme. This is substantial shared mutation and can depend on another add-on. |
+
+Native AddOnLibraryData.initialize uses the shared default data store with an
+internal:needsInit flag. Missing namespace creates the namespace and marks
+true; an existing namespace with no flag is marked false. The native
+first-init completion sets the flag false. Its read/check/write is not an
+atomic cross-client election. DataStoreUpdateClientsProxy sends property
+and namespace updates to the server, so treating these as private client
+initialization would be incorrect. Native schemas include
+ConnectionSuccessfulMsg.game_data_dto and UpdateDataStore/UpdateData/
+UpdateDataNamespace/RemoveDataStore/RemoveDataNamespace/RemoveData messages
+in handshake.proto and message.proto, with DataStoreDto in gamedata.proto.
+Use ClientMessageHandler's corresponding remote-store handlers as reference.
+Importing incoming data via the default write-propagating store would echo
+changes. The current headless dispatcher needs these message cases before
+any framework registration.
+
+Repeated connections run ordinary onInit again even when first-init is
+complete. Native reregistration tears down the old add-on context and
+registers again. AddOnLibrary.cleanup only removes its named add-on context;
+it does not demonstrate removal of all dynamically installed parser aliases,
+JS macro bindings, or the separate context named by js.createNS.
+JSScriptEngine.resetContexts, JSMacro.clear and
+UserDefinedMacroFunctions.clearUserDefinedFunctions are relevant whole-runtime
+reset operations; verify parser alias removal before claiming reset.
+Two GMs with distinct usernames and processes can hold independent local
+registries and selections, but they share property writes, map changes and
+peer execution broadcasts. A save-and-restore of enabled sources can
+overwrite intervening edits. No native lock or exactly-once transaction was
+identified. Avoid automatic repeat initialization within a session and
+require owner approval for any initialization that can write or broadcast.
+An authorized disposable campaign test is necessary even when the archive
+is already present and the first-init flag is false.
+
+### Compatibility and authorization boundary
+
+The minimum useful next step is native services and local registration
+evidence in an isolated fixture, with explicit initialization authorization.
+Do not enable full PF2E onInit on existing live connections by default.
+There is no verified framework-provided registration-only entry point.
+Running only the initial registration lines would change framework lifecycle
+semantics and would omit top-level JS side effects and required data setup;
+it would need separate owner approval. Do not edit PF2E scripts, fake a
+first-init marker, silently discard requested mutations, substitute a private
+store for shared semantics, or claim readiness after partial initialization.
+
+A narrowly scoped headless context adapter should supply the current native
+zone, all zones, native token lookup and existing per-map selection without
+constructing ZoneRenderer or MapToolFrame. Reuse the existing context in
+NativeSelection. Add only the function call sites demonstrated by tests.
+Pure presentation refreshes can be guarded, including macro-panel rebuilds.
+Interactive operations require structured failure/capture (see sections C
+and D), including undefined variable JOptionPane, input(), showError and
+showWarning dialogs, HTML frame5/dialog5/overlay, renderer image/state lookup
+and UI navigation. AddOnLibrary.registerSheets can show an error dialog.
+PF2E Welcome and overlay paths need this handling even before normal attack
+macros. Preserve failure details, avoid opening windows or blocking while
+waiting for user input, and do not report an ignored interaction as success.
+Full Swing/JavaFX rendering, external macro access preferences, asynchronous
+legacy callbacks and complete PF2E execution remain separate work.
+
+### Incremental implementation specification (proposed)
+
+Each increment is independently reviewable and testable. Implement only
+after owner approval. Keep existing NDJSON, Java 21 launcher and pinned
+source patch conventions. Use the existing Java test runner and focused
+tests in the adapter namespace. Keep default persistent operation read-only
+with no framework scripts, no new general execution IPC and no changes to
+the C# protocol library. Tests involving execution must use synthetic local
+fixtures or a separately authorized disposable server/campaign.
+
+1. **Initialize passive native services.** In StageOne startup, after
+   isolated home/preferences are established and before connection/campaign
+   dispatch, install native URL handlers once and initialize library
+   services once. Check built-in loading and library-token listeners for
+   script dispatch and split registration/list tracking from callbacks
+   where required. Retain native parser singleton and Graal dependencies.
+   Add an explicit passive runtime status separate from campaign READY.
+   Tests: strict headless startup twice in separate JVMs, zero AWT windows,
+   built-in parser function and native URL resolution, synthetic zone/token
+   tracking without scripts, duplicate setup in one JVM rejected or
+   coalesced, failure surfaced with bounded shutdown, existing lifecycle
+   and selection tests pass. No outbound mutation or execution messages.
+
+2. **Import and synchronize game data passively.** Extend the patched
+   handshake to import server game data via GameDataImporter and
+   getDefaultDataStoreForRemoteUpdate before the session becomes ready;
+   handle the six native data update/removal messages through NativeEvents
+   with native DTOs and remote-store semantics. Preserve EDT ordering;
+   report missing or invalid initial data and failed import honestly, and
+   clear local data on lifecycle reset without sending removal. Keep
+   add-on initialization disabled. Tests: fixture handshake with populated
+   namespace and needs-init flag, missing game_data_dto, malformed DTO,
+   ordered property/namespace/store update/removal, no echoed writes,
+   unrelated state preserved and query/event handling remains responsive.
+   Verify against pinned schema and native handler behavior.
+
+3. **Prepare verified native libraries.** Extend NativeLibraryAssets to
+   provide original verified archive only while its exact namespace,
+   version and asset key remain advertised. Use importer with native asset
+   storage on the existing verified-file path, without invoking register
+   or initialize; inspect native metadata and static resources. Keep
+   transfer limits, cancellation, cleanup and asynchronous verification.
+   Tests: synthetic MTLib containing binary and text assets and event
+   metadata, resource bytes and native public macro lookup match archive,
+   no callback marker, digest/metadata mismatch rejected, changed reference
+   or cancellation invalidates prepared object, late result discarded,
+   no native registration event or network write; run existing asset tests.
+
+4. **Establish controlled registration and real completion on fixtures.**
+   Add a small lifecycle coordinator in the Java adapter for authorized
+   initialization of prepared exact identities only. Require synchronized
+   campaign, data and context, and the approved identity set. Adapt
+   AddOnLibrary lifecycle to expose completion of actual JS/MTScript
+   callbacks, with errors and phase information; preserve normal
+   registration and trust policy. Do not expose raw script evaluation.
+   Track prepared, initializing, ready, failed and stale independently of
+   advertised and transfer state. Coalesce duplicate initialization requests.
+   If a reference/campaign changes or a callback fails, mark execution
+   unavailable; stop and reconcile rather than retrying a potentially
+   partial initialization. For the initial increment use a synthetic
+   library with an existing first-init flag and local-only callbacks;
+   use recording/failing transport for tests, fail before unauthorized
+   network submission, and record attempts. Compare parser alias registry
+   and registered JS function names to expected fixture registrations
+   without executing discovered user functions. Tests: native callback
+   ordering, first-init true/false/missing, actual delayed callback
+   completion, thrown parser/JS error and partial registration, untrusted
+   registration rejected, duplicate requests and stale identities, blocked
+   write/exec request reported, no deadlock/zero windows; timeout handled
+   by process shutdown with uncertain outcome where effects may have begun.
+   For initial hot replacement/removal, invalidate readiness and require
+   a clean JVM session before further execution until complete alias and
+   context cleanup is proven.
+
+5. **Adapt demonstrated semantic and presentation paths.** Use synthetic
+   fixture callbacks to exercise the native library APIs, resolver, map
+   and selection operations, macro panel model changes and UI boundaries
+   listed above. Reuse NativeSelection and native models for both MTScript
+   and JS access. Preserve the original graphical code branches. Collect
+   errors at the actual interpreter boundary; record presentation requests
+   through the existing proposed interaction boundaries. Unsupported
+   synchronous prompts fail explicitly. Tests: correct current/all-map
+   lookup and token selection, null/no-map behavior, trusted and untrusted
+   operation enforcement, native macro list/index preservation for local
+   fixture, error/dialog/overlay request without a window or hang, native
+   desktop branch compiles and existing state tests pass. Do not treat
+   an unsupported presentation or deferred callback as a completed script.
+
+6. **Owner checkpoint before PF2E initialization.** Approve exact archived
+   version, disposable campaign, permitted shared data and macro-list
+   updates, map creation/rename if first-init is tested, and callback
+   recipients. Baseline campaign, library data, first-init flag, button
+   definitions and both GM contexts. Then run the original callbacks with
+   the native order, trace actual registered aliases (57 filename-derived
+   MTScript and 134 literal JS name candidates are the prior lexical
+   comparison baseline, not exact required totals), shared writes,
+   deferred callbacks, errors and interaction requests. Compare resulting
+   authoritative model against the baseline and the stock client where
+   authorized. Repeat on an already initialized disposable campaign and
+   with a second distinct GM, checking for duplicate/overwritten buttons,
+   lost enabled-source updates, duplicate maps, broadcast effects and
+   independent local selection. Stop on unexpected/uncertain outcomes.
+   Complete authorized cleanup and verify disconnect. No production
+   campaign use or arbitrary macro invocation is part of this specification.
+
+Run compilation and git diff --check for each increment, new targeted
+tests and directly affected regression tests; full suites at major child
+milestone/integration boundaries per AGENTS.md. Record exact commands and
+counts. Future execution readiness must depend on actual native registry
+and required callback completion, not on archive availability, handshake
+success or a static candidate count.
+
+### Remaining questions
+
+- Whether built-in and library-token tracking can be initialized without
+  enabling load callbacks, and which built-in initialization needs assets.
+- Which Graal API bindings initialize successfully without GUI services,
+  whether top-level PF2E JS script evaluations have additional side effects,
+  and which semantic renderer adapters are needed by current registrations.
+- Whether native import of the full archive needs additional asset-cache
+  setup or bounded handling of non-text entries beyond current inspection.
+- How to detect and report nested/deferred callback errors and maintain
+  responsive event processing when a script blocks, without violating native
+  interpreter serialization or falsely claiming cancellation.
+- Whether native GM/campaign macro model changes require explicit
+  synchronization to other clients in an authorized scenario, and how to
+  prevent concurrent modification of shared library data.
+- How to handle native first-init races, runtime replacement, peer
+  execution and automatic legacy events safely under the eventual execution
+  authorization policy. No policy for accepting these has been approved.
+- Whether an already initialized PF2E campaign can support a separately
+  approved registration-only lifecycle without losing framework semantics.
+
+These are proposed compatibility changes and acceptance criteria. No
+runtime code, scripts, macro execution, live server traffic or campaign
+changes were made during this investigation. Application regression tests
+are unnecessary for this documentation-only increment.
+
+Source references: [pinned native Java source root](https://github.com/RPTools/maptool/tree/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool),
+the classes and methods identified above, [pinned protocol schemas](../third_party/maptool/1.18.9/proto),
+[headless source](../src/MapTool.Headless.Java), and the verified local
+PF2E MTLib 0.16.0 archive entries identified above.
