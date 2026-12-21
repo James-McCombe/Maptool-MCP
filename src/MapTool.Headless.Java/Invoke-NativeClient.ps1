@@ -51,6 +51,8 @@ if ($Action -eq 'Test') {
         if ($LASTEXITCODE -ne 0) { throw "Java scenario failed: $scenario" }
     }
     & $java @vm net.rptools.maptool.headless.LifecycleTests
+    if ($LASTEXITCODE -ne 0) { throw "Java lifecycle tests failed with exit code $LASTEXITCODE" }
+    & $java @vm net.rptools.maptool.headless.NativeLibraryAssetTests
 } else {
     & $java @vm net.rptools.maptool.headless.StageOne @ClientArguments
 }

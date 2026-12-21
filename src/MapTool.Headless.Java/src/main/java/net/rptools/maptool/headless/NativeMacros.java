@@ -88,7 +88,7 @@ final class NativeMacros {
         return name != null && name.length() > 4 && name.regionMatches(true, 0, "Lib:", 0, 4);
     }
 
-    private static Object sourceHints(String command) {
+    static Object sourceHints(String command) {
         var calls = CALL.matcher(command).results().map(m -> m.group(1)).distinct().sorted().toList();
         var locations = LOCATION.matcher(command).results().map(m -> m.group()).distinct().sorted().toList();
         return Map.of("analysis", "lexical candidates", "callNames", calls, "locations", locations,

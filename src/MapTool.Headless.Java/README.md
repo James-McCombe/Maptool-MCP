@@ -100,3 +100,11 @@ local campaign data.
 versions and asset keys. Reference updates are published as
 `add_on_libraries_changed`. Script sources still require the matching MTLib
 archive; this query does not retrieve assets or initialize libraries.
+
+Use `get_add_on_archive <namespace> <assetKey>` with an advertised identity
+to request and poll the native read-only MTLib download. When state is
+`ready`, the result includes the verified metadata and script inventory.
+Use `inspect_add_on_script <namespace> <assetKey> <path>` with an exact
+manifest path to retrieve source and lexical dependency hints. A pending
+download can be stopped locally with `cancel_add_on_archive <namespace>
+<assetKey>`. Archive registration and macro execution are deferred.

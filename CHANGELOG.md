@@ -1,5 +1,29 @@
 # Milestone history and validation
 
+## Native read-only MTLib asset and script inspection
+
+Added `get_add_on_archive`, `inspect_add_on_script` and
+`cancel_add_on_archive`. The adapter requests only advertised asset keys and
+uses the native asset consumer for bounded asynchronous transfer. It verifies
+the exact digest, archive identity, entry and text limits, indexes script
+metadata and literal registration candidates, and returns specific source
+text on demand. Library import, registration and execution remain deferred.
+Java tests cover chunk assembly, duplicate requests, missing assets, invalid
+size and digest, cancellation, stale identities, source and registration
+candidates. Eleven focused C# IPC tests passed, followed by all 408 C#
+regression tests with zero failures or skips. The Release build completed
+with zero warnings and errors, and the original JAR retained its pinned
+SHA-256 digest.
+
+Live validation downloaded and verified the advertised PF2E archive of
+13,858,950 bytes, indexed 228 scripts with 57 public MTScript qualified
+names and 134 literal registration candidates, matched representative
+MTScript and JavaScript source against the exact local archive, and retained the same
+persistent native connection. Repeated macro inventory, campaign and map
+summaries and adapter selection matched the baseline. Native initiative
+updates and heartbeats continued during the transfer. Graceful disconnection
+was verified. No macro or framework initialization was executed.
+
 ## Read-only framework dependency discovery (after 7.2g.2)
 
 Added `list_add_on_libraries` to capture the server-advertised namespace,
@@ -7,9 +31,9 @@ version and asset key from the authenticated native handshake and subsequent
 add/remove/clear messages. The Java adapter keeps these references on the
 EDT without importing or registering an add-on. Native Java tests cover
 initial advertisement, case-insensitive replacement, removal and clear.
-Ten focused C# IPC tests passed. The preceding complete C# regression run
-for the inspection increment passed all 406 tests with zero failures or
-skips and its Release build returned zero warnings and errors.
+Ten focused C# IPC tests passed. The complete C# regression run passed all
+407 tests with zero failures or skips and the Release build returned zero
+warnings and errors. The preceding inspection increment passed all 406 tests.
 
 Live PF2E read-only discovery verified `ca.pz2e` version 0.16.0, with a
 server-advertised MD5 matching the available local MTLib archive. The

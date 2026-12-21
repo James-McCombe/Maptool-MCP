@@ -117,7 +117,7 @@ public final class NativeAdapter {
         } finally {
             ready = false;
             StageOne.stopping.countDown();
-            EventQueue.invokeAndWait(() -> {});
+            EventQueue.invokeAndWait(NativeLibraryAssets::close);
             client.close();
             Runtime.getRuntime().removeShutdownHook(hook);
             event("disconnected", Map.of("transportAlive", client.getConnection().isAlive()));
@@ -153,6 +153,18 @@ public final class NativeAdapter {
             case "list_add_on_libraries" -> {
                 if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
                 yield NativeAddOns.list();
+            }
+            case "get_add_on_archive" -> {
+                if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
+                yield NativeLibraryAssets.request(parameters, client.getServerCommand()::getAsset);
+            }
+            case "inspect_add_on_script" -> {
+                if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
+                yield NativeLibraryAssets.inspect(parameters);
+            }
+            case "cancel_add_on_archive" -> {
+                if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
+                yield NativeLibraryAssets.cancel(parameters);
             }
             case "get_current_map", "set_current_map", "get_selected_tokens", "select_tokens", "clear_selection" -> selection.execute(client, operation, parameters);
             case "get_status" -> status(client);

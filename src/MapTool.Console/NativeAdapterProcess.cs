@@ -123,6 +123,16 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     public Task<JsonElement> ListAddOnLibrariesAsync(CancellationToken cancellationToken)
         => RequestAsync("list_add_on_libraries", null, cancellationToken);
 
+    public Task<JsonElement> GetAddOnArchiveAsync(string @namespace, string assetKey, CancellationToken cancellationToken)
+        => RequestAsync("get_add_on_archive", new { @namespace, assetKey }, cancellationToken);
+
+    public Task<JsonElement> CancelAddOnArchiveAsync(string @namespace, string assetKey, CancellationToken cancellationToken)
+        => RequestAsync("cancel_add_on_archive", new { @namespace, assetKey }, cancellationToken);
+
+    public Task<JsonElement> InspectAddOnScriptAsync(string @namespace, string assetKey, string path,
+        CancellationToken cancellationToken)
+        => RequestAsync("inspect_add_on_script", new { @namespace, assetKey, path }, cancellationToken);
+
     public Task<JsonElement> InspectMacroAsync(string category, int index, string id,
         string? mapId, string? tokenId, CancellationToken cancellationToken)
         => RequestAsync("inspect_macro", mapId is null && tokenId is null

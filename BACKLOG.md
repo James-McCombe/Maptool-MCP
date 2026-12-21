@@ -170,7 +170,8 @@ The persistent bidirectional session and distinction between movement previews a
 - [x] 7.2g.1 owner acceptance: approved autonomous read-only macro discovery and inspection.
 - [x] 7.2g.2: inspect a scoped native macro identity and return the complete synchronized button DTO, ownership, selection context and conservative source hints. Automated and read-only live validation completed.
 - [x] Read-only framework dependency discovery: expose advertised add-on identities and synchronize reference changes. Match the live PF2E asset hash to the local MTLib archive, inspect its manifest and registration sources, and compare lexical dependencies from all 215 live buttons without registration or invocation.
-- [ ] Native read-only asset retrieval and script inspection when an exact local archive is unavailable: establish bounded asynchronous transfer, integrity validation and archive inspection without framework initialization.
+- [x] Native read-only asset retrieval and script inspection: bounded asynchronous native transfer, identity/digest validation, static archive metadata and individual script source inspection without framework initialization. Validated against the PF2E development server.
+- [ ] Resolve actual dynamically registered functions and invocation context. Requires a separately authorized runtime initialization/execution design because native initialization can invoke framework scripts and change campaign state.
 - [x] Approve native client map context and selection work.
 - [ ] Implement and test an authorized harmless macro in an independent native GM execution context, verifying token selection, native output and independence from the human GM's selection. Test macro creation/modification requires owner authorization.
 - [ ] Execution API, authorization, result handling, console and further live validation remain pending an approved implementation design. See [Phase A](docs/PROTOCOL.md#native-macro-execution-investigation).

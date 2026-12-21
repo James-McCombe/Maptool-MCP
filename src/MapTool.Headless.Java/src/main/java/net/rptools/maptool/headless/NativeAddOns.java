@@ -9,7 +9,14 @@ import net.rptools.maptool.server.proto.TransferableAddOnLibraryDto;
 /** Server-advertised add-on identities. Registration can execute scripts and is deferred. */
 public final class NativeAddOns {
     private static final Map<String, Reference> references = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-    private record Reference(String namespace, String version, String assetKey) {}
+    record Reference(String namespace, String version, String assetKey) {}
+
+    static Reference resolve(String namespace, String assetKey) {
+        var reference = references.get(namespace);
+        if (reference == null || !reference.assetKey().equalsIgnoreCase(assetKey))
+            throw new IllegalArgumentException("Unknown or changed add-on identity");
+        return reference;
+    }
 
     public static void receiveHandshake(AddOnLibraryListDto libraries) {
         EventQueue.invokeLater(() -> {
@@ -18,6 +25,7 @@ public final class NativeAddOns {
                 var details = entry.getDetails();
                 put(details.getNamespace(), details.getVersion(), entry.getMd5Hash());
             }
+            NativeLibraryAssets.referencesChanged();
         });
     }
 
@@ -46,6 +54,7 @@ public final class NativeAddOns {
     }
 
     private static void changed() {
+        NativeLibraryAssets.referencesChanged();
         NativeAdapter.event("add_on_libraries_changed", list());
     }
 }

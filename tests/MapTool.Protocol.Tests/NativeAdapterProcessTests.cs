@@ -19,6 +19,49 @@ public class NativeAdapterProcessTests
     }
 
     [TestMethod]
+    public async Task ArchiveAndScriptRequestsSharePersistentSession()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var adapter = new NativeAdapterProcess(Fixture("""
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            $calls = 0
+            while ($line = [Console]::ReadLine()) {
+              $r = $line | ConvertFrom-Json
+              $result = @{}
+              if ($r.operation -ne 'shutdown') {
+                if ($r.parameters.namespace -ne 'fixture.lib' -or $r.parameters.assetKey -ne 'fixture-key') { exit 1 }
+                switch ($r.operation) {
+                  'get_add_on_archive' {
+                    $calls++
+                    if ($calls -eq 1) { $result = @{state='requested'} }
+                    else { $result = @{state='ready';manifest=@{scripts=@(@{path='library/mtscript/public/sample.mts'})}} }
+                  }
+                  'inspect_add_on_script' {
+                    if ($r.parameters.path -ne 'library/mtscript/public/sample.mts') { exit 1 }
+                    $result = @{script=@{source='[abort(0)]'}}
+                  }
+                  'cancel_add_on_archive' { $result = @{state='cancelled'} }
+                  default { exit 1 }
+                }
+              }
+              [Console]::WriteLine((@{id=$r.id;success=$true;result=$result} | ConvertTo-Json -Compress -Depth 6))
+              if ($r.operation -eq 'shutdown') { break }
+            }
+            """));
+        await adapter.Ready.WaitAsync(deadline.Token);
+        var requested = await adapter.GetAddOnArchiveAsync("fixture.lib", "fixture-key", deadline.Token);
+        Assert.AreEqual("requested", requested.GetProperty("result").GetProperty("state").GetString());
+        var ready = await adapter.GetAddOnArchiveAsync("fixture.lib", "fixture-key", deadline.Token);
+        Assert.AreEqual("ready", ready.GetProperty("result").GetProperty("state").GetString());
+        var script = await adapter.InspectAddOnScriptAsync("fixture.lib", "fixture-key",
+            "library/mtscript/public/sample.mts", deadline.Token);
+        Assert.AreEqual("[abort(0)]", script.GetProperty("result").GetProperty("script").GetProperty("source").GetString());
+        var cancelled = await adapter.CancelAddOnArchiveAsync("fixture.lib", "fixture-key", deadline.Token);
+        Assert.AreEqual("cancelled", cancelled.GetProperty("result").GetProperty("state").GetString());
+        await adapter.ShutdownAsync(deadline.Token);
+    }
+
+    [TestMethod]
     public async Task AddOnDiscoveryUsesPersistentCorrelatedRequest()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));

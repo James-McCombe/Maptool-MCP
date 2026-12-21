@@ -13,6 +13,7 @@ Established behaviour and limitations for MapTool 1.18.9. See [supported version
 - [Native macro enumeration IPC (7.2g.1)](#native-macro-enumeration-ipc-72g1)
 - [Native macro inspection IPC (7.2g.2)](#native-macro-inspection-ipc-72g2)
 - [Native add-on reference and framework dependency discovery](#native-add-on-reference-and-framework-dependency-discovery)
+- [Native read-only MTLib asset inspection](#native-read-only-mtlib-asset-inspection)
 - [Native headless execution context investigation](#native-headless-execution-context-investigation)
 - [Map reconciliation](#map-reconciliation)
 - [Token mutations](#token-mutations)
@@ -1294,3 +1295,59 @@ Pinned source references:
 
 - [ClientHandshake.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ClientHandshake.java), [ClientMessageHandler.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ClientMessageHandler.java), [AddOnLibraryManager.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/library/addon/AddOnLibraryManager.java).
 - [AssetTransferManager.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/transfer/AssetTransferManager.java), [AssetConsumer.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/transfer/AssetConsumer.java), [ServerMessageHandler.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java).
+
+## Native read-only MTLib asset inspection
+
+`get_add_on_archive` requires the advertised `namespace` and `assetKey`.
+The first request sends native `GetAssetMsg`. Subsequent requests for the
+same identity return its current state and coalesce while pending. The
+response includes namespace, version, assetKey, state, receivedBytes, size,
+reason and registration. States are `requested`, `receiving`, `verifying`,
+`ready`, `failed` and `cancelled`. A ready result also includes `manifest`.
+Native state transitions emit `add_on_archive_changed`; poll for byte counts.
+Only one transfer can be active. Other campaign queries continue on the
+same connection under the existing reconciliation guards.
+
+`cancel_add_on_archive` accepts the same identity, ends local processing and
+discards subsequent chunks for that key. Native transfer messages do not
+provide a cancellation request or per-request ID. Failed and cancelled
+keys cannot be retried within the same session. A missing or replaced
+advertisement invalidates inspection of that identity, terminates an active
+transfer and expires its cached source. Late messages for terminal transfers
+are discarded; unrelated unsolicited asset messages retain the adapter's
+unsupported-event guard.
+
+The receiver uses the pinned native AssetConsumer, validates each message's
+asset identity, positive announced size and exact chunk byte bounds, and
+checks the final size and native MD5 asset digest. The maximum transferred
+asset is 64 MiB, with a two-minute deadline. Native MapTool sends 5 KiB chunks
+and uses `PutAssetMsg` containing a broken image for unavailable assets.
+The adapter recognizes that failure without importing the received asset.
+Verification and ZIP parsing take place off the EDT. The parser requires
+matching `library.json` namespace and version, rejects duplicate entry names,
+and limits the archive to 10,000 entries, each inspected text entry to 1 MiB,
+and total inspected text to 16 MiB. Files are never extracted from the ZIP.
+Cleanup removes the temporary assembly on completion or transfer failure.
+An interrupted process or filesystem error can leave isolated session files,
+which are never reused as verified content. Verified metadata and scripts
+are retained in memory within the session.
+
+The manifest includes the available JSON metadata files (`library.json`,
+`events.json`, `mts_properties.json`, `slash_commands.json`,
+`stat_sheets.json`) and compact `scripts` entries with path, language,
+visibility, bytes, qualifiedMacroName and literalRegistrationCandidates.
+Public MTScript paths are mapped to their native `name@lib:namespace`
+form. Literal `defineFunction` and JavaScript `MTScript.registerMacro`
+call candidates are reported lexically; the native JavaScript API adds
+the `js.` prefix to registered macro names. Computed registration names
+and execution-dependent effects remain unknown. The supplied `path` in
+`inspect_add_on_script` must exactly match a verified script entry. Its
+response includes source text decoded as UTF-8 (optional BOM removed),
+metadata and lexical source hints. No asset path or external file path is
+accepted from the consumer. Text can include private framework and campaign
+data and is exposed only through the existing GM session guard.
+
+Pinned source references:
+
+- [ServerCommandClientImpl.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ServerCommandClientImpl.java), [MapToolServer.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/MapToolServer.java), [AssetTransferHandler.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/AssetTransferHandler.java).
+- [JSAPIRegisteredMacro.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/script/javascript/api/JSAPIRegisteredMacro.java), [DefineMacroFunction.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/functions/DefineMacroFunction.java).

@@ -269,3 +269,24 @@ framework scripts. An archive matching the advertised asset key can provide
 static source evidence; actual function registration remains a runtime
 concern. Any future asset acquisition must preserve the persistent native
 connection and avoid invoking registration or initialization callbacks.
+
+## Read-only native add-on asset inspection
+
+Java owns on-demand acquisition of the currently advertised add-on asset.
+The request and native asset messages share the EDT, allowing unrelated
+campaign events and requests to proceed between chunks. The adapter permits
+one active transfer, reuses the native AssetConsumer in the isolated
+session directory, and validates size before accepting each chunk. A virtual
+thread verifies the native asset digest and archive identity, parses bounded
+ZIP metadata and indexes text in memory. Completion returns to the EDT.
+No archive entries are extracted, and the completed temporary asset is
+removed. Cached source is tied to the advertised identity and expired when
+that reference is removed or replaced. Failed or cancelled asset keys are
+retained as terminal outcomes so delayed chunks cannot corrupt a retry.
+
+C# exposes the correlated request, polling, cancellation and focused script
+inspection through the existing persistent IPC. The manifest provides native
+public MTScript qualified names and literal registration candidates. Actual
+registry state, computed function names and invocation semantics require
+runtime evidence. No native library importer, script engine or initialization
+callback participates in acquisition or inspection.

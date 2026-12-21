@@ -44,7 +44,7 @@ internal static class NativeConsole
         {
             await using var adapter = new NativeAdapterProcess(start, e => Console.WriteLine(e.GetRawText()));
             await adapter.Ready.WaitAsync(TimeSpan.FromMinutes(2), cancellation.Token);
-            Console.WriteLine("Commands: get_status, get_campaign_info, get_runtime_info, list_maps, list_tokens <mapId>, get_token <mapId> <tokenId>, get_initiative <mapId>, get_current_map, set_current_map <mapId>, get_selected_tokens, select_tokens <mapId> [tokenIds...], clear_selection, list_macros <all|context|campaign|gm|token|library>, inspect_macro, list_add_on_libraries, shutdown");
+            Console.WriteLine("Commands: get_status, get_campaign_info, get_runtime_info, list_maps, list_tokens <mapId>, get_token <mapId> <tokenId>, get_initiative <mapId>, get_current_map, set_current_map <mapId>, get_selected_tokens, select_tokens <mapId> [tokenIds...], clear_selection, list_macros <all|context|campaign|gm|token|library>, inspect_macro, list_add_on_libraries, get_add_on_archive <namespace> <assetKey>, cancel_add_on_archive <namespace> <assetKey>, inspect_add_on_script <namespace> <assetKey> <path>, shutdown");
             while (!cancellation.IsCancellationRequested)
             {
                 var input = Task.Run(Console.ReadLine).WaitAsync(cancellation.Token);
@@ -77,7 +77,8 @@ internal static class NativeConsole
                 {
                     "get_status" or "get_campaign_info" or "get_runtime_info" or "list_maps" or "get_current_map" or "get_selected_tokens" or "clear_selection" or "list_add_on_libraries" => 1,
                     "list_tokens" or "get_initiative" or "set_current_map" or "list_macros" => 2,
-                    "get_token" => 3,
+                    "get_token" or "get_add_on_archive" or "cancel_add_on_archive" => 3,
+                    "inspect_add_on_script" when parts.Length >= 4 => parts.Length,
                     "select_tokens" when parts.Length >= 2 => parts.Length,
                     _ => 0
                 };
@@ -88,12 +89,19 @@ internal static class NativeConsole
                 }
                 using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
                 requestTimeout.CancelAfter(TimeSpan.FromSeconds(30));
-                var response = parts[0] == "list_macros"
-                    ? await adapter.ListMacrosAsync(parts[1], requestTimeout.Token)
-                    : await adapter.RequestAsync(parts[0],
+                var response = parts[0] switch
+                {
+                    "list_macros" => await adapter.ListMacrosAsync(parts[1], requestTimeout.Token),
+                    "get_add_on_archive" => await adapter.GetAddOnArchiveAsync(parts[1], parts[2], requestTimeout.Token),
+                    "cancel_add_on_archive" => await adapter.CancelAddOnArchiveAsync(parts[1], parts[2], requestTimeout.Token),
+                    "inspect_add_on_script" => await adapter.InspectAddOnScriptAsync(parts[1], parts[2],
+                        line.Split(' ', 4, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[3],
+                        requestTimeout.Token),
+                    _ => await adapter.RequestAsync(parts[0],
                     parts[0] == "select_tokens" ? new { mapId = parts[1], tokenIds = parts.Skip(2).ToArray() } :
                     parts.Length == 3 ? new { mapId = parts[1], tokenId = parts[2] } :
-                    parts.Length == 2 ? new { mapId = parts[1] } : null, requestTimeout.Token);
+                    parts.Length == 2 ? new { mapId = parts[1] } : null, requestTimeout.Token)
+                };
                 Console.WriteLine(response.GetRawText());
             }
             using var shutdownTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));

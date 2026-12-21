@@ -390,6 +390,9 @@ public final class NativeEvents {
             case ADD_ADD_ON_LIBRARY_MSG -> NativeAddOns.add(message.getAddAddOnLibraryMsg().getAddOnsList());
             case REMOVE_ADD_ON_LIBRARY_MSG -> NativeAddOns.remove(message.getRemoveAddOnLibraryMsg().getNamespacesList());
             case REMOVE_ALL_ADD_ON_LIBRARIES_MSG -> NativeAddOns.clear();
+            case START_ASSET_TRANSFER_MSG -> NativeLibraryAssets.header(message.getStartAssetTransferMsg().getHeader());
+            case UPDATE_ASSET_TRANSFER_MSG -> NativeLibraryAssets.chunk(message.getUpdateAssetTransferMsg().getChunk());
+            case PUT_ASSET_MSG -> NativeLibraryAssets.unavailable(message.getPutAssetMsg().getAsset());
             case PUT_TOKEN_MSG -> {
                 var msg = message.getPutTokenMsg();
                 if (!msg.hasToken()) throw new IllegalArgumentException();
