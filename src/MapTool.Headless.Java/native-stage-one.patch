@@ -478,21 +478,24 @@
        AssetManager.putAsset(asset);
 --- a/net/rptools/maptool/model/library/addon/AddOnLibrary.java
 +++ b/net/rptools/maptool/model/library/addon/AddOnLibrary.java
-@@ -147,6 +147,13 @@
+@@ -147,6 +147,16 @@
    /** The ID of the asset for the whole of the add-on Library. */
    private final MD5Key assetKey;
  
 +  // Preserve native lookup semantics while allowing isolated passive preparation.
 +  private java.util.function.Function<MD5Key, Asset> assetLookup = AssetManager::getAsset;
 +
++  private boolean preparedAssets;
++
 +  void usePreparedAssets(Map<MD5Key, Asset> assets) {
++    preparedAssets = true;
 +    assetLookup = assets::get;
 +  }
 +
    /** The name of the JavaScript context for the add on library. */
    private final String jsContextName;
  
-@@ -346,7 +353,7 @@
+@@ -346,7 +356,7 @@
        String macroName, MTScript macro) {
      return CompletableFuture.supplyAsync(
          () -> {
@@ -501,7 +504,7 @@
            String command = asset.getDataAsString();
            // Drop In Library Functions are always trusted as only GM can add and no one can edit.
            return Optional.of(
-@@ -432,7 +439,7 @@
+@@ -432,7 +442,7 @@
        return CompletableFuture.supplyAsync(
            () -> {
              var asset = pathAssetMap.get(readMeFile);
@@ -510,7 +513,7 @@
            });
      }
    }
-@@ -445,7 +452,7 @@
+@@ -445,7 +455,7 @@
        return CompletableFuture.supplyAsync(
            () -> {
              var asset = pathAssetMap.get(licenseFile);
@@ -519,7 +522,7 @@
            });
      }
    }
-@@ -518,7 +525,7 @@
+@@ -518,7 +528,7 @@
        }
        return CompletableFuture.supplyAsync(
            () -> {
@@ -528,7 +531,7 @@
              return asset.getDataAsString();
            });
      } else {
-@@ -536,7 +543,7 @@
+@@ -536,7 +546,7 @@
        }
        return CompletableFuture.supplyAsync(
            () -> {
@@ -537,12 +540,93 @@
              return new ByteArrayInputStream(asset.getData());
            });
      } else {
-@@ -704,7 +711,7 @@
+@@ -704,8 +714,10 @@
            if (val == null) {
              return DataValueFactory.undefined(path);
            }
 -          Asset asset = AssetManager.getAsset(val.getValue0());
+-          return DataValueFactory.fromAsset(filePath, asset);
 +          Asset asset = assetLookup.apply(val.getValue0());
-           return DataValueFactory.fromAsset(filePath, asset);
++          return preparedAssets
++              ? DataValueFactory.fromScopedAsset(filePath, asset, assetLookup)
++              : DataValueFactory.fromAsset(filePath, asset);
          });
    }
+ }
+--- a/net/rptools/maptool/model/gamedata/data/AssetDataValue.java
++++ b/net/rptools/maptool/model/gamedata/data/AssetDataValue.java
+@@ -27,6 +27,7 @@
+ 
+   private final String name;
+   private final MD5Key asset;
++  private final java.util.function.Function<MD5Key, Asset> lookup;
+   private final boolean jsonObject;
+   private final boolean jsonArray;
+   private final boolean undefined;
+@@ -38,7 +39,12 @@
+    * @param asset the asset to use.
+    */
+   AssetDataValue(String name, Asset asset) {
++    this(name, asset, AssetManager::getAssetAndWait);
++  }
++
++  AssetDataValue(String name, Asset asset, java.util.function.Function<MD5Key, Asset> lookup) {
+     this.name = name;
++    this.lookup = lookup;
+     this.asset = asset.getMD5Key();
+     if (asset.getType() == Type.JSON) {
+       var json = asset.getDataAsJson();
+@@ -59,6 +65,7 @@
+   AssetDataValue(String name) {
+     this.name = name;
+     this.asset = null;
++    this.lookup = AssetManager::getAssetAndWait;
+     undefined = true;
+     jsonObject = false;
+     jsonArray = false;
+@@ -127,7 +134,7 @@
+     } else if (!jsonArray) {
+       throw InvalidDataOperation.createInvalidConversion(DataType.ASSET, DataType.BOOLEAN);
+     } else {
+-      return AssetManager.getAssetAndWait(asset).getDataAsJson().getAsJsonArray();
++      return lookup.apply(asset).getDataAsJson().getAsJsonArray();
+     }
+   }
+ 
+@@ -138,7 +145,7 @@
+     } else if (!jsonObject) {
+       throw InvalidDataOperation.createInvalidConversion(DataType.ASSET, DataType.BOOLEAN);
+     } else {
+-      return AssetManager.getAssetAndWait(asset).getDataAsJson().getAsJsonObject();
++      return lookup.apply(asset).getDataAsJson().getAsJsonObject();
+     }
+   }
+ 
+@@ -149,7 +156,7 @@
+ 
+   @Override
+   public Asset asAsset() {
+-    return AssetManager.getAssetAndWait(asset);
++    return lookup.apply(asset);
+   }
+ 
+   @Override
+--- a/net/rptools/maptool/model/gamedata/data/DataValueFactory.java
++++ b/net/rptools/maptool/model/gamedata/data/DataValueFactory.java
+@@ -112,6 +112,16 @@
+     return new AssetDataValue(name, asset);
+   }
+ 
++  /** Creates an asset value whose conversions use the owning library resource store. */
++  public static DataValue fromScopedAsset(String name, Asset asset,
++      java.util.function.Function<MD5Key, Asset> lookup) {
++    return new AssetDataValue(name, asset, key -> {
++      Asset resolved = lookup.apply(key);
++      if (resolved == null) throw new IllegalStateException("Prepared asset unavailable");
++      return resolved;
++    });
++  }
++
+   /**
+    * Returns a DataValue from the given AssetManager. The asset will be fetched from the
+    * AssetManager which may require a network request to fetch the asset from the server.

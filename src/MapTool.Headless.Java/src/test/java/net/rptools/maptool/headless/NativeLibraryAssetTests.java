@@ -36,16 +36,7 @@ public final class NativeLibraryAssetTests {
     }
 
     private static void run() throws Exception {
-        var player = new net.rptools.maptool.model.player.LocalPlayer("asset-fixture", "fixture");
-        var connection = net.rptools.clientserver.ConnectionFactory.getInstance().createConnection(
-                player.getName(), new net.rptools.maptool.client.RemoteServerConfig.Socket("127.0.0.1", 1));
-        var outbound = new AtomicInteger();
-        var client = new net.rptools.maptool.client.MapToolClient(player, connection) {
-            @Override public net.rptools.maptool.server.ServerCommand getServerCommand() {
-                outbound.incrementAndGet();
-                throw new AssertionError("Unexpected outbound native command");
-            }
-        };
+        var client = new NativeFixtureClient();
         net.rptools.maptool.client.MapTool.initializeStageOne(client);
         var registrationEvents = new AtomicInteger();
         var listener = new Object() {
@@ -83,6 +74,45 @@ public final class NativeLibraryAssetTests {
             check(Arrays.equals(input.readAllBytes(), BINARY), "native binary resource resolution");
         }
         check(library.readAsString(URI.create("lib://fixture.lib/message.txt").toURL()).get().equals("fixture text"), "native text resolution");
+        var value = library.getLibraryData().get().getStaticData("public/sample.js").get();
+        var resourceKey = new MD5Key(value.asString());
+        check(net.rptools.maptool.model.AssetManager.getAsset(resourceKey) == null, "resource absent from global cache");
+        check(value.asAsset().getDataAsString().contains("MTScript.registerMacro"), "scoped script asset conversion");
+        var object = library.getLibraryData().get().getStaticData("public/object.json").get();
+        var array = library.getLibraryData().get().getStaticData("public/array.json").get();
+        check(object.asJsonObject().get("fixture").getAsBoolean(), "scoped JSON object conversion");
+        check(array.asJsonArray().get(0).getAsInt() == 42, "scoped JSON array conversion");
+        var authorization = new AtomicReference<NativeExecution.Authorization>();
+        EventQueue.invokeAndWait(() -> {
+            var approved = java.util.Set.of(NativeAddOns.resolve("fixture.lib", key));
+            rejects(() -> NativeExecution.authorize(client, parameters, approved));
+            client.getPlayer().setRole(net.rptools.maptool.model.player.Player.Role.GM);
+            var campaign = new net.rptools.maptool.model.Campaign();
+            var zone = new net.rptools.maptool.model.Zone();
+            zone.setName("Fixture map");
+            zone.setGrid(new net.rptools.maptool.model.SquareGrid());
+            campaign.putZone(zone);
+            client.setCampaign(campaign);
+            StageOne.campaignReceived();
+            NativeAdapter.selection.reconcile(client);
+            rejects(() -> NativeExecution.authorize(client, parameters, approved));
+        });
+        NativeGameData.receiveHandshake(ConnectionSuccessfulMsg.newBuilder().setGameDataDto(
+                net.rptools.maptool.model.gamedata.proto.DataStoreDto.newBuilder().setDataStoreType("default")).build());
+        EventQueue.invokeAndWait(() -> {
+            var approved = java.util.Set.of(NativeAddOns.resolve("fixture.lib", key));
+            rejects(() -> NativeExecution.authorize(client, parameters, java.util.Set.of()));
+            authorization.set(NativeExecution.authorize(client, parameters, approved));
+            NativeExecution.requireReady(authorization.get());
+            // Even a replacement reusing the advertised library and campaign ID expires the grant.
+            var replacement = new net.rptools.maptool.model.Campaign();
+            replacement.setId(client.getCampaign().getId());
+            client.getCampaign().getZones().forEach(replacement::putZone);
+            client.setCampaign(replacement);
+            StageOne.campaignReceived();
+            NativeAdapter.selection.reconcile(client);
+            rejects(() -> NativeExecution.requireReady(authorization.get()));
+        });
         check(!new net.rptools.maptool.model.library.LibraryManager().addOnLibraryExists("fixture.lib"), "no registration");
         check(registrationEvents.get() == 0, "no registration event");
         check(!new net.rptools.maptool.model.gamedata.DataStoreManager().getDefaultDataStoreForRemoteUpdate()
@@ -107,6 +137,9 @@ public final class NativeLibraryAssetTests {
             NativeLibraryAssets.cancel(parameters);
             rejects(() -> NativeLibraryAssets.prepared(parameters));
             rejects(() -> NativeLibraryAssets.verifiedArchive(parameters));
+            rejects(value::asAsset);
+            rejects(object::asJsonObject);
+            rejects(array::asJsonArray);
         });
         // A completed native object becomes unavailable when its advertised version changes.
         byte[] replacement = archive("fixture.lib", "2");
@@ -222,7 +255,10 @@ public final class NativeLibraryAssetTests {
             check(paths.noneMatch(path -> path.getFileName().toString().startsWith("addon-")), "transfer files cleaned");
         }
         check(registrationEvents.get() == 0, "no registration events during preparation");
-        check(outbound.get() == 0, "no outbound native commands");
+        check(client.attempts().isEmpty(), "no outbound native commands");
+        rejects(() -> client.getServerCommand().getAsset(resourceKey));
+        check(client.attempts().size() == 1 && client.attempts().getFirst().operation().equals("getAsset"),
+                "fixture records and rejects native command before transmission");
         client.close();
         System.out.println("PASS verified native library preparation and resource resolution");
         System.out.println("PASS read-only native asset transfer, archive source, bounds, digest, cancellation and stale references");
@@ -241,6 +277,8 @@ public final class NativeLibraryAssetTests {
                     "library/mtscript/public/sample.mts", MACRO,
                     "library/public/sample.js", "MTScript.registerMacro('fixture.sample', () => { throw new Error('must never run'); });",
                     "library/public/message.txt", "fixture text",
+                    "library/public/object.json", "{\"fixture\":true}",
+                    "library/public/array.json", "[42]",
                     "events.json", "{\"events\":[{\"name\":\"onInit\",\"mts\":\"public/sample\"}]}").entrySet()) {
                 zip.putNextEntry(new ZipEntry(item.getKey()));
                 zip.write(item.getValue().getBytes(StandardCharsets.UTF_8));
@@ -294,7 +332,7 @@ public final class NativeLibraryAssetTests {
     }
 
     private static void rejects(Runnable action) {
-        try { action.run(); } catch (IllegalArgumentException expected) { return; }
+        try { action.run(); } catch (IllegalArgumentException | IllegalStateException expected) { return; }
         throw new AssertionError("Expected rejection");
     }
 

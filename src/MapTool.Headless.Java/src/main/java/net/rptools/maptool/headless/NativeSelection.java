@@ -34,6 +34,11 @@ final class NativeSelection {
                         .map(GUID::toString).sorted().toList());
     }
 
+    boolean hasCurrentMap(MapToolClient client) {
+        return campaign == client.getCampaign() && current != null
+                && campaign.getZone(current.getId()) == current;
+    }
+
     private void notifyChange() {
         NativeAdapter.event("selection_changed", state());
     }

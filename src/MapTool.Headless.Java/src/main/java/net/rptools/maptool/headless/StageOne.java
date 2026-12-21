@@ -25,6 +25,7 @@ public final class StageOne {
     static final AtomicReference<String> failure = new AtomicReference<>();
     private static volatile boolean ready;
     private static volatile boolean passiveRuntimeReady;
+    private static long campaignGeneration;
 
     public static void passiveRuntimeInitialized() {
         passiveRuntimeReady = true;
@@ -35,7 +36,12 @@ public final class StageOne {
     }
 
     public static void campaignReceived() {
+        campaignGeneration++;
         campaignReady.countDown();
+    }
+
+    static long campaignGeneration() {
+        return campaignGeneration;
     }
 
     public static void recordFailure(String reason) {

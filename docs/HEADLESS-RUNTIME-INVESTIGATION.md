@@ -910,6 +910,39 @@ fixtures or a separately authorized disposable server/campaign.
    a clean JVM session before further execution until complete alias and
    context cleanup is proven.
 
+   **Approved independent review acceptance requirements (increment 4).**
+   The following requirements extend the approved specification above and are
+   mandatory at the three internal checkpoints. Synthetic fixtures only.
+
+   - 4A: preserve scoped asset resolution through native JavaScript initialization,
+     including `AssetDataValue` conversions (`asAsset`, JSON object and array).
+     Scoped values must resolve against their owning prepared resource store and
+     fail after invalidation, without global cache publication or asset requests.
+     Require a distinct execution-readiness gate for passive services, synchronized
+     authoritative campaign, game data, valid current-map context, healthy session,
+     exact prepared identity, explicit authorization and recording/failing transport.
+     Bind authorization to the campaign/session generation; replacement invalidates
+     eligibility even with identical advertised references. Install transport
+     protection before registration. Ordinary adapter startup remains passive.
+   - 4B: reuse native registration and trust checks, the native add-on JS context
+     and MTScript interpreter. Await the actual JS and MTScript callbacks in native
+     order. Exercise the `addon:` datastore type, lowercase namespace and
+     `internal:needsInit` independently for absent namespace, absent flag, true
+     and false. Record rejected outbound mutations before transmission and inspect
+     partial local changes. Test JS resources with the global cache empty for those
+     keys, and inspect actual registered aliases and JS function names without
+     invoking unrelated discovered functions.
+   - 4C: maintain prepared, initializing, ready, failed and stale lifecycle states.
+     Coalesce concurrent requests for the same authorization. Neither namespace
+     insertion nor registration events establish readiness. Capture actual callback
+     completion and exceptions, revalidate prerequisites at asynchronous phase
+     boundaries, and discard late completion after cancellation, replacement or
+     stale identity. Avoid EDT waits on EDT-dependent work and unexpected asset
+     requests. Verify bounded process shutdown and uncertain outcomes. Require a
+     fresh JVM after possible partial initialization until safe recovery is proven.
+     Preserve existing storage limits and desktop behavior. General uncached
+     asset-valued game data and builtin stat-sheet registration remain deferred.
+
 5. **Adapt demonstrated semantic and presentation paths.** Use synthetic
    fixture callbacks to exercise the native library APIs, resolver, map
    and selection operations, macro panel model changes and UI boundaries
