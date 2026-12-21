@@ -337,6 +337,19 @@
    public static void init() {
      libraryTokenManager.init();
      builtInLibraryManager.loadBuiltIns();
+@@ -187,6 +197,12 @@
+     if (MapTool.isHostingServer()) {
+       MapTool.serverCommand().removeAddOnLibrary(List.of(namespace));
+     }
++  }
++
++  /** Registers an authorized prepared library and awaits its native lifecycle. */
++  public java.util.concurrent.CompletableFuture<Void> registerControlledAddOnLibrary(
++      AddOnLibrary library, java.util.function.Consumer<String> phase) {
++    return addOnLibraryManager.registerControlled(library, phase);
+   }
+ 
+   /**
 --- a/net/rptools/maptool/model/library/builtin/BuiltInLibraryManager.java
 +++ b/net/rptools/maptool/model/library/builtin/BuiltInLibraryManager.java
 @@ -132,12 +132,18 @@
@@ -540,7 +553,61 @@
              return new ByteArrayInputStream(asset.getData());
            });
      } else {
-@@ -704,8 +714,10 @@
+@@ -634,6 +644,53 @@
+         .join();
+   }
+ 
++  /** Controlled initialization awaits native data and script completion on the EDT. */
++  CompletableFuture<Void> initializeControlled(java.util.function.Consumer<String> phase) {
++    java.util.concurrent.Executor edt = SwingUtilities::invokeLater;
++    phase.accept("sheets");
++    registerSheets();
++    var data = (AddOnLibraryData) getLibraryData().join();
++    return data.initializeControlled(phase).thenComposeAsync(ignored -> {
++      phase.accept("needs initialization");
++      return data.needsInitialization();
++    }, edt).thenComposeAsync(needInit -> {
++      phase.accept("JavaScript context");
++      if (JSScriptEngine.hasAddOnContext(jsContextName)) {
++        JSScriptEngine.removeAddOnContext(jsContextName);
++      }
++      JSScriptEngine.registerAddOnContext(jsContextName);
++      if (!needInit) return CompletableFuture.completedFuture(null);
++      return runControlledCallbacks(FIRST_INIT_EVENT, phase).thenComposeAsync(ignored -> {
++        phase.accept("first initialization flag");
++        return data.setNeedsToBeInitialized(false);
++      }, edt);
++    }, edt).thenComposeAsync(ignored -> runControlledCallbacks(INIT_EVENT, phase), edt);
++  }
++
++  private CompletableFuture<Void> runControlledCallbacks(String event,
++      java.util.function.Consumer<String> phase) {
++    java.util.concurrent.Executor edt = SwingUtilities::invokeLater;
++    phase.accept(event + " JavaScript resource");
++    CompletableFuture<Void> js = CompletableFuture.completedFuture(null);
++    if (jsEventNameMap.containsKey(event)) {
++      js = readFile(jsEventNameMap.get(event)).thenAcceptAsync(script -> {
++        phase.accept(event + " JavaScript");
++        try {
++          JSScriptEngine.getJSScriptEngine()
++              .evalAddOnScript(jsContextName, script.asAsset().getDataAsString(), true);
++        } catch (ParserException | ScriptException e) {
++          throw new CompletionException(e);
++        }
++      }, edt);
++    }
++    return js.thenComposeAsync(ignored -> {
++      phase.accept(event + " MTScript");
++      return mtScriptEventNameMap.containsKey(event)
++          ? callMTSFunction(mtScriptEventNameMap.get(event))
++          : CompletableFuture.completedFuture(null);
++    }, edt);
++  }
++
+   /** Registers the stat sheets that this add-on defines. */
+   public void registerSheets() {
+     var statSheetManager = new StatSheetManager();
+@@ -704,8 +761,10 @@
            if (val == null) {
              return DataValueFactory.undefined(path);
            }
@@ -630,3 +697,75 @@
    /**
     * Returns a DataValue from the given AssetManager. The asset will be fetched from the
     * AssetManager which may require a network request to fetch the asset from the server.
+--- a/net/rptools/maptool/model/library/addon/AddOnLibraryManager.java
++++ b/net/rptools/maptool/model/library/addon/AddOnLibraryManager.java
+@@ -72,6 +72,12 @@
+    * @throws IllegalStateException if there is already a add-on library with the same namespace.
+    */
+   public void registerLibrary(AddOnLibrary library) {
++    insertLibrary(library);
++    library.initialize();
++    postAdded(library);
++  }
++
++  private void insertLibrary(AddOnLibrary library) {
+     String namespace = library.getNamespace().join().toLowerCase();
+ 
+     var registeredLib = namespaceLibraryMap.computeIfAbsent(namespace, k -> library);
+@@ -79,10 +85,26 @@
+       throw new IllegalStateException("Library is already registered");
+     }
+ 
+-    library.initialize();
++  }
++
++  private void postAdded(AddOnLibrary library) {
+     new MapToolEventBus()
+         .getMainEventBus()
+         .post(new AddOnsAddedEvent(Set.of(library.getLibraryInfo().join())));
++  }
++
++  /** Controlled registration shares the native namespace map and added event. */
++  public CompletableFuture<Void> registerControlled(AddOnLibrary library,
++      java.util.function.Consumer<String> phase) {
++    phase.accept("register");
++    if (namespaceRegistered(library.getNamespace().join())) {
++      throw new IllegalStateException("Library is already registered");
++    }
++    insertLibrary(library);
++    return library.initializeControlled(phase).thenRunAsync(() -> {
++      phase.accept("registration event");
++      postAdded(library);
++    }, javax.swing.SwingUtilities::invokeLater);
+   }
+ 
+   /**
+--- a/net/rptools/maptool/model/library/addon/AddOnLibraryData.java
++++ b/net/rptools/maptool/model/library/addon/AddOnLibraryData.java
+@@ -218,6 +218,26 @@
+             });
+   }
+ 
++  /** Await every local and outbound datastore operation, including namespace creation. */
++  CompletableFuture<Void> initializeControlled(java.util.function.Consumer<String> phase) {
++    var ds = new DataStoreManager().getDefaultDataStore();
++    java.util.concurrent.Executor edt = javax.swing.SwingUtilities::invokeLater;
++    phase.accept("data namespace lookup");
++    return ds.hasPropertyNamespace(DATA_TYPE, dataNameSpace).thenComposeAsync(has -> {
++      phase.accept("data namespace");
++      if (!has) {
++        return ds.createNamespace(DATA_TYPE, dataNameSpace).thenComposeAsync(ignored -> {
++          phase.accept("data initial flag");
++          return setNeedsToBeInitialized(true);
++        }, edt);
++      }
++      return ds.hasProperty(DATA_TYPE, dataNameSpace, NEEDS_INIT_KEY).thenComposeAsync(flag -> {
++        phase.accept("data flag");
++        return flag ? CompletableFuture.completedFuture(null) : setNeedsToBeInitialized(false);
++      }, edt);
++    }, edt);
++  }
++
+   CompletableFuture<Boolean> needsInitialization() {
+     return new DataStoreManager()
+         .getDefaultDataStore()

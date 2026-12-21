@@ -4,14 +4,59 @@ package net.rptools.maptool.headless;
 import com.google.gson.JsonObject;
 import java.awt.EventQueue;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.model.Campaign;
+import net.rptools.maptool.model.library.LibraryManager;
 import net.rptools.maptool.model.library.addon.AddOnLibrary;
 
 /** Execution authorization exists exclusively in the isolated synthetic session. */
 final class NativeExecution {
     record Authorization(NativeFixtureClient client, Campaign campaign, long generation,
                          NativeAddOns.Reference reference, AddOnLibrary library) {}
+
+    static final class Initialization {
+        private final Authorization authorization;
+        private final CompletableFuture<Void> completion = new CompletableFuture<>();
+        private final int initialAttempts;
+        private String phase = "prepared";
+
+        private Initialization(Authorization authorization) {
+            this.authorization = authorization;
+            initialAttempts = authorization.client().attempts().size();
+        }
+
+        CompletableFuture<Void> completion() { return completion; }
+
+        String phase() { return phase; }
+
+        private void advance(String next) {
+            requireReady(authorization);
+            if (authorization.client().attempts().size() != initialAttempts)
+                throw new IllegalStateException("Outbound fixture command attempted");
+            phase = next;
+        }
+    }
+
+    static Initialization initialize(Authorization authorization) {
+        requireReady(authorization);
+        var initialization = new Initialization(authorization);
+        try {
+            new LibraryManager().registerControlledAddOnLibrary(authorization.library(), initialization::advance)
+                    .whenCompleteAsync((ignored, error) -> {
+                        try {
+                            if (error != null) throw new java.util.concurrent.CompletionException(error);
+                            initialization.advance("complete");
+                            initialization.completion.complete(null);
+                        } catch (RuntimeException failure) {
+                            initialization.completion.completeExceptionally(failure);
+                        }
+                    }, EventQueue::invokeLater);
+        } catch (RuntimeException error) {
+            initialization.completion.completeExceptionally(error);
+        }
+        return initialization;
+    }
 
     static Authorization authorize(NativeFixtureClient client, JsonObject parameters,
                                    Set<NativeAddOns.Reference> approved) {
