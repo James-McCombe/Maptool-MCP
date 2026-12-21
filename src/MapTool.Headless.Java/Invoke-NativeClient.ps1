@@ -37,7 +37,7 @@ $dependencies = @(Get-ChildItem -LiteralPath $MapToolApp -Filter '*.jar' | Where
 $classpath = (@($classes, $jar) + $dependencies) -join ';'
 $sources = @(Get-ChildItem $source, (Join-Path $PSScriptRoot 'src/main/java'), (Join-Path $PSScriptRoot 'src/test/java') -Recurse -Filter '*.java' | ForEach-Object FullName)
 & $javac '-proc:none' '-encoding' 'UTF-8' '-cp' $classpath '-d' $classes @sources
-if ($LASTEXITCODE -ne 0) { throw 'Java compilation failed' }
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($Action -eq 'Build') { return }
 # Use a fresh isolated data directory per process. Never use the human GM's home.
 $data = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
