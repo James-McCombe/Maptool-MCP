@@ -6,16 +6,26 @@ Robo-GM orchestration belongs to a separate consumer of the headless client.
 
 ## Assign and review work
 
-1. Establish the approved increment, baseline, existing changes and acceptance
-   evidence. Divide work at independently testable boundaries. Delegate when
-   specialization, parallel work or an independent check justifies the overhead.
+The primary orchestrator leads architectural reasoning and significant technical
+decisions within the owner's approved scope. It coordinates dependencies,
+oversees quality, integrates results and communicates with the owner.
+
+1. Confirm the approved scope, baseline, existing changes and acceptance criteria. Divide the
+   work at independently testable boundaries. Consider the whole assignment,
+   including investigation, implementation, validation and documentation.
+   Delegate execution by default where practical. Handle small inspections,
+   quick commands, final verification and tasks with disproportionate delegation
+   overhead directly.
 2. Give each agent the objective, minimum context, permitted files and operations,
    dependencies, deliverable, checks and conditions for stopping or escalating.
-   Start investigations read-only. Track active, waiting, blocked and completed
-   work. Serialize conflicting edits, builds and access to shared resources.
+   Start investigations read-only. Assign sequential tasks as prerequisites
+   finish and parallelize independent work when useful. Serialize conflicting
+   edits and builds. Assign one owner at a time to each shared resource,
+   including build artifacts and test environments.
 3. Have each contributor report changes, evidence, exact checks and outcomes,
-   limitations and open questions. Resume agents only for needed follow-up.
-   Close completed assignments and avoid busy polling or duplicate investigations.
+   limitations and open questions. Track active, waiting, blocked and completed
+   work. Coordinate independent tasks or wait without busy polling or duplicating
+   work. Reuse agents when their context helps and close completed assignments.
 4. Use an independent read-only reviewer for significant cross-system or
    authority changes within scope. Ask for material defects separately from
    optional edits, with source references. Escalate unresolved risks, changes
@@ -28,23 +38,23 @@ Robo-GM orchestration belongs to a separate consumer of the headless client.
 
 ## Model selection
 
-Check available models and reasoning settings before delegating. Use the least
-expensive suitable option, considering context size, output, likely rework and
-the consequences of error. Prefer the newer generation at comparable cost and
-capability. The owner's provisional preferences and relative token weights
-below are planning estimates. They do not establish availability or billing.
+Check available models and reasoning settings before delegating. Use agents
+when they add value, never just to fill available slots. Choose by task complexity,
+context needs and consequences of error. Effective division of responsibility,
+quality and reliability take priority over cost. The assignments below are
+preferences. Relative token weights are planning estimates only.
 
 | Preferred model | Typical work and effort | Input | Cached input | Output |
 | --- | --- | ---: | ---: | ---: |
-| GPT-6 Luna | Bounded edits, known fixes, routine tests and documentation, light | 1× | 1× | 1× |
+| GPT-6 Luna | Routine inspection and implementation, known-cause fixes, straightforward test development, builds, test execution, diagnostics and documentation updates and checks, low | 1× | 1× | 1× |
 | GPT-6.1 Terra | Optional intermediate choice when routine work needs more reasoning | 10× | 5× | 10× |
-| GPT-6.2 Sol | Cross-file investigation and moderate implementation, medium. Native Java, protocol, regression diagnosis and document reconciliation, medium to high | 20× | 10× | 20× |
-| GPT-6.3 Astra | Independent technical review, medium. Primary orchestration, architecture and difficult cross-system problems, high | 80× | 40× | 80× |
-| GPT-6.2 Astra | Fallback for the same responsibilities when GPT-6.3 Astra is unavailable | 80× | 40× | 80× |
+| GPT-6.2 Sol | Investigations, uncertain debugging, moderately complex implementation and regression test design, medium. Difficult native runtime investigations, high | 20× | 10× | 20× |
+| GPT-6.3 Astra | Independent technical review, medium. Primary orchestration of complex decisions and particularly demanding architectural or cross-system investigations, high | 80× | 40× | 80× |
+| GPT-6.2 Astra | If GPT-6.3 Astra is unavailable, use medium for independent review and high for complex decisions or investigations | 80× | 40× | 80× |
 
 Reassess after a failed approach, unexplained native behaviour or a substantial
 review finding. Increase effort or change models when uncertainty, concurrency,
 security or reliability warrants it. Use the closest supported setting and
 report material substitutions. Report only confirmed selections and measured
-usage. Where light effort is unavailable, use low for routine work.
-Model preferences grant no permission to reconfigure tools or access.
+usage or savings. Model preferences grant no permission to reconfigure tools
+or access.

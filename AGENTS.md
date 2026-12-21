@@ -43,8 +43,10 @@
   for integration, verification and reporting.
   The owner decides architectural direction, authorizes work and accepts milestones.
   Delegation within an approved assignment grants no additional permissions.
-- Follow the [development guide](docs/DEVELOPMENT.md) for task ownership, model
-  selection, independent review and handoff. Use deterministic checks where possible.
+- Follow the [development guide](docs/DEVELOPMENT.md) for delegation, model
+  selection, independent review and handoff. Before undertaking substantial
+  work directly, assess the full workload and delegate execution where practical.
+  Use deterministic checks where possible.
 - Assign one writer per file and coordinate builds and shared artifacts. Only one
   designated agent may use an explicitly authorized live environment at a time.
 - Verify delegated findings against primary evidence. Resolve conflicting findings
