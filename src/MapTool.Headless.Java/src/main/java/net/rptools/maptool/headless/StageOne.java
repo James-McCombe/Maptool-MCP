@@ -37,6 +37,7 @@ public final class StageOne {
 
     public static void campaignReceived() {
         campaignGeneration++;
+        NativeExecution.invalidateStale();
         campaignReady.countDown();
     }
 

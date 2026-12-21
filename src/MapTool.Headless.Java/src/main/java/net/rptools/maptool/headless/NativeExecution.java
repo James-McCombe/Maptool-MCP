@@ -3,77 +3,200 @@ package net.rptools.maptool.headless;
 
 import com.google.gson.JsonObject;
 import java.awt.EventQueue;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.model.Campaign;
 import net.rptools.maptool.model.library.LibraryManager;
 import net.rptools.maptool.model.library.addon.AddOnLibrary;
 
-/** Execution authorization exists exclusively in the isolated synthetic session. */
-final class NativeExecution {
-    record Authorization(NativeFixtureClient client, Campaign campaign, long generation,
-                         NativeAddOns.Reference reference, AddOnLibrary library) {}
+/** Execution authorization and lifecycle exist exclusively in the isolated synthetic session. */
+public final class NativeExecution {
+    enum State { PREPARED, INITIALIZING, READY, FAILED, STALE }
+
+    static final class Authorization {
+        private final NativeFixtureClient client;
+        private final Campaign campaign;
+        private final long generation;
+        private final NativeAddOns.Reference reference;
+        private final AddOnLibrary library;
+
+        private Authorization(NativeFixtureClient client, NativeAddOns.Reference reference, AddOnLibrary library) {
+            this.client = client;
+            this.campaign = client.getCampaign();
+            this.generation = StageOne.campaignGeneration();
+            this.reference = reference;
+            this.library = library;
+        }
+
+        AddOnLibrary library() { return library; }
+    }
+
+    // All lifecycle transitions occur on the EDT. Entries cannot outlive their prepared resources
+    // unless native registration may already have begun, in which case the JVM must be replaced.
+    private static final Map<Authorization, Initialization> initializations = new HashMap<>();
+    private static volatile boolean freshJvmRequired;
 
     static final class Initialization {
         private final Authorization authorization;
         private final CompletableFuture<Void> completion = new CompletableFuture<>();
-        private final int initialAttempts;
-        private String phase = "prepared";
+        private int initialAttempts;
+        private volatile State state = State.PREPARED;
+        private volatile String phase = "prepared";
+        private volatile boolean uncertain;
+        private volatile boolean nativeFinished;
 
         private Initialization(Authorization authorization) {
             this.authorization = authorization;
-            initialAttempts = authorization.client().attempts().size();
         }
 
-        CompletableFuture<Void> completion() { return completion; }
-
+        CompletableFuture<Void> completion() { return completion.copy(); }
+        State state() { return state; }
         String phase() { return phase; }
+        boolean uncertain() { return uncertain; }
+        boolean nativeFinished() { return nativeFinished; }
+
+        void await(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException {
+            if (EventQueue.isDispatchThread()) throw new IllegalStateException("Cannot await initialization on EDT");
+            try {
+                completion.get(timeout, unit);
+            } catch (TimeoutException error) {
+                // A timeout cannot undo native effects or interrupt a blocked interpreter safely.
+                uncertain = true;
+                freshJvmRequired = true;
+                EventQueue.invokeLater(this::stale);
+                throw error;
+            }
+        }
 
         private void advance(String next) {
-            requireReady(authorization);
-            if (authorization.client().attempts().size() != initialAttempts)
+            if (state != State.INITIALIZING) throw new IllegalStateException("Initialization no longer eligible");
+            requirePrerequisites(authorization);
+            if (authorization.client.attempts().size() != initialAttempts)
                 throw new IllegalStateException("Outbound fixture command attempted");
             phase = next;
+        }
+
+        private void stale() {
+            if (state == State.FAILED || state == State.STALE) return;
+            if (state == State.INITIALIZING || state == State.READY) {
+                freshJvmRequired = true;
+                uncertain = !nativeFinished;
+            }
+            state = State.STALE;
+            completion.completeExceptionally(new IllegalStateException("Execution eligibility expired"));
+        }
+
+        private void finish(Throwable error) {
+            nativeFinished = true;
+            if (state != State.INITIALIZING) return; // Late completion cannot resurrect an expired authorization.
+            try {
+                requirePrerequisites(authorization);
+            } catch (RuntimeException expired) {
+                stale();
+                return;
+            }
+            try {
+                if (error != null) throw new java.util.concurrent.CompletionException(error);
+                advance("complete");
+                state = State.READY;
+                completion.complete(null);
+            } catch (RuntimeException failure) {
+                state = State.FAILED;
+                freshJvmRequired = true;
+                completion.completeExceptionally(failure);
+            }
         }
     }
 
     static Initialization initialize(Authorization authorization) {
-        requireReady(authorization);
-        var initialization = new Initialization(authorization);
+        invalidateStale();
+        requirePrerequisites(authorization);
+        var initialization = initializations.get(authorization);
+        if (initialization.state == State.INITIALIZING || initialization.state == State.READY) return initialization;
+        if (initialization.state != State.PREPARED) throw new IllegalStateException("Initialization unavailable");
+        if (!authorization.client.attempts().isEmpty())
+            throw new IllegalStateException("Fixture has prior outbound attempts");
+        initialization.state = State.INITIALIZING;
+        initialization.initialAttempts = authorization.client.attempts().size();
         try {
             new LibraryManager().registerControlledAddOnLibrary(authorization.library(), initialization::advance)
-                    .whenCompleteAsync((ignored, error) -> {
-                        try {
-                            if (error != null) throw new java.util.concurrent.CompletionException(error);
-                            initialization.advance("complete");
-                            initialization.completion.complete(null);
-                        } catch (RuntimeException failure) {
-                            initialization.completion.completeExceptionally(failure);
-                        }
-                    }, EventQueue::invokeLater);
+                    .whenCompleteAsync((ignored, error) -> initialization.finish(error), EventQueue::invokeLater);
         } catch (RuntimeException error) {
-            initialization.completion.completeExceptionally(error);
+            initialization.finish(error);
         }
         return initialization;
+    }
+
+    /** Called by the native registration overlay before touching its namespace map. */
+    public static void verifyNativeRegistration(AddOnLibrary library) {
+        if (!EventQueue.isDispatchThread()) throw new IllegalStateException("Registration must run on EDT");
+        for (var entry : initializations.entrySet()) {
+            if (entry.getKey().library == library && entry.getValue().state == State.INITIALIZING) {
+                requirePrerequisites(entry.getKey());
+                return;
+            }
+        }
+        throw new IllegalStateException("Native registration is not authorized");
     }
 
     static Authorization authorize(NativeFixtureClient client, JsonObject parameters,
                                    Set<NativeAddOns.Reference> approved) {
         requireContext(client);
+        invalidateStale();
+        requireContext(client);
         var reference = NativeAddOns.resolve(parameters.get("namespace").getAsString(),
                 parameters.get("assetKey").getAsString());
         if (!approved.contains(reference)) throw new IllegalStateException("Library identity not authorized");
-        return new Authorization(client, client.getCampaign(), StageOne.campaignGeneration(),
-                reference, NativeLibraryAssets.prepared(parameters));
+        var library = NativeLibraryAssets.prepared(parameters);
+        for (var existing : initializations.keySet()) {
+            if (existing.library == library && existing.reference.equals(reference)) return existing;
+        }
+        var authorization = new Authorization(client, reference, library);
+        initializations.put(authorization, new Initialization(authorization));
+        return authorization;
     }
 
-    static void requireReady(Authorization authorization) {
-        requireContext(authorization.client());
-        if (authorization.generation() != StageOne.campaignGeneration()
-                || authorization.campaign() != authorization.client().getCampaign())
+    static State state(Authorization authorization) {
+        var initialization = initializations.get(authorization);
+        return initialization == null ? State.STALE : initialization.state();
+    }
+
+    static boolean executionReady(Authorization authorization) {
+        invalidateStale();
+        return !freshJvmRequired && state(authorization) == State.READY;
+    }
+
+    static void invalidateStale() {
+        if (!EventQueue.isDispatchThread()) throw new IllegalStateException("Lifecycle must run on EDT");
+        var iterator = initializations.entrySet().iterator();
+        while (iterator.hasNext()) {
+            var entry = iterator.next();
+            var initialization = entry.getValue();
+            if (initialization.state == State.FAILED || initialization.state == State.STALE) continue;
+            try {
+                requirePrerequisites(entry.getKey());
+                if (initialization.state == State.READY
+                        && entry.getKey().client.attempts().size() != initialization.initialAttempts)
+                    throw new IllegalStateException("Deferred outbound fixture command attempted");
+            } catch (RuntimeException expired) {
+                boolean prepared = initialization.state == State.PREPARED;
+                initialization.stale();
+                if (prepared) iterator.remove();
+            }
+        }
+    }
+
+    static void requirePrerequisites(Authorization authorization) {
+        requireContext(authorization.client);
+        if (!initializations.containsKey(authorization)
+                || authorization.generation != StageOne.campaignGeneration()
+                || authorization.campaign != authorization.client.getCampaign())
             throw new IllegalStateException("Campaign authorization expired");
-        var reference = authorization.reference();
+        var reference = authorization.reference;
         var parameters = new JsonObject();
         parameters.addProperty("namespace", reference.namespace());
         parameters.addProperty("assetKey", reference.assetKey());
@@ -84,11 +207,13 @@ final class NativeExecution {
 
     private static void requireContext(NativeFixtureClient client) {
         if (!EventQueue.isDispatchThread() || !Boolean.getBoolean("maptool.stageOne")
-                || MapTool.getClient() != client || !StageOne.passiveRuntimeReady()
+                || MapTool.getClient() != client || client.getState() != net.rptools.maptool.client.MapToolClient.State.New
+                || !StageOne.passiveRuntimeReady()
                 || StageOne.campaignGeneration() == 0 || StageOne.failure.get() != null
                 || StageOne.stopping.getCount() == 0 || NativeEvents.synchronizing()
                 || !"ready".equals(NativeGameData.status()) || !client.getPlayer().isGM()
                 || !NativeAdapter.selection.hasCurrentMap(client))
             throw new IllegalStateException("Native execution prerequisites unavailable");
+        if (freshJvmRequired) throw new IllegalStateException("Fresh JVM required after native initialization");
     }
 }

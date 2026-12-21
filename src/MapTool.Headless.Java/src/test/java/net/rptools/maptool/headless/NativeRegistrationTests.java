@@ -28,12 +28,17 @@ import net.rptools.maptool.server.proto.*;
 
 /** Each scenario owns a fresh isolated JVM and explicitly authorized synthetic archive. */
 public final class NativeRegistrationTests {
-    private static final String NAMESPACE = "Fixture.Registration";
+    static final String NAMESPACE = "Fixture.Registration";
     private static final String DATA_NAMESPACE = "fixture.registration";
     private static final String FLAG = "internal:needsInit";
     private static final String TYPE = "addon:";
 
     public static void main(String[] args) {
+        Thread.ofVirtual().start(() -> {
+            try { Thread.sleep(45_000); } catch (InterruptedException ignored) { return; }
+            System.err.println("UNCERTAIN fixture process exceeded shutdown deadline");
+            Runtime.getRuntime().halt(2);
+        });
         int exit = 1;
         try {
             run(args[0]);
@@ -46,29 +51,7 @@ public final class NativeRegistrationTests {
     }
 
     private static void run(String scenario) throws Exception {
-        var client = new NativeFixtureClient();
-        MapTool.initializeStageOne(client);
-        EventQueue.invokeAndWait(() -> {
-            client.getPlayer().setRole(Player.Role.GM);
-            var campaign = new Campaign();
-            var zone = new Zone();
-            zone.setName("Fixture map");
-            zone.setGrid(new SquareGrid());
-            campaign.putZone(zone);
-            client.setCampaign(campaign);
-            StageOne.campaignReceived();
-            NativeAdapter.selection.reconcile(client);
-        });
-        var data = DataStoreDto.newBuilder().setDataStoreType("default");
-        if (!scenario.equals("absent-namespace")) {
-            var namespace = GameDataDto.newBuilder().setType(TYPE).setNamespace(DATA_NAMESPACE);
-            if (!scenario.equals("absent-flag")) namespace.addValues(GameDataValueDto.newBuilder()
-                    .setName(FLAG).setBooleanValue(scenario.equals("true-flag")));
-            data.addData(namespace);
-        }
-        NativeGameData.receiveHandshake(ConnectionSuccessfulMsg.newBuilder().setGameDataDto(data).build());
-        EventQueue.invokeAndWait(() -> {});
-
+        var client = startFixture(scenario);
         var registrations = new AtomicInteger();
         new net.rptools.maptool.events.MapToolEventBus().getMainEventBus().register(new Object() {
             @com.google.common.eventbus.Subscribe
@@ -76,11 +59,13 @@ public final class NativeRegistrationTests {
         });
         var parameters = prepare(archive());
         var initialization = new AtomicReference<NativeExecution.Initialization>();
+        var resourceKey = new AtomicReference<MD5Key>();
         EventQueue.invokeAndWait(() -> {
             var identity = NativeAddOns.resolve(NAMESPACE, parameters.get("assetKey").getAsString());
             var authorization = NativeExecution.authorize(client, parameters, Set.of(identity));
             var script = authorization.library().getLibraryData().join().getStaticData("public/init.js").join();
-            check(AssetManager.getAsset(new MD5Key(script.asString())) == null, "JS callback resource is not globally cached");
+            resourceKey.set(new MD5Key(script.asString()));
+            check(AssetManager.getAsset(resourceKey.get()) == null, "JS callback resource is not globally cached");
             initialization.set(NativeExecution.initialize(authorization));
             check(new LibraryManager().addOnLibraryExists(NAMESPACE), "native namespace inserted");
             check(!initialization.get().completion().isDone(), "registration is not completion");
@@ -95,6 +80,7 @@ public final class NativeRegistrationTests {
         boolean success = scenario.equals("false-flag");
         if (success && failure != null) throw new AssertionError("Initialization failed in " + result.phase(), failure);
         check(success == (failure == null), "actual completion outcome");
+        check(AssetManager.getAsset(resourceKey.get()) == null, "registration did not publish JS callback resources");
         var store = new DataStoreManager().getDefaultDataStoreForRemoteUpdate();
         check(store.hasPropertyNamespace(TYPE, DATA_NAMESPACE).get(), "native lowercase namespace retained");
         check(!store.hasPropertyNamespace(TYPE, NAMESPACE).get(), "no mixed-case datastore namespace");
@@ -134,17 +120,49 @@ public final class NativeRegistrationTests {
         System.out.println("PASS controlled native registration " + scenario);
     }
 
-    private static byte[] archive() throws Exception {
+    static NativeFixtureClient startFixture(String scenario) throws Exception {
+        var client = new NativeFixtureClient();
+        MapTool.initializeStageOne(client);
+        EventQueue.invokeAndWait(() -> {
+            client.getPlayer().setRole(Player.Role.GM);
+            var campaign = new Campaign();
+            var zone = new Zone();
+            zone.setName("Fixture map");
+            zone.setGrid(new SquareGrid());
+            campaign.putZone(zone);
+            client.setCampaign(campaign);
+            StageOne.campaignReceived();
+            NativeAdapter.selection.reconcile(client);
+        });
+        var data = DataStoreDto.newBuilder().setDataStoreType("default");
+        if (!scenario.equals("absent-namespace")) {
+            var namespace = GameDataDto.newBuilder().setType(TYPE).setNamespace(DATA_NAMESPACE);
+            if (!scenario.equals("absent-flag")) namespace.addValues(GameDataValueDto.newBuilder()
+                    .setName(FLAG).setBooleanValue(scenario.equals("true-flag")));
+            data.addData(namespace);
+        }
+        NativeGameData.receiveHandshake(ConnectionSuccessfulMsg.newBuilder().setGameDataDto(data).build());
+        EventQueue.invokeAndWait(() -> {});
+
+        return client;
+    }
+
+    static byte[] archive() throws Exception {
+        return archive(Map.of());
+    }
+
+    static byte[] archive(Map<String, String> overrides) throws Exception {
         var bytes = new ByteArrayOutputStream();
         try (var zip = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {
-            var entries = Map.of(
+            var entries = new java.util.HashMap<>(Map.of(
                     "library.json", "{\"namespace\":\"" + NAMESPACE + "\",\"version\":\"1\",\"allowsUriAccess\":true}",
                     "events.json", "{\"events\":[{\"name\":\"onFirstInit\",\"js\":\"public/first.js\",\"mts\":\"first\"},{\"name\":\"onInit\",\"js\":\"public/init.js\",\"mts\":\"init\"}]}",
                     "library/public/first.js", "MTScript.registerMacro('fixture.firstprobe', () => 42); MTScript.registerMacro('fixture.unused', () => {throw new Error('unused');});",
                     "library/public/init.js", "MTScript.registerMacro('fixture.initprobe', () => 42); MTScript.registerMacro('fixture.unused', () => {throw new Error('unused');});",
                     "library/mtscript/public/first.mts", callback("first"),
                     "library/mtscript/public/init.mts", callback("init"),
-                    "library/mtscript/public/target.mts", "[h:assert(0, 'unexpected target invocation', 0)]");
+                    "library/mtscript/public/target.mts", "[h:assert(0, 'unexpected target invocation', 0)]"));
+            entries.putAll(overrides);
             for (var entry : entries.entrySet()) {
                 zip.putNextEntry(new ZipEntry(entry.getKey()));
                 zip.write(entry.getValue().getBytes(StandardCharsets.UTF_8));
@@ -154,12 +172,12 @@ public final class NativeRegistrationTests {
         return bytes.toByteArray();
     }
 
-    private static String callback(String name) {
+    static String callback(String name) {
         return "[h:assert(js.fixture." + name + "probe() == 42, 'callback order', 0)]"
                 + "[h:defineFunction('fixture." + name + "alias','target@lib:" + NAMESPACE + "')]";
     }
 
-    private static JsonObject prepare(byte[] bytes) throws Exception {
+    static JsonObject prepare(byte[] bytes) throws Exception {
         String key = new MD5Key(bytes).toString();
         NativeAddOns.receiveHandshake(AddOnLibraryListDto.newBuilder().addLibraries(
                 AddOnLibraryListDto.AddOnLibraryEntryDto.newBuilder().setMd5Hash(key)
@@ -184,7 +202,7 @@ public final class NativeRegistrationTests {
         }
     }
 
-    private static void check(boolean condition, String message) {
+    static void check(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
     }
 }

@@ -53,6 +53,21 @@ if ($Action -eq 'Test') {
     & $java @vm net.rptools.maptool.headless.LifecycleTests
     if ($LASTEXITCODE -ne 0) { throw "Java lifecycle tests failed with exit code $LASTEXITCODE" }
     & $java @vm net.rptools.maptool.headless.NativeLibraryAssetTests
+    if ($LASTEXITCODE -ne 0) { throw "Java library preparation tests failed: $LASTEXITCODE" }
+    foreach ($scenario in @('absent-namespace', 'absent-flag', 'true-flag', 'false-flag')) {
+        $data = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $data | Out-Null
+        $vm = @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-DMAPTOOL_DATADIR=$data", "-DMAPTOOL_LOGDIR=$data/logs", '-cp', $classpath)
+        & $java @vm net.rptools.maptool.headless.NativeRegistrationTests $scenario
+        if ($LASTEXITCODE -ne 0) { throw "Java registration scenario failed: $scenario" }
+    }
+    foreach ($scenario in @('prepared-cancel', 'ready', 'js-failure', 'mts-failure', 'exec-rejected', 'deferred-exec', 'cancel-js', 'replace-mts', 'stale-reference', 'timeout')) {
+        $data = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $data | Out-Null
+        $vm = @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-DMAPTOOL_DATADIR=$data", "-DMAPTOOL_LOGDIR=$data/logs", '-cp', $classpath)
+        & $java @vm net.rptools.maptool.headless.NativeRegistrationLifecycleTests $scenario
+        if ($LASTEXITCODE -ne 0) { throw "Java registration lifecycle scenario failed: $scenario" }
+    }
 } else {
     & $java @vm net.rptools.maptool.headless.StageOne @ClientArguments
 }

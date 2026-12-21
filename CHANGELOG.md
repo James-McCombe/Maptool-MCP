@@ -1,5 +1,35 @@
 # Milestone history and validation
 
+## Native runtime increment 4 — Controlled native library registration
+
+The owner-approved independent review requirements R1–R5 are recorded in the
+[durable increment specification](docs/HEADLESS-RUNTIME-INVESTIGATION.md#incremental-implementation-specification-proposed).
+The synthetic-only coordinator binds execution authorization to the exact prepared
+library and campaign generation. Native registration, datastore writes, trusted JS
+contexts, MTScript callbacks and actual completion are exercised with a socket-free
+recording/failing fixture. Scoped asset conversions do not populate the global
+cache. Failed, cancelled or stale active initialization requires a fresh JVM;
+ordinary persistent operation remains passive. See the
+[implemented boundary and limitations](docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-registration-boundary-increment-4).
+
+Checkpoint 4A (`5e76cf0`) compiled externally and `NativeLibraryAssetTests`
+passed (exit 0) after correcting two synthetic campaign fixture serialization
+errors. Checkpoint 4B (`87cd659`) compiled externally and all four isolated
+`NativeRegistrationTests` scenarios passed (exit 0 each). The owner ran the
+integrated `Invoke-NativeClient.ps1 @native -Action Test` externally using
+Java 21, MapTool 1.18.9 dependencies and pinned upstream revision
+`0016acbddd8958a588caa0c8faaee862420251e9`: 22 scenario processes passed (exit 0),
+including eight previous regression processes, four datastore cases and ten
+lifecycle cases. The timeout case additionally verified a child JVM reporting
+uncertain initialization and exiting with code 2. The deliberate deferred
+`execFunction` rejection produced an EDT exception and the test confirmed failed
+initialization. Existing compiler/Log4j warnings and Graal interpreted-mode warnings
+were present. External validation was needed because the sandbox encounters the
+known JAR `AccessDeniedException`. `git diff --check` passed and the application
+JAR SHA-256 remains the pinned value. No live campaign, PF2E, desktop GUI or C#
+regression validation was performed. Increment 5 remains pending owner approval.
+
+
 ## Native runtime increment 3 ? Verified native library preparation
 
 The verified MTLib transfer now retains the original archive and prepares a

@@ -23,6 +23,7 @@ public final class NativeGameData {
 
     private static void report(String next) {
         status = next;
+        NativeExecution.invalidateStale();
         NativeAdapter.event("game_data_status", Map.of("state", status));
     }
 
@@ -128,5 +129,6 @@ public final class NativeGameData {
     static void clear() {
         new DataStoreManager().getDefaultDataStoreForRemoteUpdate().clear();
         status = "pending";
+        NativeExecution.invalidateStale();
     }
 }

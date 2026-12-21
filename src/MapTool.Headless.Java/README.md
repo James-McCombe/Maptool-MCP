@@ -121,4 +121,11 @@ manifest path to retrieve source and lexical dependency hints. A pending
 download or prepared library can be cancelled locally with
 `cancel_add_on_archive <namespace> <assetKey>`. Cancellation, changed
 advertisements and shutdown invalidate prepared resources.
-Archive registration and macro execution are deferred.
+The ordinary persistent client remains passive and reports `executionReady: false`.
+Controlled native registration is available internally only to isolated synthetic
+Java fixtures. It uses the native registry, shared datastore semantics and actual
+JS/MTScript callback completion through a recording/failing, socket-free client.
+The existing `-Action Test` runner exercises the four datastore flag cases,
+registration and lifecycle failures, stale authorization and bounded process
+shutdown. See [controlled registration](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-registration-boundary-increment-4).
+Live registration and general macro execution remain deferred.

@@ -137,6 +137,7 @@ public final class NativeAdapter {
                 "state", client.getState().name(), "windows", Window.getWindows().length,
                 "synchronizing", NativeEvents.synchronizing(),
                 "passiveRuntimeReady", StageOne.passiveRuntimeReady(),
+                "executionReady", false,
                 "gameDataStatus", NativeGameData.status());
     }
 

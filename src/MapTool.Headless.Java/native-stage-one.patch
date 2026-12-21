@@ -712,7 +712,7 @@
      String namespace = library.getNamespace().join().toLowerCase();
  
      var registeredLib = namespaceLibraryMap.computeIfAbsent(namespace, k -> library);
-@@ -79,10 +85,26 @@
+@@ -79,10 +85,27 @@
        throw new IllegalStateException("Library is already registered");
      }
  
@@ -728,6 +728,7 @@
 +  /** Controlled registration shares the native namespace map and added event. */
 +  public CompletableFuture<Void> registerControlled(AddOnLibrary library,
 +      java.util.function.Consumer<String> phase) {
++    net.rptools.maptool.headless.NativeExecution.verifyNativeRegistration(library);
 +    phase.accept("register");
 +    if (namespaceRegistered(library.getNamespace().join())) {
 +      throw new IllegalStateException("Library is already registered");

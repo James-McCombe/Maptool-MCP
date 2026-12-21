@@ -294,5 +294,15 @@ inspection through the existing persistent IPC. The manifest provides native
 public MTScript qualified names and literal registration candidates. Actual
 registry state, computed function names and invocation semantics require
 runtime evidence. The passive native importer constructs library metadata,
-resource mappings and event definitions; registration, initialization and
-script dispatch remain behind the future execution authorization boundary.
+resource mappings and event definitions. The synthetic-only native registration
+boundary is described in [controlled registration](HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-registration-boundary-increment-4).
+
+Native initialization authorization is owned by the Java adapter, bound to the
+exact prepared native object, advertised identity and current campaign/session
+generation. The fixture client has recording/failing commands and no socket.
+The existing native library manager, native data store, trusted add-on JS context
+and MTScript interpreter own registration and callback semantics. Actual callback
+completion determines execution readiness. Campaign replacement, cancellation,
+stale references and failures invalidate eligibility; a possibly partial native
+registration requires a fresh JVM. The ordinary persistent adapter is passive,
+and the synthetic path provides no general execution IPC.

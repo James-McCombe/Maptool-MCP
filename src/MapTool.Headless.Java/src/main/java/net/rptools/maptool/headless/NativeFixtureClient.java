@@ -2,6 +2,7 @@
 package net.rptools.maptool.headless;
 
 import java.lang.reflect.Proxy;
+import java.awt.EventQueue;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -43,6 +44,7 @@ final class NativeFixtureClient extends MapToolClient {
     private static void record(List<Attempt> attempts, String operation, Object[] args) {
         attempts.add(new Attempt(operation, args == null ? List.of()
                 : Collections.unmodifiableList(Arrays.asList(args.clone()))));
+        EventQueue.invokeLater(NativeExecution::invalidateStale);
     }
 
     private static Connection failingConnection(List<Attempt> attempts) {

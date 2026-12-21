@@ -264,6 +264,7 @@ final class NativeLibraryAssets {
         transfer.assets = null;
         transfer.state = state;
         transfer.reason = state.equals("expired") ? "advertised identity changed or session closed" : state;
+        NativeExecution.invalidateStale();
         changed(transfer);
     }
 

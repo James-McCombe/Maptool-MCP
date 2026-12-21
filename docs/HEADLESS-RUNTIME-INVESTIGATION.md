@@ -910,18 +910,18 @@ fixtures or a separately authorized disposable server/campaign.
    a clean JVM session before further execution until complete alias and
    context cleanup is proven.
 
-   **Approved independent review acceptance requirements (increment 4).**
+   **Approved independent review acceptance requirements R1–R5 (increment 4).**
    The following requirements extend the approved specification above and are
    mandatory at the three internal checkpoints. Synthetic fixtures only.
 
-   - 4A: preserve scoped asset resolution through native JavaScript initialization,
+   - 4A: R1 requires scoped asset resolution through native JavaScript initialization,
      including `AssetDataValue` conversions (`asAsset`, JSON object and array).
      Scoped values must resolve against their owning prepared resource store and
      fail after invalidation, without global cache publication or asset requests.
-     Require a distinct execution-readiness gate for passive services, synchronized
+     R2 requires a distinct execution-readiness gate for passive services, synchronized
      authoritative campaign, game data, valid current-map context, healthy session,
      exact prepared identity, explicit authorization and recording/failing transport.
-     Bind authorization to the campaign/session generation; replacement invalidates
+     R3 binds authorization to the campaign/session generation; replacement invalidates
      eligibility even with identical advertised references. Install transport
      protection before registration. Ordinary adapter startup remains passive.
    - 4B: reuse native registration and trust checks, the native add-on JS context
@@ -995,7 +995,77 @@ The original MTLIB bytes remain available only while the advertised identity
 is current, with 64 MiB transfer and expanded limits, four prepared libraries,
 128 recorded transfer identities and one verification worker. Cancellation,
 reference changes and shutdown release the scoped assets; late completion is
-discarded. The global add-on manager and native callbacks remain inactive.
+discarded. In passive operation the global add-on manager and native callbacks remain inactive.
+
+### Implemented controlled registration boundary (increment 4)
+
+The Java adapter has an internal `NativeExecution` coordinator for the isolated
+`NativeFixtureClient` only. Its authorization binds an approved exact
+`NativeAddOns.Reference`, the verified native `AddOnLibrary` instance, the
+fixture client, the campaign object and the campaign generation. The gate checks
+passive services, the native GM context, synchronized initial game data, a valid
+current map, no reconciliation pending, an active session and available scoped
+assets. The ordinary persistent adapter reports `executionReady: false` and
+exposes only the existing passive operations. No initialization IPC is exposed.
+
+`AssetDataValue` retains its owning scoped lookup through conversion to Asset,
+JSON object or JSON array. `AddOnLibrary.readFile` uses the scoped factory for
+prepared libraries; desktop imports use the original native asset lookup.
+The fixture tests checked that JavaScript resources were absent from the global
+asset cache before and after execution, and that invalidated scoped values fail
+without fetching assets. The original archive and existing storage limits remain
+as described in increment 3.
+
+`LibraryManager.registerControlledAddOnLibrary` delegates to the native
+`AddOnLibraryManager`, which verifies the coordinator's authorization before
+inserting into its existing namespace map. `AddOnLibrary.initializeControlled`
+awaits the data initialization and each callback in native lifecycle order on the
+EDT. `AddOnLibraryData.initializeControlled` awaits namespace creation, including
+its native outbound notification, before setting the flag. The controlled path
+uses `JSScriptEngine.evalAddOnScript` with the registered trusted add-on context
+(the native ordinary `runJS` uses `evalScript`, which resolves the separate named
+context map), and calls the native `callMTSFunction` on the EDT so the returned
+future represents actual interpreter return. Each asynchronous continuation
+rechecks the execution prerequisites. The added event is posted after the
+callbacks and data stages complete; the coordinator establishes readiness only
+after that future settles successfully. The desktop registration and
+initialization entry points retain their original behavior.
+
+The native datastore type is `addon:`, with a lowercase namespace and the
+`internal:needsInit` property. The socket-free fixture client rejects and records
+all server commands, including direct transport calls, before a transmission or
+server-command local execution can occur. The four independent datastore cases
+observed these outcomes:
+
+- Absent namespace: local namespace creation remained visible, but its rejected
+  `updateDataNamespace` interrupted initialization before the flag was written.
+- Absent flag: the native local false flag was present after `updateData` was
+  rejected. Neither callback ran.
+- True flag: the native first-init JS and MTScript callbacks actually completed,
+  and the local flag became false before the outbound flag update was rejected.
+  Ordinary onInit remained unexecuted.
+- False flag: ordinary onInit completed successfully with no outbound commands.
+  The actual JS function names and MTScript alias locations were verified, and
+  the unrelated fixture target and unused JS function were never invoked.
+
+The lifecycle distinguishes prepared, initializing, ready, failed and stale;
+requests for the same current grant share one initialization. Registration events
+and namespace presence are insufficient. Cancellation, changed references,
+campaign replacement (even with the same campaign ID and library advertisement),
+and lost prerequisites invalidate eligibility. The coordinator rejects subsequent
+initialization after a failure or stale active registration and requires a new
+JVM. It records actual JS/MTScript exceptions and recognizes rejected deferred
+execution commands through the recording transport and the next phase guard.
+The deferred native `execFunction` path still queues its send on the EDT; its
+intentional rejection can appear as an EDT exception in fixture logs. Registration
+and local data or alias changes may remain partially applied. The tests exercised
+late completion after both JS and MTScript callbacks, without establishing
+readiness after staleness. Cancellation cannot interrupt an executing interpreter
+on the EDT. A timeout is reported as uncertain and requires a fresh JVM; the
+non-returning synthetic callback was terminated by the isolated fixture process
+with exit code 2, observed by its parent within the bounded deadline. This does
+not establish rollback or general deferred callback completion. No live campaign
+connection, mutation or PF2E initialization was performed.
 
 ### Remaining questions
 
@@ -1004,11 +1074,11 @@ discarded. The global add-on manager and native callbacks remain inactive.
 - Which Graal API bindings initialize successfully without GUI services,
   whether top-level PF2E JS script evaluations have additional side effects,
   and which semantic renderer adapters are needed by current registrations.
-- Whether the scoped preparation store needs further integration with native
-  asset consumers during authorized active registration.
-- How to detect and report nested/deferred callback errors and maintain
-  responsive event processing when a script blocks, without violating native
-  interpreter serialization or falsely claiming cancellation.
+- Which additional scoped resource consumers are required by broader framework
+  execution, beyond the validated AssetDataValue conversions and synthetic callbacks.
+- How to detect and report general nested/deferred callback completion and
+  maintain responsive event processing when a script blocks, beyond the bounded
+  synthetic process and recorded rejected commands.
 - Whether native GM/campaign macro model changes require explicit
   synchronization to other clients in an authorized scenario, and how to
   prevent concurrent modification of shared library data.
@@ -1019,8 +1089,8 @@ discarded. The global add-on manager and native callbacks remain inactive.
   approved registration-only lifecycle without losing framework semantics.
 
 The specification originated in a documentation-only investigation.
-Completed passive runtime increments are documented above and in the
-changelog; further registration and execution remain subject to approval.
+Completed passive runtime and controlled synthetic registration increments are
+recorded above and in the changelog; further execution remains subject to approval.
 
 Source references: [pinned native Java source root](https://github.com/RPTools/maptool/tree/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool),
 the classes and methods identified above, [pinned protocol schemas](../third_party/maptool/1.18.9/proto),

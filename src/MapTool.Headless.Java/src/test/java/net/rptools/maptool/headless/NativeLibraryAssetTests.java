@@ -103,7 +103,7 @@ public final class NativeLibraryAssetTests {
             var approved = java.util.Set.of(NativeAddOns.resolve("fixture.lib", key));
             rejects(() -> NativeExecution.authorize(client, parameters, java.util.Set.of()));
             authorization.set(NativeExecution.authorize(client, parameters, approved));
-            NativeExecution.requireReady(authorization.get());
+            NativeExecution.requirePrerequisites(authorization.get());
             // Even a replacement reusing the advertised library and campaign ID expires the grant.
             var replacement = new net.rptools.maptool.model.Campaign();
             replacement.setId(client.getCampaign().getId());
@@ -111,7 +111,7 @@ public final class NativeLibraryAssetTests {
             client.setCampaign(replacement);
             StageOne.campaignReceived();
             NativeAdapter.selection.reconcile(client);
-            rejects(() -> NativeExecution.requireReady(authorization.get()));
+            rejects(() -> NativeExecution.requirePrerequisites(authorization.get()));
         });
         check(!new net.rptools.maptool.model.library.LibraryManager().addOnLibraryExists("fixture.lib"), "no registration");
         check(registrationEvents.get() == 0, "no registration event");
