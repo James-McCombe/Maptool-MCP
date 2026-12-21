@@ -150,6 +150,14 @@ public final class StageOneTests {
                     .getAsJsonObject("definition").equals(definition), "panel definition");
             check(baseline.equals(campaign.toDto()) && selection.equals(NativeAdapter.selection.state()),
                     "inspection preserves campaign and selection");
+            campaign.setMacroButtonPropertiesArray(java.util.List.of(MacroButtonProperties.fromDto(button),
+                    MacroButtonProperties.fromDto(button)));
+            rejects(() -> NativeAdapter.execute(client, "inspect_macro", inspect));
+            var emptyId = button.toBuilder().setMacroId("").build();
+            campaign.setMacroButtonPropertiesArray(java.util.List.of(MacroButtonProperties.fromDto(emptyId)));
+            inspect.addProperty("id", "");
+            check(gson.toJsonTree(NativeAdapter.execute(client, "inspect_macro", inspect)).getAsJsonObject()
+                    .getAsJsonObject("definition").get("macroId").getAsString().isEmpty(), "empty native ID");
             client.setCampaign(new Campaign());
             var query = new com.google.gson.JsonObject();
             query.addProperty("scope", "all");
@@ -169,6 +177,33 @@ public final class StageOneTests {
             check(result.size() == 1 && result.get(0).getAsJsonObject().get("label").getAsString().equals("Updated"),
                     "inbound macro update visible in enumeration");
         });
+        var initial = net.rptools.maptool.model.library.proto.AddOnLibraryListDto.newBuilder()
+                .addLibraries(net.rptools.maptool.model.library.proto.AddOnLibraryListDto.AddOnLibraryEntryDto.newBuilder()
+                        .setDetails(net.rptools.maptool.model.library.proto.AddOnLibraryDto.newBuilder()
+                                .setNamespace("fixture.lib").setVersion("1"))
+                        .setMd5Hash("00000000000000000000000000000001")).build();
+        NativeAddOns.receiveHandshake(initial);
+        EventQueue.invokeAndWait(() -> check(addOnReferences(client).get(0).getAsJsonObject()
+                .get("version").getAsString().equals("1"), "handshake add-on reference"));
+        receive(handler, Message.newBuilder().setAddAddOnLibraryMsg(AddAddOnLibraryMsg.newBuilder()
+                .addAddOns(TransferableAddOnLibraryDto.newBuilder().setNamespace("Fixture.Lib")
+                        .setVersion("2").setAssetKey("00000000000000000000000000000002"))));
+        EventQueue.invokeAndWait(() -> {
+            var refs = addOnReferences(client);
+            check(refs.size() == 1 && refs.get(0).getAsJsonObject().get("version").getAsString().equals("2"),
+                    "case-insensitive advertised replacement");
+        });
+        receive(handler, Message.newBuilder().setRemoveAddOnLibraryMsg(RemoveAddOnLibraryMsg.newBuilder()
+                .addNamespaces("fixture.lib")));
+        EventQueue.invokeAndWait(() -> check(addOnReferences(client).isEmpty(), "advertised removal"));
+        NativeAddOns.receiveHandshake(initial);
+        receive(handler, Message.newBuilder().setRemoveAllAddOnLibrariesMsg(RemoveAllAddOnLibrariesMsg.newBuilder()));
+        EventQueue.invokeAndWait(() -> check(addOnReferences(client).isEmpty(), "advertised clear"));
+    }
+
+    private static com.google.gson.JsonArray addOnReferences(MapToolClient client) {
+        return new com.google.gson.Gson().toJsonTree(NativeAdapter.execute(client, "list_add_on_libraries",
+                new com.google.gson.JsonObject())).getAsJsonObject().getAsJsonArray("libraries");
     }
 
     private static void selectionTests(MapToolClient client) throws Exception {

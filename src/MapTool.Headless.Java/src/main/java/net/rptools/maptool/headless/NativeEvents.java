@@ -387,6 +387,9 @@ public final class NativeEvents {
                 NativeAdapter.campaignUpdated(client);
             }
             case SET_SERVER_POLICY_MSG -> client.setServerPolicy(ServerPolicy.fromDto(message.getSetServerPolicyMsg().getPolicy()));
+            case ADD_ADD_ON_LIBRARY_MSG -> NativeAddOns.add(message.getAddAddOnLibraryMsg().getAddOnsList());
+            case REMOVE_ADD_ON_LIBRARY_MSG -> NativeAddOns.remove(message.getRemoveAddOnLibraryMsg().getNamespacesList());
+            case REMOVE_ALL_ADD_ON_LIBRARIES_MSG -> NativeAddOns.clear();
             case PUT_TOKEN_MSG -> {
                 var msg = message.getPutTokenMsg();
                 if (!msg.hasToken()) throw new IllegalArgumentException();

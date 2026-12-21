@@ -120,6 +120,9 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     public Task<JsonElement> ListMacrosAsync(string scope, CancellationToken cancellationToken)
         => RequestAsync("list_macros", new { scope }, cancellationToken);
 
+    public Task<JsonElement> ListAddOnLibrariesAsync(CancellationToken cancellationToken)
+        => RequestAsync("list_add_on_libraries", null, cancellationToken);
+
     public Task<JsonElement> InspectMacroAsync(string category, int index, string id,
         string? mapId, string? tokenId, CancellationToken cancellationToken)
         => RequestAsync("inspect_macro", mapId is null && tokenId is null

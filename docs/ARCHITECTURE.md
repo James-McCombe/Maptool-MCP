@@ -260,3 +260,12 @@ not establish a resolver or initialize the interpreter. Source hints are
 lexical candidates and may include comments, strings and generated names.
 They support investigation without asserting a complete dependency graph
 or conclusive argument, trust or execution requirements.
+
+Server-advertised add-on references are tracked separately from the macro
+button inventory. Java captures the initial handshake list before normal
+framework initialization would begin, and applies subsequent changes on the
+EDT. Reference discovery provides asset identity and version without loading
+framework scripts. An archive matching the advertised asset key can provide
+static source evidence; actual function registration remains a runtime
+concern. Any future asset acquisition must preserve the persistent native
+connection and avoid invoking registration or initialization callbacks.

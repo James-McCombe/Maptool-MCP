@@ -59,7 +59,7 @@
      pin = requestPublicKeyMsg.getPin();
      var publicKey = new PublicPrivateKeyStore().getKeys().join();
      var publicKeyUploadBuilder = PublicKeyUploadMsg.newBuilder();
-@@ -336,6 +344,17 @@
+@@ -336,6 +344,18 @@
      client
          .getPlayer()
          .setRole(connectionSuccessfulMsg.getRoleDto() == RoleDto.GM ? Role.GM : Role.PLAYER);
@@ -70,6 +70,7 @@
 +        future.completeExceptionally(new Failure("Server did not grant GM role"));
 +        return;
 +      }
++      net.rptools.maptool.headless.NativeAddOns.receiveHandshake(connectionSuccessfulMsg.getAddOnLibraryListDto());
 +      setCurrentState(State.Success);
 +      future.complete(null);
 +      return;

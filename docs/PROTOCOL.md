@@ -12,6 +12,7 @@ Established behaviour and limitations for MapTool 1.18.9. See [supported version
 - [Native macro execution investigation](#native-macro-execution-investigation)
 - [Native macro enumeration IPC (7.2g.1)](#native-macro-enumeration-ipc-72g1)
 - [Native macro inspection IPC (7.2g.2)](#native-macro-inspection-ipc-72g2)
+- [Native add-on reference and framework dependency discovery](#native-add-on-reference-and-framework-dependency-discovery)
 - [Native headless execution context investigation](#native-headless-execution-context-investigation)
 - [Map reconciliation](#map-reconciliation)
 - [Token mutations](#token-mutations)
@@ -1242,3 +1243,54 @@ is illustrative until its asset hash is matched to the server advertisement.
 The native button DTO contains neither these script assets nor the dynamic
 registry. Inspecting their definitions requires the corresponding MTLib
 archive; confirming actual registration requires runtime evidence.
+
+## Native add-on reference and framework dependency discovery
+
+`list_add_on_libraries` returns `libraries` containing namespace, version
+and assetKey, along with registration and script availability. Java captures
+`ConnectionSuccessfulMsg.add_on_library_list_dto` before the deferred normal
+initialization branch, then applies `AddAddOnLibraryMsg`,
+`RemoveAddOnLibraryMsg` and `RemoveAllAddOnLibrariesMsg` on the EDT.
+The case-insensitive namespace index follows native add-on management.
+Subsequent updates emit `add_on_libraries_changed`. This is an inventory of
+advertised identities; `list_macros` still reports add-on script coverage
+unavailable. No asset request, import, library registration or callback
+execution occurs on this path.
+
+The designated development server advertised `ca.pz2e` version `0.16.0`,
+asset MD5 `c6708ef88cbd167a4f45a29d880d75b4`. This matched the locally
+available PF2E MTLib archive byte-content digest. Read-only ZIP inspection
+found 57 public MTScript files and 171 JavaScript files, including two
+HTML-directory scripts. The archive's root metadata contains `library.json`
+and `events.json`; no `mts_properties.json` is present. Its initialization
+event enumerates files, derives MTScript function names with the `ca.pz2e.`
+prefix, evaluates JavaScript URIs in the namespace, and invokes macro/GUI
+setup. The archive contains 57 filename-derived MTScript function candidates
+and 134 distinct literal `MTScript.registerMacro` names in the script
+directory. Static inspection of the 215 live button definitions found 211
+with `ca.pz2e.*` or `js.ca.pz2e.*` call candidates; all candidates matched
+these archive-derived names. 139 buttons contained the `currentToken` call
+candidate. These counts are lexical observations and do not prove all
+runtime dependencies, successful registration or valid arguments.
+
+Native `AddOnLibraryImporter` reads ZIP metadata, script properties and
+events, builds path-to-asset mappings and constructs an `AddOnLibrary`.
+Its public MTScript lookup resolves `mtscript/public/<name>.mts` and uses
+per-script properties where present. `AddOnLibraryManager.registerLibrary`
+calls `initialize`, which can run initialization scripts. The matching
+archive permits static analysis without using this initialization path.
+Without an exact local archive, the native transport would need to request
+the advertised asset key via `GetAssetMsg`, receive a `StartAssetTransferMsg`
+header and `UpdateAssetTransferMsg` chunks (or a `PutAssetMsg` broken-asset
+response), assemble and verify the bytes. `AssetConsumer` considers a
+transfer complete when received bytes reach the announced size; a future
+read-only retrieval path must enforce expected identity, size and digest
+and keep incomplete files isolated. Normal MapTool startup installs an
+asset transfer manager and completion handler, which the headless startup
+currently omits. Asset acquisition and archive indexing need asynchronous
+handling because IPC requests and native campaign events share the EDT.
+
+Pinned source references:
+
+- [ClientHandshake.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ClientHandshake.java), [ClientMessageHandler.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ClientMessageHandler.java), [AddOnLibraryManager.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/library/addon/AddOnLibraryManager.java).
+- [AssetTransferManager.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/transfer/AssetTransferManager.java), [AssetConsumer.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/transfer/AssetConsumer.java), [ServerMessageHandler.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java).

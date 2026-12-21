@@ -1,5 +1,26 @@
 # Milestone history and validation
 
+## Read-only framework dependency discovery (after 7.2g.2)
+
+Added `list_add_on_libraries` to capture the server-advertised namespace,
+version and asset key from the authenticated native handshake and subsequent
+add/remove/clear messages. The Java adapter keeps these references on the
+EDT without importing or registering an add-on. Native Java tests cover
+initial advertisement, case-insensitive replacement, removal and clear.
+Ten focused C# IPC tests passed. The preceding complete C# regression run
+for the inspection increment passed all 406 tests with zero failures or
+skips and its Release build returned zero warnings and errors.
+
+Live PF2E read-only discovery verified `ca.pz2e` version 0.16.0, with a
+server-advertised MD5 matching the available local MTLib archive. The
+archive contains 57 MTScript and 171 JavaScript files. Static analysis of
+all 215 live button definitions found 211 with framework call hints, all
+matching filename-derived MTScript or literal JS registration candidates;
+139 mention `currentToken`. Repeated inventory and context queries matched
+the baseline and the persistent session disconnected cleanly. Actual
+registration and callable behavior remain unverified. See
+[framework dependency discovery](docs/PROTOCOL.md#native-add-on-reference-and-framework-dependency-discovery).
+
 ## Milestone 7.2g.2 - Native macro inspection
 
 Added `inspect_macro` to the persistent Java adapter and C# console. The

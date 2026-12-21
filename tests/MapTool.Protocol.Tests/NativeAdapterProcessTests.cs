@@ -19,6 +19,26 @@ public class NativeAdapterProcessTests
     }
 
     [TestMethod]
+    public async Task AddOnDiscoveryUsesPersistentCorrelatedRequest()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var adapter = new NativeAdapterProcess(Fixture("""
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            $r = [Console]::ReadLine() | ConvertFrom-Json
+            if ($r.operation -ne 'list_add_on_libraries') { exit 1 }
+            [Console]::WriteLine((@{id=$r.id;success=$true;result=@{libraries=@(@{namespace='fixture.lib';version='2';assetKey='fixture-key'});registration='not initialized'}} | ConvertTo-Json -Compress -Depth 5))
+            $r = [Console]::ReadLine() | ConvertFrom-Json
+            [Console]::WriteLine((@{id=$r.id;success=$true;result=@{}} | ConvertTo-Json -Compress))
+            """));
+        await adapter.Ready.WaitAsync(deadline.Token);
+        var response = await adapter.ListAddOnLibrariesAsync(deadline.Token);
+        var result = response.GetProperty("result");
+        Assert.AreEqual("not initialized", result.GetProperty("registration").GetString());
+        Assert.AreEqual("fixture-key", result.GetProperty("libraries")[0].GetProperty("assetKey").GetString());
+        await adapter.ShutdownAsync(deadline.Token);
+    }
+
+    [TestMethod]
     public async Task MacroInspectionPassesScopedIdentityAndReturnsDefinition()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));

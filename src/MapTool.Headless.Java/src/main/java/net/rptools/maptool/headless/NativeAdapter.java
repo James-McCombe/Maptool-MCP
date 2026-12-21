@@ -150,6 +150,10 @@ public final class NativeAdapter {
                 if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
                 yield NativeMacros.inspect(client.getCampaign(), selection.state(), parameters);
             }
+            case "list_add_on_libraries" -> {
+                if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
+                yield NativeAddOns.list();
+            }
             case "get_current_map", "set_current_map", "get_selected_tokens", "select_tokens", "clear_selection" -> selection.execute(client, operation, parameters);
             case "get_status" -> status(client);
             case "get_campaign_info" -> campaign(client);

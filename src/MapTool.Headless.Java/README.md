@@ -95,3 +95,8 @@ Supply the inventory's ID when nonempty; an omitted ID represents an empty
 native ID. The full native definition, command text, ownership, context and
 lexical dependency candidates are returned as JSON. Treat source text as
 local campaign data.
+
+`list_add_on_libraries` lists the currently advertised add-on namespaces,
+versions and asset keys. Reference updates are published as
+`add_on_libraries_changed`. Script sources still require the matching MTLib
+archive; this query does not retrieve assets or initialize libraries.
