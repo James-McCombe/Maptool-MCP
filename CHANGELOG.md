@@ -1,5 +1,93 @@
 # Milestone history and validation
 
+## Milestone 7.2 — Owner architecture decision and native context investigation
+
+The owner accepted Phase A and approved the architectural direction of
+adapting native MapTool client functionality for headless GM operations.
+The [architecture decision](docs/ARCHITECTURE.md#native-client-functionality-preservation)
+preserves the native macro interpreter, framework behaviour, independent
+client selection and authoritative campaign state.
+
+Pinned source and JAR inspection confirmed a reusable per-zone
+`SelectionModel` with programmatic replace, add and remove operations, and
+native MTScript functions for selection and current-map changes. The native
+macro interpreter and JavaScript APIs obtain context from the executing
+client's current renderer and variable resolver. The native Java client,
+connection and interpreter provide reusable functionality, but the stock
+startup, button execution and numerous runtime services depend on the
+graphical frame. The existing C# protocol session has no local Java
+interpreter. Candidate integration boundaries and remaining technical
+questions are documented in [native headless execution context investigation](docs/PROTOCOL.md#native-headless-execution-context-investigation).
+
+The implementation approach remains at the owner checkpoint. No runtime,
+macro execution API, dependencies, live server connection or campaign
+changes were introduced by this investigation.
+
+Validation: Release solution build succeeded with zero warnings and errors;
+`git diff --check` passed. No code or test changes were made at this checkpoint.
+
+## Milestone 7.2 — Native macro execution (Phase A, owner review)
+
+Investigated the pinned MapTool 1.18.9 GUI and peer execution paths, with
+source, JAR bytecode and embedded schema verification. GUI macro buttons
+execute using the client's native runtime. The native `ExecLinkMsg` and
+`ExecFunctionMsg` are forwarded to other connected clients, which filter
+recipients and may execute on their local runtime. The server forwards the
+messages without executing their contents or returning a completion response.
+Macro links resolve labels rather than button IDs and use the receiving
+client's map and token context. The available local PF2E framework source
+demonstrates dynamically registered functions, GUI forms and callbacks.
+
+The existing session cannot establish the exact macro-button invocation and
+receiving execution context through the native protocol alone. Owner selected
+the Phase A review boundary. No execution implementation, live server
+connection, macro creation or execution was performed for this investigation.
+The technical findings and candidate execution architecture are documented in
+[native macro execution investigation](docs/PROTOCOL.md#native-macro-execution-investigation).
+
+Validation: four existing focused macro-discovery cases and the full
+397-test regression baseline passed, with zero failures or skips. The
+Release build succeeded with zero warnings and errors, and
+`git diff --check` passed. No execution-specific automated tests were
+introduced because the owner stopped the milestone before implementation.
+
+## Milestone 7.1 — Token targeting and macro discovery
+
+Pinned MapTool 1.18.9 source and schemas confirm that native token, campaign
+and GM macro buttons include command definitions in the campaign snapshot.
+The persistent session now supports session-local token selection by map and
+token IDs, scoped macro summaries with label filtering, and individual native
+definition inspection. Library-token candidates and advertised add-on library
+references can also be listed. Native macro and add-on reference change
+events update the working cache. Map reconciliation covers macro properties.
+See [protocol findings](docs/PROTOCOL.md#token-targeting-and-macro-discovery).
+
+Read-only validation on the shared GM development server at `127.0.0.1:51234`
+used the distinct `MCP-MacroDiscovery` identity and the existing environment
+credential. The campaign snapshot contained one map and five tokens. Four
+creature tokens exposed 32, 31, 28 and 32 native buttons respectively. One
+library token had no macro buttons. The campaign and GM panels exposed one
+and fifty buttons respectively, and the handshake advertised one add-on
+library. Individual definitions were inspected from all four creature tokens
+and both panels. Both validation sessions closed cleanly, and the validation
+process and client TCP connections were absent afterward. No unexpected protocol
+messages were reported. No macro execution or campaign mutation occurred.
+GUI comparison is pending because no MapTool application window was visible
+in the execution environment.
+
+Validation passed all four focused cases and all 397 regression tests (393
+baseline plus four), with zero failures or skips. The Release solution build
+succeeded with zero warnings and errors, and `git diff --check` passed. A
+temporary validation-project restore encountered an SSL error retrieving
+NuGet vulnerability data. The solution was restored in locked mode with
+NuGet auditing disabled for that invocation only, using the existing cached
+packages. Dependency specifications and lock files were unchanged.
+
+Add-on script assets, dynamic framework functions, input contracts, macro
+execution and MCP transport remain deferred. GUI comparison and owner review
+were pending at the original implementation boundary. The owner subsequently
+confirmed 7.1 was validated in the Milestone 7.2 request.
+
 ## Milestone 6.4c ? Receive-loop fairness and final integration verification
 
 The original independent audit classified F7 as a low-severity reliability

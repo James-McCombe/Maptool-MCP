@@ -126,7 +126,7 @@ See [initiative operations](docs/PROTOCOL.md#initiative-operations) for the esta
 
 - [ ] Expand incoming campaign updates as needed. Comprehensive incremental
   token operation coverage is deferred; footprint, topology, asset-dependent,
-  lighting attachment, macro and presentation updates can use authoritative
+  lighting attachment and presentation updates can use authoritative
   retrieval until further support is justified.
 - [ ] Investigate remaining unsupported message types when relevant to approved
   capabilities.
@@ -142,16 +142,33 @@ See [initiative operations](docs/PROTOCOL.md#initiative-operations) for the esta
 
 The persistent bidirectional session and distinction between movement previews and committed positions are implemented. Selective MCP retrieval remains future work; see [MCP integration](docs/ROADMAP.md#mcp-integration).
 
+## Milestone 7 — Native macro capabilities
+
+### Milestone 7.1 — Token Targeting and Macro Discovery
+
+- [x] Extract native macroProperties from authoritative token DTOs, and expose focused token, campaign and GM macro discovery and inspection.
+- [x] Support session-local token targeting, library token candidates and advertised add-on library references.
+- [x] Validate discovery and individual definitions against the shared development server using read-only queries.
+- [x] Owner validated Milestone 7.1, as confirmed in the Milestone 7.2 request. See [native macro discovery](docs/PROTOCOL.md#token-targeting-and-macro-discovery).
+
+### Milestone 7.2 — Native Macro Execution
+
+- [x] Phase A: investigate GUI macro execution, native peer execution messages, runtime context, framework dependencies and available outcome evidence.
+- [x] Owner accepted Phase A and approved the [native client functionality preservation decision](docs/ARCHITECTURE.md#native-client-functionality-preservation).
+- [x] Investigate native client-local selection, current map, macro ownership, execution context, interpreter and runtime reuse. Confirmed `SelectionModel` and native selection functions; the existing interpreter and client startup also depend on the renderer, frame and runtime services.
+- [ ] Owner checkpoint to approve the smallest runtime integration approach. See [native headless execution context investigation](docs/PROTOCOL.md#native-headless-execution-context-investigation).
+- [ ] Implement and test an authorized harmless macro in an independent native GM execution context, verifying token selection, native output and independence from the human GM's selection. Test macro creation/modification requires owner authorization.
+- [ ] Execution API, authorization, result handling, console and further live validation remain pending an approved implementation design. See [Phase A](docs/PROTOCOL.md#native-macro-execution-investigation).
+
 ## Deferred development candidates
 
 The following developer workflow and integration testing work remains deferred, with no authorization implied.
 
 ### Deferred candidate — Token Macro Discovery and Execution
 
-- [ ] Extract native macroProperties from authoritative token DTOs. Live PF2E inspection already exposed macro IDs, indexes, labels, groups, command bodies, tooltips and execution flags.
-- [ ] Present available token macros without requiring GUI selection where possible; investigate whether selection is client-local.
+- [ ] Investigate native add-on asset assembly/import and script discovery, including framework-registered functions and argument contracts.
 - [ ] Observe manual macro execution and correlate chat output and state changes.
-- [ ] Investigate where the macro interpreter executes, token context, library dependencies, dialogs and input requirements.
+- [x] Investigate where the macro interpreter executes, token context, library dependencies, dialogs and input requirements. Further executor-specific integration discovery is pending.
 - [ ] Validate one explicitly approved simple macro, then an existing PF2E attack macro; observe results and stop for human adjudication.
 - [ ] Do not assume macro discovery implies remote execution support. Defer autonomous tactics and arbitrary macro execution until the mechanism and authority boundaries are understood.
 

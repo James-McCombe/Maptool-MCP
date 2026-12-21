@@ -8,6 +8,9 @@ Established behaviour and limitations for MapTool 1.18.9. See [supported version
 - [Authoritative token inspection](#authoritative-token-inspection)
 - [Watch cache and transient events](#watch-cache-and-transient-events)
 - [Persistent session lifecycle](#persistent-session-lifecycle)
+- [Token targeting and macro discovery](#token-targeting-and-macro-discovery)
+- [Native macro execution investigation](#native-macro-execution-investigation)
+- [Native headless execution context investigation](#native-headless-execution-context-investigation)
 - [Map reconciliation](#map-reconciliation)
 - [Token mutations](#token-mutations)
 - [Initiative operations](#initiative-operations)
@@ -137,7 +140,7 @@ the general cache warning.
 
 Deferred operations include footprint, mask topology, image and portrait
 assets, layout, Z-order, flips, labels, GM and speech names, notes, opacity,
-halo colour, macro edits, and attached light source changes. Full map/token
+halo colour, and attached light source changes. Full map/token
 replacements and authoritative inspection can refresh these stored attributes.
 The cache does not calculate perception, pathfinding or framework mechanics.
 See the pinned
@@ -145,6 +148,439 @@ See the pinned
 for the native operation semantics.
 
 The reusable persistent session supports watch, reconciliation, interactive reads and mutations. Further incremental message coverage remains deferred. `SetLiveTypingLabelMsg` remains a deferred classification candidate pending native source verification.
+
+## Token targeting and macro discovery
+
+The investigation used the pinned 1.18.9 schema, source revision
+`0016acbddd8958a588caa0c8faaee862420251e9`, and the application JAR.
+The native macro button representations are available through the existing
+authenticated GM connection.
+
+| Source | Native storage and retrieval |
+| --- | --- |
+| Token | `TokenDto.macro_properties` maps integer indexes to `MacroButtonPropertiesDto`. The initial `SetCampaignMsg`, `PutTokenMsg`, `EditTokenMsg` and `PutZoneMsg` contain these records. `GetZoneMsg` requests the existing authoritative map response. |
+| Campaign | `CampaignDto.macro_button_properties`, a repeated list of button definitions. The initial campaign includes the list. `UpdateCampaignMacrosMsg` replaces it. |
+| GM panel | `CampaignDto.gm_macro_button_properties`, a separate list in the initial campaign. `UpdateGmMacrosMsg` replaces it. |
+| Library token | MapTool's library-token manager finds tokens with a `Lib:` name across maps. Their macro definitions are ordinary token macro records. Discovery identifies the token candidates by name and exposes their native buttons through the same token query. |
+| Add-on library | `ConnectionSuccessfulMsg.add_on_library_list_dto` advertises library details and MD5 asset keys. Add/remove/remove-all library messages convey namespace references during the session. Individual scripts reside in assets. |
+| Global panel | The native client stores global buttons in local preferences (`MacroButtonPrefs`). They are outside the campaign snapshot. |
+
+Pinned source references include [Token.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java),
+[Campaign.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Campaign.java),
+[MacroButtonProperties.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/MacroButtonProperties.java),
+[ServerMessageHandler.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java),
+[ClientMessageHandler.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ClientMessageHandler.java),
+[LibraryTokenManager.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/library/token/LibraryTokenManager.java),
+[ClientHandshake.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ClientHandshake.java),
+[ZoneRenderer.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/renderer/ZoneRenderer.java),
+[AddOnLibraryImporter.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/library/addon/AddOnLibraryImporter.java),
+and [AddOnLibrary.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/library/addon/AddOnLibrary.java).
+The schema sources are `data_transfer_objects.proto`, `message_types.proto`,
+`message.proto`, `handshake.proto`, and `library.proto` in the pinned schema directory.
+
+Token macro updates use `UpdateTokenPropertyMsg` with `saveMacro`,
+`saveMacroList`, or `deleteMacro`. The first saves the first supplied button
+at its index. The list operation optionally clears old buttons and skips
+buttons with blank Java-trimmed labels or commands. Delete removes an index.
+The cache applies these operations and campaign/GM list replacements in
+receive order. Malformed arguments are rejected with the existing cache
+warning. An authoritative map refresh reconciles token definitions. Campaign
+and GM panel lists have no corresponding targeted read request in the schema.
+Reconnect to obtain a fresh initial campaign if their cache is uncertain.
+
+`SelectToken(mapId, tokenId)` records a session-local interaction target using
+canonical cached identifiers. It sends no message. `GetSelectedToken()`
+returns the current names and IDs, or null when no target is selected. Removal
+of the token or map clears the target, including after reconciliation. Select
+again to work with a token moved to a different map. Inactive sessions reject
+queries. Selection is independent of the GUI's renderer selection set.
+An unsupported whole-campaign replacement during an open session still
+requires reconnection, as with the other existing cache coverage limitations.
+
+`ListMacros(scope, labelFilter)` returns compact summaries for token,
+campaign or GM scope. Filtering is a case-insensitive label substring match.
+The native index is scoped to the selected token or panel. The original
+macro ID is also returned, including an empty ID if the DTO provides none.
+For a token macro, the lookup index is the native map key even if the button's
+own index metadata is inconsistent.
+Duplicate labels are preserved. `InspectMacro(scope, index)` returns one
+detached `MacroButtonPropertiesDto` with its original command and execution
+flags. Missing or ambiguous indexes fail explicitly. Proto3 string fields
+cannot distinguish an omitted command from an empty one. Tooltips are native
+text, and the schema contains no typed parameter or argument contract.
+The selected token is required only for token scope. Campaign and GM buttons
+may use token context depending on their native `apply_to_tokens` flag and
+their source. Their presence does not establish a selected-token capability.
+
+`GetLibraryTokens()` lists the native naming candidates. `GetAddOnLibraries()`
+lists advertised namespace, version and asset key references. A reference
+does not establish that an add-on has loaded successfully or which scripts
+are callable. The native client retrieves library assets via `GetAssetMsg`,
+`StartAssetTransferMsg` and `UpdateAssetTransferMsg`, imports the asset with
+`AddOnLibraryImporter`, and resolves scripts via library namespaces. The
+importer builds `MTScriptPropertiesDto` records from the add-on files. Their
+filename, description and auto-execution fields are outside the handshake list.
+The headless client does not yet implement asset assembly or library import.
+Fetching and interpreting those assets is deferred. There is no dedicated
+macro definition request or peer macro definition query identified in these
+schemas. Native button execution occurs in the client via
+`MacroButtonProperties.executeMacro` and `executeCommand`. The separate
+native peer execution messages are documented in the following investigation.
+The current milestone exposes source without evaluating it. Framework
+functions registered dynamically and required arguments need additional
+investigation. GM authentication is required by the existing client; these
+queries do not define a player-facing authorization policy.
+
+## Native macro execution investigation
+
+Milestone 7.2 Phase A investigated MapTool 1.18.9 at pinned revision
+`0016acbddd8958a588caa0c8faaee862420251e9`. The application JAR's SHA-256
+matches the provenance record. Its embedded `message.proto`,
+`message_types.proto` and `data_transfer_objects.proto` match the repository
+copies byte for byte. Disassembly of the relevant JAR classes corroborates
+the source-level execution and forwarding paths below.
+
+### GUI button execution
+
+1. `MacroButton.mouseReleased` invokes `MacroButtonProperties.executeMacro`.
+   Shift, `applyToTokens` and common macro buttons can use the renderer's
+   selected token list. Otherwise the button's associated token is used.
+2. `executeCommand` obtains the current renderer, builds a temporary token
+   impersonation command when applicable, optionally outputs the label, and
+   splits command text at newline boundaries followed by a slash command.
+   Buttons without `autoExecute` populate the command input for later use.
+3. Auto-executing buttons construct `MapToolMacroContext` with the native
+   label, location, trust and index. Campaign, GM, global, token and library
+   token locations have distinct context and trust rules. The native
+   impersonation command enforces the receiver's impersonation policy.
+4. `CommandPanel.commitCommand` preprocesses the command and invokes
+   `MacroManager.executeMacro`. The client's parser evaluates inline rolls,
+   macro calls and native functions through the current variable resolver.
+5. Native functions may send ordinary server commands while executing, such
+   as `UpdateTokenPropertyMsg`, `UpdateInitiativeMsg`, `PutTokenMsg`, or
+   `MessageMsg`. The server applies campaign operations and forwards events
+   according to their existing semantics. The macro interpreter runs in the
+   client process. Precise effects depend on the macro and its dependencies.
+
+Parser and assertion errors normally appear locally on the executing client.
+The initiating GUI can display an error and macro stack trace, while aborts
+and returns may end execution silently. Regular outbound chat messages
+contain rendered output. Sending `MessageMsg` from the headless session
+delivers rendered message content to native chat recipients without invoking
+the recipient's command-input parser.
+
+### Native peer execution messages
+
+The schema has two execution-related messages in the `Message` oneof.
+
+| Message | Oneof field | Native fields and purpose |
+| --- | --- | --- |
+| `ExecLinkMsg` | 13 | `link` (1), `target` (2), `source` (3), all strings. Invokes a macro link in the addressed client. |
+| `ExecFunctionMsg` | 12 | `target` (1), `source` (2), `function_name` (3), `argument` (4, repeated `ScriptTypeDto`). Invokes a registered parser function in the addressed client. Argument variants are double, string and JSON string. |
+
+The trusted MTScript functions `execLink` and `execFunction` call
+`ServerCommandClientImpl.execLink` and `execFunction`. Native senders process
+the local recipient first and forward the message when a remote recipient is
+required. `ServerMessageHandler.handleMessage` forwards either message to
+all other connected clients (`sendToClients` excludes the sending connection).
+It performs no interpreter execution, targeted recipient dispatch or
+execution-specific role check in that branch. The payload includes the
+sender's asserted name and the handler forwards it without rebinding it to
+the connection identity.
+
+On each receiving client, `ClientMessageHandler` schedules delivery on the
+Swing event queue. `ExecFunction.isMessageForMe` performs the recipient
+filter, including named players and reserved values such as `gm`, `all`,
+`self` and `not-self`. A group recipient can execute on multiple clients.
+There is no request ID, exact-once guarantee or execution response. The
+existing C# session has no native parser and would require an explicitly
+designated cooperating MapTool executor. Its own connection cannot receive
+an echo of its outbound execution request as a completion signal.
+
+`MacroLinkFunction.receiveExecLink` invokes `runMacroLink` when addressed.
+The native link grammar contains a qualified macro name, output audience,
+token context selector and optional URL-encoded argument text. The player
+recipient in `ExecLinkMsg.target` is distinct from the token context selector.
+The receiver resolves the latter against its current renderer. It supports
+explicit token identifiers, the receiver's impersonated token, and the
+receiver's selected tokens. A token GUID on another map will not be found
+through this lookup. Campaign and library calls may still proceed with a null
+token context. The link contains no map ID or selection precondition.
+
+The native `PlayerDto` in `PlayerConnectedMsg` includes the name, role,
+zone GUID and loaded status. `PlayerZoneListener` sends `UpdatePlayerStatusMsg`
+when a map is loading or loaded. These fields could support an observed
+recipient readiness check. The current C# client discards initial roster
+records and logs subsequent connections/disconnections. Advertised map state
+is asynchronous and does not lock the receiver's renderer or ensure that it
+will execute from that map when its event queue processes the link.
+
+### Source and context differences
+
+`MapToolLineParser.runMacro` resolves the qualified name and creates a native
+variable resolver and macro context. It exposes the supplied argument text as
+`macro.args`, and JSON arrays expose numbered argument variables. There is no
+universal argument schema or required-argument metadata in macro buttons.
+
+| Source | Native link resolution and limitation |
+| --- | --- |
+| Token | A label qualified with `@token` resolves through `Token.getMacro(label, false)` on the receiver's context token. Duplicate labels can select the first matching button. Neither discovered UUID nor index identifies the invocation. |
+| Campaign / GM | `@campaign` or `@gm` selects the first exact matching label from the respective button list. Context and trust differ from GUI button execution. |
+| Library token | `@Lib:` resolves a namespace via `LibraryManager`, with source/trust from the library implementation. `LibraryToken.getMTScriptMacroInfo` can fall back to its unknown-macro handler. |
+| Add-on | `@Lib:` and native URI resolution use the receiver's imported library and script registration. A handshake reference alone does not prove that its scripts loaded. |
+| Global | `@global` uses the receiving client's local preferences. |
+
+The macro link path invokes `runMacroBlock` directly. It does not reproduce
+the button's command-panel behavior, including `autoExecute`, label output,
+slash-command splitting or the button index in the macro context. A cached
+button definition can change after inspection and before peer execution.
+Consequently a discovered native button ID cannot currently establish the
+identity or full GUI semantics of a remote link invocation.
+
+`ExecFunction` is a different path. Its receiver resolves a registered
+function, enters a trusted execution context, and supplies a variable resolver
+with no token context. It discards the return value and logs parser failures
+locally. Registered functions may have broad side effects. Exposing arbitrary
+function names or dynamic code evaluation through this message would expand
+the execution authority beyond the existing macro-discovery contract. The
+native trusted-function gate on the sending GUI is not an authorization check
+on raw protocol frames. Future execution must preserve explicit human
+authorization and verify the cooperating executor's role and context.
+
+### Framework compatibility and outcomes
+
+The available local PF2E MTLib source (`ca.pz2e`, library version 0.16.0)
+provides concrete examples. `library/mtscript/public/onInit.mts` registers
+MTScript functions and loads JavaScript into a namespace. Token buttons
+generated by `library/public/script/Token/add_common_macros.js` invoke these
+functions using the native current token. For example, Change HP delegates
+to `library/public/script/Health/change_hp.js`. Without its optional data,
+the function opens a modal form. The form submits to the separate
+`Change_HP_Form_To_JS.mts` callback. `Condition_Set_Basic.mts` uses the GUI's
+selected token set, while `onInitiativeChange.mts` consumes old/new event data
+and invokes round and turn callbacks. The add-on's `events.json` declares
+initialization, initiative, movement and mouse-over hooks. These examples
+demonstrate receiving-client state, dynamic function registration, dialogs,
+callback arguments and potentially additional side effects. The local source
+version is illustrative; the exact live installed add-on content was not
+verified in Phase A.
+
+Native chat can be broadcast or directed to an audience. A macro link can
+also display output only on the executor or suppress it entirely. The
+executor's parser errors are ordinarily local (`MapTool.addErrorMessage`
+calls `addLocalMessage`, which uses the local-only chat channel). Token and
+initiative changes can be observed and reconciled by the existing session,
+but can also originate from other clients or callbacks. Neither a matching
+event nor the absence of an event proves general macro completion. A silent
+macro can succeed, fail, wait for input, or partially change state.
+
+### Phase A design recommendation and owner review boundary
+
+Phase A establishes peer execution, but does not establish an authoritative
+macro-button invocation by the discovered ID and map/token context through
+the standalone persistent connection. The owner elected to stop for review.
+No execution API, command, protocol transmission or live test was added.
+
+A candidate next increment is a dedicated, explicitly authorized GM
+executor using MapTool's native runtime. Investigate a narrow cooperating
+execution entry point that validates the requested map/token and exact macro
+identity locally before invoking an approved macro, and can report correlated
+completion or error evidence. This may require an owner-approved MapTool or
+campaign-side integration. A smaller native-link proof of concept could
+target a single consenting GM client and a known harmless, uniquely named
+macro, with the executor's map and output audience explicitly established.
+That experiment would validate only peer link behavior. Neither design is
+implemented or approved by this investigation.
+
+An eventual execution operation should retain the existing persistent
+session and mutation serialization, use explicit context and confirmation,
+recheck observable target changes before transmission, and preserve the
+F2/F3 transmission and exception contracts. Report rejected/no write,
+write started (delivery uncertain), and fully written locally (execution
+unknown) independently of correlated execution success or failure. A refresh
+can establish observed state only. Never retry an uncertain execution
+automatically. Live mutation, dedicated test macro creation and any permitted
+restoration require the separate owner authorization specified in AGENTS.md.
+
+The owner subsequently accepted the Phase A findings and clarified that the
+headless client must reproduce native GM execution context independently of
+the human GM's GUI. The follow-up investigation below addresses that decision.
+
+Pinned source references (all at the revision above):
+
+- [MacroButton.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/macrobuttons/buttons/MacroButton.java), [MacroButtonProperties.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/MacroButtonProperties.java), [CommandPanel.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/commandpanel/CommandPanel.java), [MacroManager.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/macro/MacroManager.java), [ImpersonateMacro.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/macro/impl/ImpersonateMacro.java).
+- [ServerCommandClientImpl.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ServerCommandClientImpl.java), [ServerMessageHandler.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java), [ClientMessageHandler.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ClientMessageHandler.java), [MapToolServer.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/MapToolServer.java).
+- [MacroLinkFunction.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/functions/MacroLinkFunction.java), [ExecFunction.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/functions/ExecFunction.java), [MapToolLineParser.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/MapToolLineParser.java), [MacroLocation.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/macro/MacroLocation.java).
+- [Zone.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Zone.java), [PlayerZoneListener.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/player/PlayerZoneListener.java), [LibraryToken.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/library/token/LibraryToken.java), [MapTool.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/MapTool.java).
+
+## Native headless execution context investigation
+
+The owner accepted Phase A and approved investigation of native client-side
+selection and execution context. The scope remains discovery and architecture.
+The findings below use the pinned 1.18.9 source and the supplied application
+JAR. Its hash matches provenance; three relevant embedded schemas match the
+repository copies. Disassembly of 14 native classes corroborated the
+selection, map, runtime and GUI dependencies. No MapTool client or macro was
+launched for this investigation.
+
+### Native selection and current map
+
+`ZoneRenderer` constructs one `SelectionModel` for its `Zone`. The model
+stores a `HashSet<GUID>` of current token IDs and a local history of previous
+selections. It is a Java model class with no Swing component superclass.
+The native programmatic methods are:
+
+| Method | Behaviour |
+| --- | --- |
+| `replaceSelection(Collection<GUID>)` | Saves prior selection, clears it and adds selectable IDs. An empty collection clears the selection. |
+| `addTokensToSelection(Collection<GUID>)` | Adds selectable tokens to the existing set. |
+| `removeTokensFromSelection(Collection<GUID>)` | Removes the specified IDs. |
+| `getSelectedTokenIds()` | Returns an unmodifiable view of the current set. The caller must account for removed tokens. |
+| `undoSelection(Zone.Layer)` | Restores a prior eligible selection on the specified layer. |
+
+The model permits multiple IDs, deduplicates them and validates existence on
+its zone plus visibility or ownership. `AppUtil.playerOwns` allows the native
+GM to own any token for selection purposes. The methods post a local
+`SelectionChanged` event; they do not send a selection protocol frame. Local
+listeners update panels and can notify HTML frames, so the complete event
+contract still matters when adapting the client. `ZoneViewModel` resolves
+the IDs to tokens that still exist. Selection is client-local and per map.
+The schema's `ZoneDto.token_selection` enum describes PC/NPC/all/GM map
+selection settings; `selected_tokens` in `SetFowMsg` and `StartTokenMoveMsg`
+identifies participants in those operations. None is a generic set-selection
+request.
+
+`TokenSelectionFunctions` exposes trusted MTScript functions `selectTokens`
+and `deselectTokens`. They operate on the executing client's current
+renderer and call the same model methods. The native functions support a
+single identifier, or a list/JSON array with explicit replacement or append
+semantics. `deselectTokens()` clears the selection. Calling the model or
+functions programmatically requires no mouse click. A model can be
+instantiated independently of a renderer, but the deployed application uses
+the renderer-owned instance, the native zone, the player/policy context and
+the local event bus. A separate model alone would not be visible to the
+unmodified interpreter functions.
+
+The executing map is held in `MapToolFrame.currentRenderer`. `MapTool.setCampaign`
+installs renderers for the campaign's native zones and chooses the initial map.
+The trusted native `setCurrentMap` function resolves a map name or GUID via
+`FunctionUtil.getZoneRenderer` and calls `setCurrentZoneRenderer`. That method
+updates the current renderer, zone lifecycle events, assets and view state.
+`PlayerZoneListener` publishes the map/loading status of this client, as
+described in Phase A. Another client can observe the status; selecting or
+switching a map in an independent executor remains separate from human GM
+selection. Map changes can trigger local framework listeners.
+
+### Selection, impersonation and macro invocation
+
+Three pieces of native state are required. The map is the current renderer's
+zone, the selection is the model's token set, and the current macro token is
+the `MapToolVariableResolver`/temporary impersonation context. They are
+distinct. `FindTokenFunctions.getSelected` and the JavaScript
+`JSAPITokens.getSelectedTokens` resolve the renderer's selected-token list;
+`currentToken()` uses the resolver's context token. A macro link with an
+explicit token can establish a resolver context while leaving the receiver's
+selection set as it was. This explains why an `ExecLinkMsg` alone cannot
+reproduce the normal GUI workflow.
+
+Native `MacroButton` construction associates its `MacroButtonProperties`
+with a token ID and panel save location. `MacroButtonProperties.fromDto`
+restores the serialized definition and flags, but the DTO has no owning
+token ID field. The owner can be determined from the token's macro map or
+the campaign/GM panel list. The native button methods can be called directly
+with a token GUID or a collection of `Token` objects in the Java runtime.
+For multiple selections, button invocation must preserve the native
+`applyToTokens`/common-button/context rules instead of running the same
+macro indiscriminately against every selected token. The native `/tmacro`
+command also executes button objects from the current selection, but looks
+them up by label, with the same ambiguity noted in Phase A.
+
+A proposed programmatic operation should establish the executor's current
+map and replace its native selection immediately before invocation, verify
+that the resulting selections exactly match the requested IDs, resolve the
+requested native macro object by its scoped index and definition identity,
+and establish its explicit ownership and token context. The same executor
+should then invoke the native entry point and process its output/events.
+Map, selection and identity checks belong on that runtime's serialized
+execution path. Separate peer messages for map selection, token selection
+and execution have no shared precondition or completion acknowledgement.
+In the existing C# session, `SelectToken` is the interaction target used for
+discovery. It neither initializes the Java model nor establishes the native
+selection of a remote executor.
+
+### Native runtime reuse and graphical dependencies
+
+`MapToolClient` already encapsulates the native Java connection, handshake,
+campaign, authenticated player, server policy, roster and server command
+implementation. It has a public remote-client constructor. This is useful
+existing functionality, but the stock implementation registers
+`ClientMessageHandler`; authentication completion, campaign installation and
+disconnect handling also call `MapTool.getFrame()`. The `MapTool` facade
+owns a static client, parser and frame. Its ordinary initialization creates
+a personal server/client, libraries, assets and a `MapToolFrame`; `main`
+initializes JavaFX, displays a splash, initializes the application and makes
+the frame visible. No stock headless GM execution startup mode was found in
+the pinned entry point or command-line options.
+
+The native parser is Java code. `MapToolLineParser.runMacro` can be called
+with a resolver, token, qualified source and argument string, and
+`MacroButtonProperties.executeMacro` provides the native button operation.
+Calling the parser in isolation is insufficient for the supported GM
+workflow: many parser functions and JavaScript APIs depend on the singleton
+client, its renderer, native token objects, server command implementation,
+library/JS registration, event bus, asset handling and UI services. The
+button route also uses the existing command panel, impersonation and chat
+paths. `MapToolVariableResolver` defaults to prompting for undefined inputs;
+native dialogs and framework form callbacks require further handling.
+
+The JAR's `MapToolFrame` extends JIDE `DefaultDockableHolder`, which extends
+`javax.swing.JFrame`. `ZoneRenderer` extends `JComponent` and initializes
+rendering and drag-and-drop services. Even a hidden stock frame requires
+graphical runtime resources. A true no-display Java runtime requires an
+adaptation of the native context/UI boundaries. Merely loading the JAR in a
+JVM or instantiating `MapToolClient` does not establish that environment.
+The C# project currently targets .NET 10 and implements the native wire
+protocol; it has no Java execution engine. Its cache and DTOs cannot directly
+invoke those Java classes.
+
+### Smallest candidate approaches
+
+| Approach | Assessment |
+| --- | --- |
+| C# protocol session alone | Retains current discovery, targeting and observation capabilities. The native server has no interpreter and no generic remote selection operation. It requires access to a native executing runtime for macros. |
+| Native cooperating GM client | Smallest experimental route to existing execution. A dedicated native client can use `setCurrentMap`, `selectTokens` and native macro calls under its own identity. A narrow coordinated entry point would need to establish context and validate the exact approved definition locally. The stock runtime has graphical dependencies, and native peer messages alone lack atomic context checks, exact button identity and acknowledgements. |
+| Adapt the native Java client runtime for a headless execution context | Best fit for the approved long-term behaviour. Reuse `MapToolClient`, `SelectionModel`, native interpreter, framework loading and server commands. Extract or adapt the runtime's dependencies on current renderer, UI services and interaction callbacks as required. The amount of required adaptation and the interface with the existing C# session remain unverified. |
+
+Recommendation: first investigate a minimal native runtime context adapter
+using the existing Java client classes and the smallest cooperating entry
+point necessary to prove native selection and invocation. Retain the C# wire
+client for its existing operations. If a Java runtime must be integrated,
+compare use within one application with a cooperating native client before
+choosing a process boundary, transport or deployment model. A distinct native
+GM connection is necessary for peer dispatch when the C# session has no local
+interpreter. It is not established that the final product requires a second
+executable or a separate session if a native execution runtime can be
+adapted as the headless client's own authenticated connection. Avoid sharing
+the human GM's runtime, because its map, selection, impersonation and GUI
+services are independent of the headless client's authorized context.
+
+Open questions include the minimum set of native services for initialization
+without a display; exact button invocation after context preparation; preserving
+native callbacks, framework and asset loading; handling dialogs and interactive
+inputs; serialized execution with concurrent events; and correlated outcome
+reporting where possible. An owner-approved harmless proof of concept should
+connect as the headless GM, select a test token in its own native map context,
+invoke a known macro, observe GM chat on other connected clients, and verify
+the human GM's selection remained unchanged. Test-macro creation or modification
+requires separate authorization. No execution implementation is approved at
+this checkpoint.
+
+Pinned source references:
+
+- [SelectionModel.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/SelectionModel.java), [ZoneViewModel.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/ZoneViewModel.java), [ZoneRenderer.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/renderer/ZoneRenderer.java).
+- [TokenSelectionFunctions.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/functions/TokenSelectionFunctions.java), [FindTokenFunctions.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/functions/FindTokenFunctions.java), [JSAPITokens.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/script/javascript/api/JSAPITokens.java), [MapFunctions.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/functions/MapFunctions.java), [FunctionUtil.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/util/FunctionUtil.java).
+- [MapTool.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/MapTool.java), [MapToolClient.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/MapToolClient.java), [MapToolFrame.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/MapToolFrame.java), [MapToolVariableResolver.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/MapToolVariableResolver.java), [ClientHandshake.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ClientHandshake.java).
+- [MacroButton.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/macrobuttons/buttons/MacroButton.java), [MacroButtonProperties.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/MacroButtonProperties.java), [RunTokenMacroMacro.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/macro/impl/RunTokenMacroMacro.java), [HTMLFrameFactory.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/htmlframe/HTMLFrameFactory.java).
 
 ## Persistent session lifecycle
 

@@ -28,10 +28,11 @@ Established decisions and design rationale. Mandatory development constraints re
 - `third_party/maptool/1.18.9` contains the unmodified upstream protobuf
   schemas, the upstream license, schema hashes and provenance record.
 
-The client uses MapTool's standard framed TCP protocol directly. It does not
-load or launch the MapTool JAR, initialize its graphical interface, or request
-image assets. Campaign state is held in memory; there is no database or
-persistent cache.
+The current C# implementation uses MapTool's standard framed TCP protocol
+directly, without loading the MapTool JAR, initializing its graphical
+interface, or requesting image assets. Campaign state is held in memory;
+there is no database or persistent cache. The execution runtime remains an
+architectural decision for the next implementation checkpoint.
 
 The headless MapTool client maintains authenticated persistent connections,
 monitors incoming events, caches the working campaign and token state, performs
@@ -108,6 +109,34 @@ without adding those semantics to the generic protocol library.
 - Use AI for judgement, tactics, narrative and interpretation.
 
 Use existing framework operations where supported. Keep rules providers, procedural skills, campaign memory and AI orchestration independently accessible. See the [framework-first roadmap](ROADMAP.md#framework-first-mechanical-execution) for prospective workflows.
+
+### Native Client Functionality Preservation
+
+The headless client adapts existing MapTool client functionality for operation
+without a graphical interface. It should reuse native MapTool client behaviour,
+protocol operations, macro execution and framework integrations wherever
+possible. Functionality that MapTool or its installed frameworks already
+provide must remain with those native implementations.
+
+Where graphical interaction is normally required, the headless client should
+reproduce the underlying client-side state and operations programmatically.
+Examples include maintaining an independent token selection, establishing the
+appropriate map and macro execution context, and invoking the native macro
+interpreter. The objective is functional equivalence with a normal MapTool GM
+client for supported operations.
+
+Execution context belongs to the headless GM client. It must establish and
+verify that context immediately before execution, independently of the human
+GM's GUI selection. Native MapTool and the installed framework remain
+responsible for macro interpretation, mechanics and their resulting chat and
+campaign operations. Preserve the existing protocol client, authoritative
+state reconciliation and human approval mechanisms.
+
+The owner accepted this direction following the Milestone 7.2 Phase A
+investigation. The smallest viable runtime integration and its deployment are
+subject to the next implementation checkpoint. See [native headless execution
+context](PROTOCOL.md#native-headless-execution-context-investigation) for the
+confirmed native dependencies and candidate approaches.
 
 ## Human authority and incremental development
 

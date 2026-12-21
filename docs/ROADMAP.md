@@ -27,15 +27,15 @@ Each stage should provide independently useful functionality.
 
 The natural development direction, subject to separate owner approval, is:
 
-1. Macro discovery.
-2. Macro inspection.
-3. Macro execution and authoritative verification.
+1. Macro discovery and inspection (implemented and owner-validated in 7.1).
+2. Native headless execution context and runtime integration investigation (7.2).
+3. Macro execution and authoritative verification, following owner approval of the implementation approach.
 4. Additional focused queries and operations as requirements emerge.
 5. Capability discovery and registry.
 6. Reusable AI skills and specialized integrations.
 
-These are roadmap priorities and do not authorize implementation. The next
-implementation milestone has not been approved.
+These are roadmap priorities. The 7.2 investigation is approved, and macro
+execution implementation remains subject to the next owner checkpoint.
 
 The headless client implements operations and maintains the working campaign
 state needed for efficient interaction. Interfaces expose these capabilities.
@@ -236,10 +236,21 @@ Prefer invoking existing MapTool/framework operations over duplicating their mec
 Future framework-first workflows may discover available token macros, inspect
 relevant metadata, determine execution contexts and required inputs, execute
 appropriate existing macros, observe resulting chat and mechanical changes,
-and reconcile authoritative state when needed. Macro discovery does not prove
-remote execution is supported: investigate native execution semantics,
-dependencies and limitations before implementation. Avoid direct property
+and reconcile authoritative state when needed. Native peer macro execution is
+available, and the exact invocation context, dependencies and outcome
+evidence require further validation before implementation. Avoid direct property
 manipulation when an appropriate framework operation exists.
+
+The [native client functionality preservation decision](ARCHITECTURE.md#native-client-functionality-preservation)
+establishes independent programmatic map, selection and macro context as the
+direction for supported GM operations. The current investigation identified a
+client-local native selection model and client-runtime macro interpreter.
+Future work should adapt the smallest necessary native runtime services,
+preserve existing framework execution and reconcile the resulting protocol
+events. Establish a harmless proof of concept using the headless client's own
+GM execution context before extending to interactive or combat workflows.
+The runtime integration and process/connection boundaries remain subject to
+owner approval. See [native headless execution context](PROTOCOL.md#native-headless-execution-context-investigation).
 
 ## MCP Integration
 
