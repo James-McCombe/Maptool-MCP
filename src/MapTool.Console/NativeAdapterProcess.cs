@@ -117,6 +117,9 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     public Task<JsonElement> GetCurrentMapAsync(CancellationToken cancellationToken)
         => RequestAsync("get_current_map", null, cancellationToken);
 
+    public Task<JsonElement> ListMacrosAsync(string scope, CancellationToken cancellationToken)
+        => RequestAsync("list_macros", new { scope }, cancellationToken);
+
     public Task<JsonElement> SetCurrentMapAsync(string mapId, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mapId);

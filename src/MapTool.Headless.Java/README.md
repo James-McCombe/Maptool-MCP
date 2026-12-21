@@ -81,3 +81,9 @@ a map ID and token ID, or shutdown. Each result and native
 event is printed as JSON. The adapter remains connected between requests.
 The existing C# standalone commands require --legacy-protocol as their
 first argument during the transition.
+
+Use `list_macros all`, `list_macros campaign`, `list_macros gm`,
+`list_macros token`, `list_macros library` or `list_macros context` to
+enumerate native macro metadata. The context scope includes selected tokens
+from the adapter's own map context, campaign/GM buttons and library-token
+candidates. See [scope and runtime coverage](../../docs/PROTOCOL.md#native-macro-enumeration-ipc-72g1).

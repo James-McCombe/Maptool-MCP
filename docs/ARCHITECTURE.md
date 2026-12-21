@@ -227,3 +227,23 @@ uses the native Zone identity without constructing a ZoneRenderer or sending
 player map-readiness messages. The adapter's GM-only selection path uses a
 small pinned source overlay to avoid a renderer-dependent visibility check
 when native ownership already guarantees selection eligibility.
+
+## Native macro inventory (7.2g.1)
+
+Java reads macro buttons directly from the synchronized native Campaign and
+Token models on the EDT, under the existing reconciliation and GM-session
+guards. The inventory includes campaign and GM panel definitions, token
+buttons on all maps, and library-token candidates. The context scope uses
+the current map and native selection maintained by the adapter. It includes
+campaign and GM buttons, selected-token buttons, and library-token candidates.
+The response preserves token ownership, native lookup indexes and button IDs,
+including duplicate labels. It omits macro source text and includes explicit
+coverage information for unavailable runtime sources.
+
+Selection identifies candidate buttons for a future invocation. An actual
+macro invocation also requires a resolver context token, macro location,
+trust and runtime dependencies. Global preferences, add-on and built-in
+library scripts, and dynamically defined functions are outside the current
+native startup coverage. Enumeration uses neither library initialization
+nor parser execution. C# forwards requests and returns correlated JSON
+through the existing persistent IPC channel.

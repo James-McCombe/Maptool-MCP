@@ -46,7 +46,7 @@ $vm = @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-DMAPTOOL_DATADI
 if ($Action -eq 'Test') {
     & $java @vm net.rptools.maptool.headless.StageOneTests
     if ($LASTEXITCODE -ne 0) { throw "Java unit tests failed with exit code $LASTEXITCODE" }
-    foreach ($scenario in @('unknown', 'malformed', 'selection')) {
+    foreach ($scenario in @('unknown', 'malformed', 'selection', 'macros')) {
         & $java @vm net.rptools.maptool.headless.StageOneTests $scenario
         if ($LASTEXITCODE -ne 0) { throw "Java scenario failed: $scenario" }
     }

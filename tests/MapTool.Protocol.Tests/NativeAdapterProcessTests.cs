@@ -19,6 +19,40 @@ public class NativeAdapterProcessTests
     }
 
     [TestMethod]
+    public async Task MacroEnumerationUsesScopeAndPreservesSessionAfterRejection()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var adapter = new NativeAdapterProcess(Fixture("""
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            while ($line = [Console]::ReadLine()) {
+              $request = $line | ConvertFrom-Json
+              $response = @{id=$request.id;success=$true;result=@{connected=$true}}
+              if ($request.operation -eq 'list_macros') {
+                if ($request.parameters.scope -eq 'context') {
+                  $response.result = @{scope='context';macros=@(@{category='token';index=9;label='Attack';selected=$true})}
+                } else {
+                  $response = @{id=$request.id;success=$false;error=@{code='invalid_request'}}
+                }
+              }
+              [Console]::WriteLine(($response | ConvertTo-Json -Compress -Depth 5))
+              if ($request.operation -eq 'shutdown') { break }
+            }
+            """));
+        await adapter.Ready.WaitAsync(deadline.Token);
+        var response = await adapter.ListMacrosAsync("context", deadline.Token);
+        Assert.IsTrue(response.GetProperty("success").GetBoolean());
+        var result = response.GetProperty("result");
+        Assert.AreEqual("context", result.GetProperty("scope").GetString());
+        Assert.AreEqual(9, result.GetProperty("macros")[0].GetProperty("index").GetInt32());
+        var rejected = await adapter.ListMacrosAsync("invalid", deadline.Token);
+        Assert.IsFalse(rejected.GetProperty("success").GetBoolean());
+        Assert.AreEqual("invalid_request", rejected.GetProperty("error").GetProperty("code").GetString());
+        Assert.IsTrue((await adapter.RequestAsync("get_status", null, deadline.Token))
+            .GetProperty("result").GetProperty("connected").GetBoolean());
+        await adapter.ShutdownAsync(deadline.Token);
+    }
+
+    [TestMethod]
     public async Task SelectionRequestsUseExistingCorrelationAndEvents()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));

@@ -1,5 +1,29 @@
 # Milestone history and validation
 
+## Milestone 7.2g.1 - Native macro enumeration
+
+Added GM-only `list_macros` IPC and C# console support for campaign, GM,
+token, library-token and selection-context inventories. Native getters run
+on the existing EDT with campaign reconciliation guards. Metadata preserves
+native identities and duplicate labels without returning command source.
+Global preferences, add-on and built-in scripts, dynamic functions and
+actual invocation context remain unavailable. See [protocol findings](docs/PROTOCOL.md#native-macro-enumeration-ipc-72g1).
+
+The native Java regression suite, including enumeration scopes, duplicate
+labels, distinct lookup and button indexes, empty campaign, invalid request,
+and full synthetic campaign DTO/selection preservation, passed. All 405 C#
+tests passed with zero failures or skips. The Release build succeeded with
+zero warnings and errors. The original JAR retained the pinned SHA-256.
+
+Live read-only validation used a single persistent GM connection to the
+PF2E development campaign. Enumeration returned 1 campaign button, 50 GM
+buttons and 164 ordinary token buttons, with zero library-token buttons.
+The empty-selection context returned 51 entries and a selected-token context
+returned 79. Repeated inventory, campaign and map summaries and adapter
+selection matched the baseline. The owner confirmed the human GM map and
+selection remained unchanged. Connected status and graceful disconnection
+were verified. No macro was executed or campaign mutation performed.
+
 ## Milestone 7.2f - Native map and token selection
 
 Added a Java-owned current map and native per-zone SelectionModel, with

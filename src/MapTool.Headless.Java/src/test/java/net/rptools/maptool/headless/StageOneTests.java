@@ -47,6 +47,7 @@ public final class StageOneTests {
             rejects(() -> NativeAdapter.execute(client, "unknown", parameters));
             if (args.length == 0) eventTests(client);
             else if (args[0].equals("selection")) { selectionTests(client); System.out.println("PASS native selection"); }
+            else if (args[0].equals("macros")) { macroTests(client); System.out.println("PASS native macro enumeration"); }
             else terminalEventTest(client, args[0]);
             check(Window.getWindows().length == 0, "no windows");
         } finally {
@@ -55,6 +56,92 @@ public final class StageOneTests {
         check(client.getState() == MapToolClient.State.Closed, "closed state");
         check(!client.getConnection().isAlive(), "closed transport");
         System.out.println("PASS configuration, native initialization, campaign dispatch, no windows, shutdown");
+    }
+
+    private static void macroTests(MapToolClient client) throws Exception {
+        EventQueue.invokeAndWait(() -> {
+            client.getPlayer().setRole(net.rptools.maptool.model.player.Player.Role.GM);
+            var campaign = new Campaign();
+            var button = MacroButtonPropertiesDto.newBuilder().setMacroId("fixture-id")
+                    .setIndex(4).setLabel("Duplicate").setGroup("Actions")
+                    .setCommand("[abort(0)]").setAutoExecute(true).build();
+            campaign.setMacroButtonPropertiesArray(java.util.List.of(MacroButtonProperties.fromDto(button)));
+            campaign.setGmMacroButtonPropertiesArray(java.util.List.of(MacroButtonProperties.fromDto(button)));
+            var zone = new Zone();
+            zone.setName("Fixture map");
+            zone.setGrid(new SquareGrid());
+            zone.setBackgroundPaint(new DrawableColorPaint(0));
+            var token = new Token();
+            token.setName("Selected");
+            token.getMacroPropertiesMap(false).put(9, MacroButtonProperties.fromDto(button));
+            token.getMacroPropertiesMap(false).put(10, MacroButtonProperties.fromDto(button));
+            zone.putToken(token);
+            var other = new Token();
+            other.setName("Unselected");
+            other.getMacroPropertiesMap(false).put(4, MacroButtonProperties.fromDto(button));
+            zone.putToken(other);
+            campaign.putZone(zone);
+            var libraryZone = new Zone();
+            libraryZone.setName("Library map");
+            libraryZone.setGrid(new SquareGrid());
+            libraryZone.setBackgroundPaint(new DrawableColorPaint(0));
+            var library = new Token();
+            library.setName("Lib:Fixture");
+            library.getMacroPropertiesMap(false).put(4, MacroButtonProperties.fromDto(button));
+            libraryZone.putToken(library);
+            campaign.putZone(libraryZone);
+            client.setCampaign(campaign);
+            var params = new com.google.gson.JsonObject();
+            params.addProperty("mapId", zone.getId().toString());
+            NativeAdapter.execute(client, "set_current_map", params);
+            var ids = new com.google.gson.JsonArray();
+            ids.add(token.getId().toString());
+            params.add("tokenIds", ids);
+            NativeAdapter.execute(client, "select_tokens", params);
+            var baseline = campaign.toDto();
+            var selection = NativeAdapter.selection.state();
+            var gson = new com.google.gson.Gson();
+            var counts = Map.of("all", 6, "context", 5, "campaign", 1, "gm", 1, "token", 4, "library", 1);
+            for (var scope : counts.entrySet()) {
+                var query = new com.google.gson.JsonObject();
+                query.addProperty("scope", scope.getKey());
+                var result = gson.toJsonTree(NativeAdapter.execute(client, "list_macros", query)).getAsJsonObject();
+                var macros = result.getAsJsonArray("macros");
+                check(macros.size() == scope.getValue(), "scope " + scope.getKey());
+                check(macros.asList().stream().noneMatch(m -> m.getAsJsonObject().has("command")), "metadata only");
+                if (scope.getKey().equals("context")) {
+                    check(macros.asList().stream().anyMatch(m -> m.getAsJsonObject().get("index").getAsInt() == 9
+                            && m.getAsJsonObject().get("buttonIndex").getAsInt() == 4
+                            && m.getAsJsonObject().get("selected").getAsBoolean()), "native lookup key and selection");
+                }
+            }
+            rejects(() -> NativeAdapter.execute(client, "list_macros", new com.google.gson.JsonObject()));
+            var invalid = new com.google.gson.JsonObject();
+            invalid.addProperty("scope", "invalid");
+            rejects(() -> NativeAdapter.execute(client, "list_macros", invalid));
+            invalid.addProperty("scope", 1);
+            rejects(() -> NativeAdapter.execute(client, "list_macros", invalid));
+            check(baseline.equals(campaign.toDto()), "campaign preserved");
+            check(selection.equals(NativeAdapter.selection.state()), "selection preserved");
+            client.setCampaign(new Campaign());
+            var query = new com.google.gson.JsonObject();
+            query.addProperty("scope", "all");
+            check(gson.toJsonTree(NativeAdapter.execute(client, "list_macros", query)).getAsJsonObject()
+                    .getAsJsonArray("macros").isEmpty(), "empty campaign");
+        });
+        // Exercise the native inbound macro event against the same queried model.
+        var handler = new ClientMessageHandler(client);
+        var updated = MacroButtonPropertiesDto.newBuilder().setIndex(15).setLabel("Updated").build();
+        receive(handler, Message.newBuilder().setUpdateCampaignMacrosMsg(
+                UpdateCampaignMacrosMsg.newBuilder().addMacros(updated)));
+        EventQueue.invokeAndWait(() -> {
+            var query = new com.google.gson.JsonObject();
+            query.addProperty("scope", "campaign");
+            var result = new com.google.gson.Gson().toJsonTree(NativeAdapter.execute(client, "list_macros", query))
+                    .getAsJsonObject().getAsJsonArray("macros");
+            check(result.size() == 1 && result.get(0).getAsJsonObject().get("label").getAsString().equals("Updated"),
+                    "inbound macro update visible in enumeration");
+        });
     }
 
     private static void selectionTests(MapToolClient client) throws Exception {

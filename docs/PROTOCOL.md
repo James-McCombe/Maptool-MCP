@@ -10,6 +10,7 @@ Established behaviour and limitations for MapTool 1.18.9. See [supported version
 - [Persistent session lifecycle](#persistent-session-lifecycle)
 - [Token targeting and macro discovery](#token-targeting-and-macro-discovery)
 - [Native macro execution investigation](#native-macro-execution-investigation)
+- [Native macro enumeration IPC (7.2g.1)](#native-macro-enumeration-ipc-72g1)
 - [Native headless execution context investigation](#native-headless-execution-context-investigation)
 - [Map reconciliation](#map-reconciliation)
 - [Token mutations](#token-mutations)
@@ -1132,3 +1133,64 @@ latter requires rendering and GUI resources. The adapter instead binds the
 native SelectionModel to the authoritative current Zone. There is no native
 selection wire message. See the pinned selection sources linked above and
 [the investigation](HEADLESS-RUNTIME-INVESTIGATION.md).
+
+## Native macro enumeration IPC (7.2g.1)
+
+`list_macros` accepts a required string `scope` parameter. The response
+contains `scope`, `context` (mapId and tokenIds), `macros` and `coverage`.
+
+| Scope | Included native macro buttons |
+| --- | --- |
+| all | Campaign, GM and all token buttons across maps |
+| campaign | Campaign panel |
+| gm | GM panel |
+| token | All token buttons, including library tokens |
+| library | Buttons on tokens with nonempty `Lib:` names, across maps |
+| context | Campaign, GM, selected-token and library-token buttons |
+
+Each entry includes category (`campaign`, `gm`, `token`, or `library`),
+mapId, tokenId, tokenName, selected, index, buttonIndex, id, label, group,
+sortBy, autoExecute, applyToTokens, allowPlayerEdits and includeLabel.
+Non-token identities are empty strings. Token index is the native map key;
+buttonIndex is the index stored in the definition. Duplicate labels and
+empty native IDs are preserved. Invalid or missing scopes return
+`invalid_request`. Reconciliation or a non-GM session returns
+`state_unavailable`.
+
+Pinned MapTool 1.18.9 source and JAR inspection confirms that
+`Campaign.getMacroButtonPropertiesArray`,
+`Campaign.getGmMacroButtonPropertiesArray` and
+`Token.getMacroPropertiesMap(false)` expose native definitions without a
+renderer. The token getter can migrate obsolete local macro maps, but
+network `Token.fromDto` constructs modern macro properties directly.
+`MacroButtonProperties.toDto` copies fields for detached metadata extraction.
+The existing native campaign and token update events refresh these same
+collections. The query sends no protocol messages and uses no parser calls.
+
+Framework macros can be ordinary panel/token buttons, library-token macros,
+add-on scripts or dynamically registered functions. `LibraryTokenManager`
+finds `Lib:` names across maps and `LibraryToken.getMTScriptMacroInfo` resolves
+named macros and unknown-macro fallback. The inventory reports library-token
+candidates, including duplicates, without resolving namespace precedence.
+`LibraryManager` manages token, add-on and built-in libraries, while
+`AddOnLibrary` resolves public and private script names. Initializing these
+services can introduce runtime dependencies and event handlers. Their scripts
+and dynamically registered functions are unavailable in the current startup.
+Global buttons use `MacroButtonPrefs` backed by user preferences, which are
+excluded from the isolated inventory. The coverage object explicitly reports
+these limitations. A zero count of library-token buttons does not establish
+that the framework has no library scripts.
+
+`MapToolLineParser.runMacro` resolves `@token` using the resolver context
+token, and campaign/GM/global labels through their respective definitions.
+`MacroLocation` handles `@this`, libraries and URI sources. Selection alone
+cannot establish actual callable availability or macro arguments, trust,
+common-button grouping or required runtime services. The context scope is
+therefore an inventory of candidate definitions relevant to the adapter's
+selection. Execution context is reported as unestablished.
+
+Pinned source references:
+
+- [Campaign.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Campaign.java), [Token.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java), [MacroButtonProperties.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/MacroButtonProperties.java).
+- [LibraryTokenManager.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/library/token/LibraryTokenManager.java), [LibraryManager.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/library/LibraryManager.java), [AddOnLibrary.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/library/addon/AddOnLibrary.java).
+- [MapToolLineParser.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/MapToolLineParser.java), [MacroLocation.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/macro/MacroLocation.java), [MacroButtonPrefs.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/macrobuttons/buttons/MacroButtonPrefs.java).
