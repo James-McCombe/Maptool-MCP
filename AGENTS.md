@@ -30,10 +30,19 @@
 - Avoid speculative abstractions, unused infrastructure, and unnecessary defensive code.
 - Stop for owner review at the requested milestone boundary.
 - Raise significant architectural uncertainties rather than silently deciding them.
+- Continue through related authorized tasks without routine owner approval. Pause for
+  significant architectural decisions, unexpected risks, or work outside the authorized
+  scope.
 
 ## Discovery and implementation
 
+- Read only documentation and source files relevant to the active task. Avoid
+  repository-wide reviews for isolated changes.
 - Reuse previously established protocol knowledge and upstream findings; avoid repeating completed investigations.
+- Do not repeat upstream source investigations unless existing findings are insufficient,
+  outdated, or contradicted by new evidence.
+- Record reusable technical findings in the appropriate project documentation, including
+  relevant source files, classes, methods, and dependencies.
 - Combine targeted discovery with implementation when native behaviour is sufficiently understood.
 - Reserve dedicated discovery steps for unfamiliar subsystems, significant uncertainty, or high-risk changes.
 - Escalate unexpected findings to the owner when they materially affect the approved implementation.
@@ -89,9 +98,13 @@
 - Add meaningful automated tests for new behaviour.
 - Cover relevant success, failure, cancellation, boundary, and preservation scenarios.
 - Maintain existing regression coverage.
-- During individual implementation steps, run new tests and regression tests covering affected and interrelated functionality.
+- After incremental implementation changes, run new tests and tests directly affected by
+  the change. Run related regression tests when existing functionality may be affected.
 - Run the complete regression suite at major child milestone boundaries, such as 4.1, 4.2, and 4.3, and at major milestone boundaries.
-- Run broader or complete regression testing when changes affect shared infrastructure or have uncertain cross-system impacts.
+- Run full regression suites at major integration milestones, before releases, after
+  changes to shared infrastructure, or when impact is uncertain. Do not automatically run
+  complete Java and C# regression suites after every increment.
+- Documentation-only changes do not require application regression tests.
 - Require successful compilation and `git diff --check`.
 - Do not reduce the quality or coverage of newly implemented functionality.
 - Distinguish targeted test results from full regression results in reports.
@@ -141,6 +154,8 @@
 - Update documentation when implemented behaviour changes.
 - Do not describe proposed capabilities as implemented.
 - Do not duplicate the entire backlog into other documents.
+- Record durable technical findings in the appropriate project documentation. Avoid
+  duplicating detailed implementation reports across multiple files.
 
 ## Git workflow
 
@@ -151,6 +166,18 @@
 - Do not commit, push, tag, or create branches without explicit owner authorization.
 - Exclude credentials, local configuration, personal campaigns, assets, and generated artifacts.
 - Keep commits focused on logically related changes.
+- Preserve incremental implementation and use logically separated commits for related
+  authorized tasks.
+
+## Command output and reporting
+
+- Prefer concise build and test output. Inspect detailed logs when failures or unexpected
+  warnings occur.
+- Avoid repeatedly retrieving unchanged command output or repository state.
+- Use deterministic scripts and existing tooling for routine operations.
+- Keep milestone reports concise. Report changed functionality, validation results,
+  limitations, and commit identifiers.
+- Keep macro execution and campaign mutations as separate authorization boundaries.
 
 ## Owner review
 
@@ -163,5 +190,6 @@ At milestone completion, report:
 - Known limitations and risks.
 - Assumptions and decisions made without explicit guidance.
 - Remaining work and final Git status.
+- Commit identifiers for commits made during the milestone.
 
 Stop for owner review when requested.
