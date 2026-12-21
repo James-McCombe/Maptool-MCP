@@ -1,4 +1,43 @@
 # Milestone history and validation
+
+## Milestone 7.2d — Persistent native runtime and C#/Java integration
+
+The console now defaults to the Java-owned persistent GM session. Added
+an asynchronous NDJSON process boundary with correlated requests, native
+read-only queries, readiness and event delivery, and graceful shutdown.
+The existing C# protocol implementation is available via explicit legacy
+mode. The native overlay, original JAR, and Stage 1 entry point are retained.
+Incremental map/token updates and macro execution remain deferred.
+
+Final validation passed the five focused C# IPC tests and all 402 C#
+regression tests, with zero failures or skips. Release build succeeded
+with zero warnings and errors. Java focused native initialization, query
+and lifecycle tests passed. Read-only development validation confirmed
+the native GM role, one map and five token summaries, two heartbeat events
+during a 45-second observation, a single Java-owned TCP connection, and
+clean process exit and TCP disconnection. The original application JAR
+retains its pinned SHA-256 hash.
+
+## Milestone 7.2c — Stage 1 native headless GM runtime (owner review)
+
+Added a separate Java 21 adapter in `src/MapTool.Headless.Java` using the
+existing pinned MapTool 1.18.9 JAR and installed dependencies. A targeted
+source patch overlays only the native classes needed to bypass graphical
+startup, authenticate, initialize the native campaign and close the session.
+The original JAR remains byte-for-byte identical. C# implementation is unchanged.
+
+Read-only development validation received GM authorization, confirmed the
+server roster role, and received the same campaign, map and five token IDs
+as the C# snapshot. Strict Java headless mode reported zero top-level windows.
+The 45-second observation produced two native heartbeat submissions and two
+outbound frame completions. Process exit and TCP disconnection were verified. No campaign mutations or macros were authorized or invoked.
+Release C# build succeeded with zero warnings and errors. Full regression
+passed 397 tests with zero failures or skips. Java focused tests covered
+configuration, native initialization, initial campaign dispatch, absent
+windows, shutdown, cancellation and native authentication rejection.
+See the [Stage 1 results](docs/HEADLESS-RUNTIME-INVESTIGATION.md#stage-1-native-gm-runtime)
+for the remaining runtime boundaries.
+
 ## Milestone 7.2b — Headless runtime and native interaction investigation
 
 The pinned Java source and application bytecode establish native pre-render

@@ -11,6 +11,9 @@ if (args.Length == 1 && args[0] is "--help" or "-h")
     PrintUsage();
     return 0;
 }
+if (args.FirstOrDefault() != "--legacy-protocol")
+    return await NativeConsole.RunAsync(args.Where(arg => arg != "--interactive").ToArray());
+args = args.Skip(1).ToArray();
 var snapshotTimeoutSeconds = 30;
 const int MiB = 1024 * 1024;
 var compressedLimitMiB = MapToolMessageLimits.DefaultCompressedBytes / MiB;
@@ -426,8 +429,9 @@ catch (Exception e)
 finally { Console.CancelKeyPress -= cancelHandler; }
 
 static void PrintUsage() => Console.Error.WriteLine(
-    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name> [--interactive | --watch | ...existing modes...]\n" +
-    "Set MAPTOOL_GM_PASSWORD in the process environment or enter the GM password interactively. Snapshot mode is default; --auth-only preserves authentication mode; --watch monitors supported changes; mutation modes request confirmation then verify authoritative server state.");
+    "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name>\n" +
+    "Native runtime is the default; use --legacy-protocol as the first argument for previous standalone C# commands.\n" +
+    "Native mode requires MAPTOOL_GM_PASSWORD and a built Java adapter. Legacy mode supports masked password input, snapshots, --auth-only, --watch, and confirmed mutations.");
 
 static string ReadPassword(CancellationToken cancellationToken)
 {

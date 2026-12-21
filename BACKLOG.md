@@ -156,7 +156,12 @@ The persistent bidirectional session and distinction between movement previews a
 - [x] Phase A: investigate GUI macro execution, native peer execution messages, runtime context, framework dependencies and available outcome evidence.
 - [x] Owner accepted Phase A and approved the [native client functionality preservation decision](docs/ARCHITECTURE.md#native-client-functionality-preservation).
 - [x] Investigate native client-local selection, current map, macro ownership, execution context, interpreter and runtime reuse. Confirmed `SelectionModel` and native selection functions; the existing interpreter and client startup also depend on the renderer, frame and runtime services.
-- [ ] Owner checkpoint to approve the smallest runtime integration approach. See [native headless execution context investigation](docs/PROTOCOL.md#native-headless-execution-context-investigation).
+- [x] Owner approved Stage 1 of the separate native Java runtime proof of concept. See [native headless execution context investigation](docs/PROTOCOL.md#native-headless-execution-context-investigation).
+- [x] Stage 1: initialize the pinned native runtime in an independent, display-free GM process and receive the initial campaign; validate the bounded read-only connection and shutdown against the development server. See [Stage 1 results](docs/HEADLESS-RUNTIME-INVESTIGATION.md#stage-1-native-gm-runtime).
+- [x] Stage 1 owner review approved persistent C#/Java integration (7.2d).
+- [x] 7.2d: persistent Java process, correlated NDJSON, read-only native queries, asynchronous event delivery and single-connection live validation.
+- [ ] 7.2d owner review: persistent process, JSON IPC, native read-only queries and event delivery.
+- [ ] Approve native incremental event adaptation, map context and selection work.
 - [ ] Implement and test an authorized harmless macro in an independent native GM execution context, verifying token selection, native output and independence from the human GM's selection. Test macro creation/modification requires owner authorization.
 - [ ] Execution API, authorization, result handling, console and further live validation remain pending an approved implementation design. See [Phase A](docs/PROTOCOL.md#native-macro-execution-investigation).
 

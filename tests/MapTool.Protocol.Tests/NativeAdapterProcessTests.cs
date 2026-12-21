@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using MapTool.ConsoleApp;
+
+namespace MapTool.Protocol.Tests;
+
+[TestClass]
+public class NativeAdapterProcessTests
+{
+    private static ProcessStartInfo Fixture(string body)
+    {
+        var start = new ProcessStartInfo("powershell.exe");
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-EncodedCommand");
+        start.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(body)));
+        return start;
+    }
+
+    [TestMethod]
+    public async Task CorrelatesConcurrentAndSequentialRequestsAndDeliversEvents()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var events = new List<string>();
+        await using var adapter = new NativeAdapterProcess(Fixture("""
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            $first = [Console]::ReadLine() | ConvertFrom-Json
+            $second = [Console]::ReadLine() | ConvertFrom-Json
+            [Console]::WriteLine('{"event":"heartbeat","data":{},"version":1}')
+            foreach ($request in @($second, $first)) {
+              [Console]::WriteLine((@{id=$request.id;success=$true;result=@{operation=$request.operation}} | ConvertTo-Json -Compress))
+            }
+            while ($line = [Console]::ReadLine()) {
+              $request = $line | ConvertFrom-Json
+              [Console]::WriteLine((@{id=$request.id;success=$true;result=@{operation=$request.operation}} | ConvertTo-Json -Compress))
+              if ($request.operation -eq 'shutdown') { break }
+            }
+            """), e => events.Add(e.GetProperty("event").GetString()!));
+        await adapter.Ready.WaitAsync(deadline.Token);
+        var first = adapter.RequestAsync("get_status", null, deadline.Token);
+        var second = adapter.RequestAsync("list_maps", null, deadline.Token);
+        Assert.AreEqual("get_status", (await first).GetProperty("result").GetProperty("operation").GetString());
+        Assert.AreEqual("list_maps", (await second).GetProperty("result").GetProperty("operation").GetString());
+        var third = await adapter.RequestAsync("get_campaign_info", null, deadline.Token);
+        Assert.AreEqual("get_campaign_info", third.GetProperty("result").GetProperty("operation").GetString());
+        await adapter.ShutdownAsync(deadline.Token);
+        CollectionAssert.AreEqual(new[] { "ready", "heartbeat" }, events);
+    }
+
+    [TestMethod]
+    public async Task MalformedResponseFailsPendingRequest()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var adapter = new NativeAdapterProcess(Fixture("""
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('not-json')
+            """));
+        await adapter.Ready.WaitAsync(deadline.Token);
+        await Assert.ThrowsAsync<JsonException>(() => adapter.RequestAsync("get_status", null, deadline.Token));
+    }
+
+    [TestMethod]
+    public async Task UnexpectedExitFailsReadiness()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var adapter = new NativeAdapterProcess(Fixture("exit 1"));
+        await Assert.ThrowsExactlyAsync<IOException>(() => adapter.Ready.WaitAsync(deadline.Token));
+    }
+
+    [TestMethod]
+    public async Task UnexpectedExitFailsPendingRequest()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var adapter = new NativeAdapterProcess(Fixture("""
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            $null = [Console]::ReadLine()
+            exit 1
+            """));
+        await adapter.Ready.WaitAsync(deadline.Token);
+        await Assert.ThrowsExactlyAsync<IOException>(() => adapter.RequestAsync("get_status", null, deadline.Token));
+    }
+
+    [TestMethod]
+    public async Task CancelledRequestDoesNotCorruptLaterResponse()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cancelled = new CancellationTokenSource();
+        await using var adapter = new NativeAdapterProcess(Fixture("""
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            $first = [Console]::ReadLine() | ConvertFrom-Json
+            [Console]::WriteLine('{"event":"received","data":{},"version":1}')
+            $second = [Console]::ReadLine() | ConvertFrom-Json
+            foreach ($request in @($first, $second)) {
+              [Console]::WriteLine((@{id=$request.id;success=$true;result=@{operation=$request.operation}} | ConvertTo-Json -Compress))
+            }
+            $shutdown = [Console]::ReadLine() | ConvertFrom-Json
+            [Console]::WriteLine((@{id=$shutdown.id;success=$true;result=@{}} | ConvertTo-Json -Compress))
+            """), e => { if (e.GetProperty("event").GetString() == "received") cancelled.Cancel(); });
+        await adapter.Ready.WaitAsync(deadline.Token);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => adapter.RequestAsync("list_maps", null, cancelled.Token));
+        var response = await adapter.RequestAsync("get_status", null, deadline.Token);
+        Assert.AreEqual("get_status", response.GetProperty("result").GetProperty("operation").GetString());
+        await adapter.ShutdownAsync(deadline.Token);
+    }
+}

@@ -1,0 +1,81 @@
+﻿// SPDX-License-Identifier: AGPL-3.0-or-later
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace MapTool.ConsoleApp;
+
+internal static class NativeConsole
+{
+    public static async Task<int> RunAsync(string[] args)
+    {
+        // The Stage 1 launcher builds the isolated overlay before running the console.
+        var root = Environment.GetEnvironmentVariable("MAPTOOL_REPO") ?? Directory.GetCurrentDirectory();
+        var javaHome = Environment.GetEnvironmentVariable("MAPTOOL_JAVA_HOME") ??
+            Environment.GetEnvironmentVariable("JAVA_HOME") ?? "";
+        var app = Environment.GetEnvironmentVariable("MAPTOOL_APP") ?? @"C:\Program Files\Maptool 1.18.9\app";
+        var build = Path.Combine(root, "artifacts", "native-headless");
+        var classes = Path.Combine(build, "classes");
+        var jar = Path.Combine(root, "MapTool-1.18.9.jar");
+        if (!Directory.Exists(classes) || !Directory.Exists(app) || !File.Exists(jar) ||
+            !File.Exists(Path.Combine(javaHome, "bin", "java.exe")))
+        {
+            Console.Error.WriteLine("Build the native adapter and configure MAPTOOL_JAVA_HOME, MAPTOOL_APP and MAPTOOL_REPO.");
+            return 2;
+        }
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MAPTOOL_GM_PASSWORD")))
+        {
+            Console.Error.WriteLine("MAPTOOL_GM_PASSWORD is required.");
+            return 2;
+        }
+        var data = Path.Combine(build, "session-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(data);
+        var start = new ProcessStartInfo(Path.Combine(javaHome, "bin", "java.exe"));
+        var classpath = string.Join(Path.PathSeparator, new[] { classes, jar }.Concat(
+            Directory.EnumerateFiles(app, "*.jar").Where(p => Path.GetFileName(p) != "MapTool.jar")));
+        foreach (var value in new[] { "-Djava.awt.headless=true", "-Dmaptool.stageOne=true",
+            "-DMAPTOOL_DATADIR=" + data, "-DMAPTOOL_LOGDIR=" + Path.Combine(data, "logs"),
+            "-cp", classpath, "net.rptools.maptool.headless.NativeAdapter" }.Concat(args))
+            start.ArgumentList.Add(value);
+
+        using var cancellation = new CancellationTokenSource();
+        ConsoleCancelEventHandler handler = (_, e) => { e.Cancel = true; cancellation.Cancel(); };
+        Console.CancelKeyPress += handler;
+        try
+        {
+            await using var adapter = new NativeAdapterProcess(start, e => Console.WriteLine(e.GetRawText()));
+            await adapter.Ready.WaitAsync(TimeSpan.FromMinutes(2), cancellation.Token);
+            Console.WriteLine("Commands: get_status, get_campaign_info, get_runtime_info, list_maps, list_tokens <mapId>, shutdown");
+            while (!cancellation.IsCancellationRequested)
+            {
+                var input = Task.Run(Console.ReadLine).WaitAsync(cancellation.Token);
+                if (await Task.WhenAny(input, adapter.Completion) == adapter.Completion)
+                    throw new IOException("Native runtime terminated unexpectedly.");
+                var line = await input;
+                if (line is null || line.Trim() == "shutdown") break;
+                var parts = line.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (parts.Length == 0) continue;
+                if (parts[0] is not ("get_status" or "get_campaign_info" or "get_runtime_info" or "list_maps" or "list_tokens") ||
+                    (parts[0] == "list_tokens" ? parts.Length != 2 : parts.Length != 1))
+                {
+                    Console.Error.WriteLine("Invalid command.");
+                    continue;
+                }
+                using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+                requestTimeout.CancelAfter(TimeSpan.FromSeconds(30));
+                var response = await adapter.RequestAsync(parts[0],
+                    parts.Length == 2 ? new { mapId = parts[1] } : null, requestTimeout.Token);
+                Console.WriteLine(response.GetRawText());
+            }
+            using var shutdownTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await adapter.ShutdownAsync(shutdownTimeout.Token);
+            return 0;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return 0; }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine("Native runtime failed: " + e.GetType().Name);
+            return 1;
+        }
+        finally { Console.CancelKeyPress -= handler; }
+    }
+}

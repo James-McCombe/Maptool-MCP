@@ -1,0 +1,293 @@
+--- a/net/rptools/maptool/client/AppPreferences.java
++++ b/net/rptools/maptool/client/AppPreferences.java
+@@ -31,7 +31,7 @@
+ /** Manages and persists user preferences for the application. */
+ public class AppPreferences {
+   private static final PreferenceStore store =
+-      new PreferenceStore(Preferences.userRoot().node(AppConstants.APP_NAME + "/prefs"));
++      new PreferenceStore(Preferences.userRoot().node(AppConstants.APP_NAME + (Boolean.getBoolean("maptool.stageOne") ? "/headless-stage-one/prefs" : "/prefs")));
+ 
+   public static final Preference<Boolean> fillSelectionBox =
+       store.defineBoolean("fillSelectionBox", true);
+--- a/net/rptools/maptool/client/MapTool.java
++++ b/net/rptools/maptool/client/MapTool.java
+@@ -181,6 +181,7 @@
+   @Nullable private static RemoteServerConfig remoteServerConfig = null;
+ 
+   static {
++    if (!Boolean.getBoolean("maptool.stageOne")) {
+     try {
+       var connections = DirectConnection.create("local");
+       var playerDB = new PersonalServerPlayerDatabase(new LocalPlayer());
+@@ -192,6 +193,15 @@
+     } catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
+       throw new RuntimeException("Unable to create default personal server", e);
+     }
++    }
++  }
++
++  public static void initializeStageOne(MapToolClient remoteClient) {
++    if (!Boolean.getBoolean("maptool.stageOne") || client != null) {
++      throw new IllegalStateException("Invalid Stage 1 initialization");
++    }
++    version = "1.18.9";
++    client = remoteClient;
+   }
+ 
+   public static Dimension getThumbnailSize() {
+--- a/net/rptools/maptool/server/ClientHandshake.java
++++ b/net/rptools/maptool/server/ClientHandshake.java
+@@ -169,6 +169,9 @@
+ 
+       if (msgType == MessageTypeCase.HANDSHAKE_RESPONSE_CODE_MSG) {
+         HandshakeResponseCodeMsg code = handshakeMsg.getHandshakeResponseCodeMsg();
++        if (Boolean.getBoolean("maptool.stageOne")) {
++          net.rptools.maptool.headless.StageOne.recordFailure("Authentication rejected: " + code.name());
++        }
+         String errorMessage;
+         if (code.equals(HandshakeResponseCodeMsg.INVALID_PASSWORD)) {
+           errorMessage = I18N.getText("Handshake.msg.incorrectPassword");
+@@ -237,6 +240,11 @@
+   }
+ 
+   private void handle(RequestPublicKeyMsg requestPublicKeyMsg) {
++    if (Boolean.getBoolean("maptool.stageOne")) {
++      net.rptools.maptool.headless.StageOne.recordFailure("Public key enrollment requires owner intervention");
++      future.completeExceptionally(new Failure("Public key enrollment requires owner intervention"));
++      return;
++    }
+     pin = requestPublicKeyMsg.getPin();
+     var publicKey = new PublicPrivateKeyStore().getKeys().join();
+     var publicKeyUploadBuilder = PublicKeyUploadMsg.newBuilder();
+@@ -336,6 +344,17 @@
+     client
+         .getPlayer()
+         .setRole(connectionSuccessfulMsg.getRoleDto() == RoleDto.GM ? Role.GM : Role.PLAYER);
++    // Stage 1 deliberately defers framework initialization, which can execute macros.
++    if (Boolean.getBoolean("maptool.stageOne")) {
++      if (!client.getPlayer().isGM()) {
++        net.rptools.maptool.headless.StageOne.recordFailure("Server did not grant GM role");
++        future.completeExceptionally(new Failure("Server did not grant GM role"));
++        return;
++      }
++      setCurrentState(State.Success);
++      future.complete(null);
++      return;
++    }
+     MapTool.getFrame()
+         .getToolbarPanel()
+         .getMapselect()
+--- a/net/rptools/maptool/client/MapToolConnection.java
++++ b/net/rptools/maptool/client/MapToolConnection.java
+@@ -40,6 +40,7 @@
+   private final LocalPlayer player;
+   private final Connection connection;
+   private final Handshake<Void> handshake;
++  private volatile boolean opened;
+   private final List<HandshakeCompletionObserver> onCompleted;
+ 
+   public MapToolConnection(Connection connection, LocalPlayer player, Handshake<Void> handshake) {
+@@ -57,6 +58,7 @@
+     if (handshake == null) {
+       // No handshake required. Transition immediately to connected.
+       connection.open();
++      opened = true;
+       for (final var callback : onCompleted) {
+         callback.onComplete(true);
+       }
+@@ -66,11 +68,20 @@
+             if (exception != null) {
+               // For client side only show the error message as its more likely to make sense
+               // for players, the exception is logged just in case more info is required
+-              log.warn(exception);
+-              MapTool.showError(exception.getMessage());
+-              connection.close();
++              if (Boolean.getBoolean("maptool.stageOne")) {
++                net.rptools.maptool.headless.StageOne.recordFailure("Authentication failed: " + exception.getClass().getSimpleName());
++              } else {
++                log.warn(exception);
++                MapTool.showError(exception.getMessage());
++              }
++              if (!Boolean.getBoolean("maptool.stageOne")) {
++                connection.close();
++              }
+               for (final var callback : onCompleted) {
+                 callback.onComplete(false);
++              }
++              if (Boolean.getBoolean("maptool.stageOne")) {
++                net.rptools.maptool.headless.StageOne.fail("Authentication failed");
+               }
+             } else {
+               for (final var callback : onCompleted) {
+@@ -81,6 +92,7 @@
+ 
+       // this triggers the handshake from the server side
+       connection.open();
++      opened = true;
+       handshake.startHandshake();
+     }
+   }
+@@ -102,7 +114,7 @@
+   }
+ 
+   public boolean isAlive() {
+-    return connection.isAlive();
++    return (!Boolean.getBoolean("maptool.stageOne") || opened) && connection.isAlive();
+   }
+ 
+   public void close() {
+--- a/net/rptools/maptool/client/MapToolClient.java
++++ b/net/rptools/maptool/client/MapToolClient.java
+@@ -76,7 +76,7 @@
+   private Campaign campaign;
+   private ServerPolicy serverPolicy;
+   private final ServerCommandClientImpl serverCommand;
+-  private State currentState = State.New;
++  private volatile State currentState = State.New;
+ 
+   private @Nullable ScheduledFuture<?> heartBeatHandle;
+ 
+@@ -105,7 +105,9 @@
+         (success) -> {
+           if (!success) {
+             // Failed handshake. Disconnect from the server, but treat it as unexpected.
+-            this.conn.close();
++            if (!Boolean.getBoolean("maptool.stageOne")) {
++              this.conn.close();
++            }
+             return;
+           }
+ 
+@@ -194,13 +196,20 @@
+         // Just in case the exception was somehow late in the handshake and we already started the
+         // server command.
+         serverCommand.stop();
++        if (Boolean.getBoolean("maptool.stageOne")) {
++          periodTaskExecutor.shutdownNow();
++        }
+         throw e;
+       }
+ 
+       var task = new HeartBeatTask(serverCommand, conn.getId());
+       heartBeatHandle =
+           periodTaskExecutor.scheduleAtFixedRate(
+-              task, HEARTBEAT_SECONDS, HEARTBEAT_SECONDS, TimeUnit.SECONDS);
++              () -> {
++                if (!Boolean.getBoolean("maptool.stageOne") || currentState == State.Connected) {
++                  task.run();
++                }
++              }, HEARTBEAT_SECONDS, HEARTBEAT_SECONDS, TimeUnit.SECONDS);
+     }
+   }
+ 
+@@ -216,6 +225,9 @@
+       }
+ 
+       playerList.clear();
++      if (Boolean.getBoolean("maptool.stageOne")) {
++        periodTaskExecutor.shutdownNow();
++      }
+     }
+   }
+ 
+@@ -302,6 +314,12 @@
+      *    error to the user, and start a new personal server with the current campaign.
+      */
+     var disconnectExpected = currentState == State.Closed;
++    if (Boolean.getBoolean("maptool.stageOne")) {
++      if (!disconnectExpected) {
++        net.rptools.maptool.headless.StageOne.fail("Unexpected server disconnect");
++      }
++      return;
++    }
+ 
+     if (!disconnectExpected) {
+       // Keep any local server campaign around in the new personal server.
+@@ -341,6 +359,9 @@
+     public void run() {
+       log.debug("HeartBeatTask(…, {})#run()", name);
+       serverCommand.heartbeat(name);
++      if (Boolean.getBoolean("maptool.stageOne")) {
++        net.rptools.maptool.headless.StageOne.heartbeat();
++      }
+     }
+   }
+ }
+--- a/net/rptools/maptool/client/ClientMessageHandler.java
++++ b/net/rptools/maptool/client/ClientMessageHandler.java
+@@ -103,6 +103,24 @@
+       var msgType = msg.getMessageTypeCase();
+       log.debug("{} got: {}", id, msgType);
+ 
++      if (Boolean.getBoolean("maptool.stageOne")) {
++        // Keep the original native handlers for the initial snapshot and roster.
++        // Other campaign events require later GUI/event adaptation. Stop rather than
++        // continue with potentially stale state or execute a peer macro.
++        switch (msgType) {
++          case SET_CAMPAIGN_MSG, PLAYER_CONNECTED_MSG, PLAYER_DISCONNECTED_MSG -> {}
++          case MESSAGE_MSG -> {
++            EventQueue.invokeLater(() -> net.rptools.maptool.headless.NativeAdapter.chat(msg.getMessageMsg().getMessage()));
++            return;
++          }
++          case SET_LIVE_TYPING_LABEL_MSG, MOVE_POINTER_MSG, HIDE_POINTER_MSG,
++              SHOW_POINTER_MSG, UPDATE_PLAYER_STATUS_MSG, HEARTBEAT_MSG -> { return; }
++          default -> {
++            net.rptools.maptool.headless.StageOne.fail("Unsupported Stage 1 event: " + msgType);
++            return;
++          }
++        }
++      }
+       switch (msgType) {
+         case UPDATE_MASK_TOPOLOGY_MSG -> handle(msg.getUpdateMaskTopologyMsg());
+         case BOOT_PLAYER_MSG -> handle(msg.getBootPlayerMsg());
+@@ -658,6 +672,16 @@
+   private void handle(SetCampaignMsg msg) {
+     EventQueue.invokeLater(
+         () -> {
++          if (Boolean.getBoolean("maptool.stageOne")) {
++            try {
++              client.setCampaign(Campaign.fromDto(msg.getCampaign()));
++              net.rptools.maptool.headless.StageOne.campaignReceived();
++              net.rptools.maptool.headless.NativeAdapter.campaignUpdated(client);
++            } catch (RuntimeException | LinkageError error) {
++              net.rptools.maptool.headless.StageOne.fail("Campaign initialization failed: " + error.getClass().getSimpleName());
++            }
++            return;
++          }
+           Campaign campaign = Campaign.fromDto(msg.getCampaign());
+           MapTool.setCampaign(campaign, null);
+ 
+@@ -794,6 +817,9 @@
+         () -> {
+           var player = Player.fromDto(msg.getPlayer());
+           client.removePlayer(player);
++          if (Boolean.getBoolean("maptool.stageOne")) {
++            return;
++          }
+ 
+           if (!player.equals(client.getPlayer())) {
+             MapTool.addLocalMessage(
+@@ -811,6 +837,9 @@
+         () -> {
+           var player = Player.fromDto(msg.getPlayer());
+           client.addPlayer(player);
++          if (Boolean.getBoolean("maptool.stageOne")) {
++            return;
++          }
+ 
+           if (!player.equals(client.getPlayer())) {
+             MapTool.addLocalMessage(
+--- a/net/rptools/maptool/model/Campaign.java
++++ b/net/rptools/maptool/model/Campaign.java
+@@ -54,9 +54,8 @@
+ 
+   private String name; // the name of the campaign, to be displayed in the MapToolFrame title bar
+ 
+-  private static ExportDialog exportDialog =
+-      ExportDialog
+-          .getInstance(); // this is the new export dialog (different name for upward compatibility)
++  private static ExportDialog exportDialog = Boolean.getBoolean("maptool.stageOne")
++      ? null : ExportDialog.getInstance();
+ 
+   // Static data isn't written to the campaign file when saved; these two fields hold the output
+   // location and type, and the

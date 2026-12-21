@@ -1,0 +1,82 @@
+# Native MapTool GM client — Stage 1
+
+This bounded read-only proof of concept uses the repository's existing
+`MapTool-1.18.9.jar` as the runtime. The JAR is verified by SHA-256 before
+compilation. The source patch supplies the necessary GUI-dependent native
+class adaptations on the Java classpath ahead of the original JAR.
+The application JAR itself is unmodified.
+
+## Windows prerequisites
+
+- Java 21 JDK, including java and javac.
+- The pinned MapTool application JAR in the repository root.
+- The dependencies in the installed MapTool 1.18.9 app directory.
+- MapTool source at revision `0016acbddd8958a588caa0c8faaee862420251e9`.
+- PowerShell and Git.
+
+From the repository root, set the paths to the available JDK, installed
+application dependencies and pinned source checkout.
+
+```powershell
+$javaHome = 'C:\path\to\jdk-21'
+$mapToolApp = 'C:\Program Files\Maptool 1.18.9\app'
+$upstreamSource = 'C:\path\to\maptool-upstream-0016acbddd8958a588caa0c8faaee862420251e9'
+$native = @{
+    JavaHome = $javaHome
+    MapToolApp = $mapToolApp
+    UpstreamSource = $upstreamSource
+}
+.\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
+```
+
+Use the established password environment variable and choose a distinct
+GM username. The development-server example uses the existing documented
+loopback TCP endpoint.
+
+```powershell
+.\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Run -ClientArguments @(
+    '--host', '127.0.0.1',
+    '--port', '51234',
+    '--username', 'MCP-Stage1-Java',
+    '--observe', '45',
+    '--timeout', '60'
+)
+```
+
+The password is retrieved from `MAPTOOL_GM_PASSWORD`. Host, port and
+username may also be set through `MAPTOOL_HOST`, `MAPTOOL_PORT` and
+`MAPTOOL_USERNAME`; arguments take precedence. Observation and initial
+campaign timeout values are in seconds, between 1 and 600.
+
+The program reports INITIALIZED, READY, campaign/map/token identities,
+native session activity and DISCONNECTED. Send a line containing STOP
+on standard input for graceful cancellation. Successful completion or
+cancellation returns zero, failure returns a nonzero process status.
+Output contains campaign metadata; treat captures as local campaign data.
+
+The launcher keeps generated source, compiled classes and isolated process
+data under ignored `artifacts/native-headless`. It compiles only the
+adapted native classes and the small adapter/test sources using the pinned
+runtime and its existing dependencies. The original source and JAR remain
+untouched. See [the investigation](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#stage-1-native-gm-runtime)
+for the validated scope and remaining runtime limitations.
+
+
+## Persistent C# console (7.2d)
+
+Run the launcher with -Action Build first, using the prerequisites above.
+From the repository root set MAPTOOL_JAVA_HOME to the Java 21 JDK,
+MAPTOOL_APP to the installed dependency directory if it differs from
+C:/Program Files/Maptool 1.18.9/app, and MAPTOOL_GM_PASSWORD in the
+environment. The root defaults to the working directory (override with
+MAPTOOL_REPO).
+
+```powershell
+dotnet run --project src/MapTool.Console -- --host 127.0.0.1 --port 51234 --username MCP-Stage1-Java
+```
+
+Enter get_status, get_runtime_info, get_campaign_info, list_maps,
+list_tokens followed by a map ID, or shutdown. Each result and native
+event is printed as JSON. The adapter remains connected between requests.
+The existing C# standalone commands require --legacy-protocol as their
+first argument during the transition.

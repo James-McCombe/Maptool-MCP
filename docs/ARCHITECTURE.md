@@ -133,10 +133,38 @@ campaign operations. Preserve the existing protocol client, authoritative
 state reconciliation and human approval mechanisms.
 
 The owner accepted this direction following the Milestone 7.2 Phase A
-investigation. The smallest viable runtime integration and its deployment are
-subject to the next implementation checkpoint. See [native headless execution
+investigation. Stage 1 subsequently approved the separate native Java
+runtime proof of concept. Further execution integration requires owner review. See [native headless execution
 context](PROTOCOL.md#native-headless-execution-context-investigation) for the
 confirmed native dependencies and candidate approaches.
+
+### Independent native Java runtime
+
+Stage 1 demonstrated native startup using the pinned MapTool 1.18.9 JAR
+and seven-class source overlay. Milestone 7.2d makes the C# application
+the lifecycle and API boundary. Java is an internal child process and owns
+the single persistent native GM connection and campaign model. C# owns
+request validation, correlation, result interpretation and consumer
+authorization. MapTool remains authoritative for native campaign state.
+
+The C# console launches Java and waits for readiness over UTF-8
+newline-delimited JSON. Responses correlate by request ID; structured
+events are accepted concurrently. The Java adapter holds the native
+campaign in memory and provides compact query results on demand. C# does
+not maintain a second campaign cache in this mode. Session state is
+discarded on process exit.
+
+The existing C# protocol library and standalone command paths are
+preserved through explicit --legacy-protocol mode for transition and
+regression testing. The default console path uses only Java. Neither
+mode launches the other runtime.
+
+Strict headless mode retains the Stage 1 guard against unsupported
+campaign-changing messages. Current capabilities cover status, campaign
+metadata, map and token summaries, runtime information, and shutdown.
+Native incremental map/token adaptation, selection context, script
+callbacks, and additional API migration remain future milestones.
+See [Stage 1 results](HEADLESS-RUNTIME-INVESTIGATION.md#stage-1-native-gm-runtime).
 
 ## Human authority and incremental development
 

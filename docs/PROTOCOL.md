@@ -1016,3 +1016,47 @@ Verified against the pinned MapTool 1.18.9 source and matching JAR:
 - [ServerCommandClientImpl.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ServerCommandClientImpl.java)
 - [ServerMessageHandler.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java)
 - [MapTool.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/MapTool.java)
+
+
+## Persistent native adapter IPC (7.2d)
+
+The internal local transport is UTF-8 newline-delimited JSON over the child
+process streams. C# creates a unique ID per request and matches responses
+using that ID, independently of unsolicited events. Writes are serialized.
+Java dispatches requests on the native EDT; each complete outbound message
+is serialized under a common writer lock. Diagnostics use standard error.
+
+Example request:
+```json
+{"id":"request-001","operation":"get_status","parameters":{}}
+```
+
+Example successful response:
+```json
+{"id":"request-001","success":true,"result":{"connected":true,"role":"GM","state":"Connected","windows":0}}
+```
+
+Example error:
+```json
+{"id":"request-002","success":false,"error":{"code":"invalid_request","message":"Invalid or unsupported request"}}
+```
+
+Example asynchronous event:
+```json
+{"event":"heartbeat","version":1,"data":{"queued":true}}
+```
+
+Operations are get_status, get_campaign_info, get_runtime_info, list_maps,
+list_tokens (parameters.mapId is required), and shutdown. Map and token
+results contain identifiers and basic metadata. Java owns the native model;
+C# stores only the responses needed by the caller. Unexpected process exit
+or malformed output fails pending requests. Request cancellation stops waiting
+for a result; read-only operations already submitted may complete. Shutdown
+acknowledgement precedes native close and the disconnected event. C# checks
+process exit status and bounds shutdown duration.
+
+Native source provenance and limitations remain as documented under Stage 1.
+Chat uses the confirmed MessageMsg/TextMessageDto contract and EDT dispatch.
+Incremental campaign changes outside the supported initial campaign and
+roster handling cause a structured runtime error and disconnect; continued
+native campaign synchronization is a subsequent milestone.

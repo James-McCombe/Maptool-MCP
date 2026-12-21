@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package net.rptools.maptool.headless;
+
+import com.google.gson.*;
+import java.awt.EventQueue;
+import java.awt.GraphicsEnvironment;
+import java.awt.Window;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+import net.rptools.clientserver.ConnectionFactory;
+import net.rptools.maptool.client.*;
+import net.rptools.maptool.model.player.LocalPlayer;
+
+/** One native session with a line-delimited JSON control channel. */
+public final class NativeAdapter {
+    private static final Gson gson = new Gson();
+    private static PrintWriter protocol;
+    private static volatile boolean ready;
+    private static final BlockingQueue<String> requests = new LinkedBlockingQueue<>();
+
+    public static void main(String[] args) {
+        protocol = new PrintWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), true);
+        System.setOut(System.err);
+        int exit = 1;
+        try {
+            exit = run(Configuration.load(args, System.getenv()));
+        } catch (Exception | LinkageError error) {
+            event("runtime_error", Map.of("reason", error.getClass().getSimpleName()));
+        }
+        System.exit(exit);
+    }
+
+    private static synchronized void send(Object message) {
+        protocol.println(gson.toJson(message));
+    }
+
+    static void event(String name, Object data) {
+        if (protocol != null) send(Map.of("event", name, "data", data, "version", 1));
+    }
+
+    static void heartbeat() {
+        if (ready) event("heartbeat", Map.of("queued", true));
+    }
+
+    public static void chat(net.rptools.maptool.server.proto.TextMessageDto message) {
+        if (ready) event("chat", Map.of("source", message.getSource(),
+                "channel", message.getChannel(), "message", message.getMessage()));
+    }
+
+    public static void campaignUpdated(MapToolClient client) {
+        if (ready) event("campaign_changed", campaign(client));
+    }
+
+    private static void readInput() {
+        try (var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+            for (String line; (line = input.readLine()) != null;) requests.put(line);
+        } catch (IOException | InterruptedException ignored) {
+            // Losing the parent ends this session.
+        } finally {
+            StageOne.stopping.countDown();
+            StageOne.campaignReady.countDown();
+        }
+    }
+
+    static int run(Configuration config) throws Exception {
+        if (!GraphicsEnvironment.isHeadless() || !Boolean.getBoolean("maptool.stageOne")
+                || System.getProperty("MAPTOOL_DATADIR") == null)
+            throw new IllegalArgumentException("Use isolated launcher");
+        var player = new LocalPlayer(config.username(), System.getenv("MAPTOOL_GM_PASSWORD"));
+        var connection = ConnectionFactory.getInstance().createConnection(player.getName(),
+                new RemoteServerConfig.Socket(config.host(), config.port()));
+        var client = new MapToolClient(player, connection);
+        MapTool.initializeStageOne(client);
+        var hook = new Thread(client::close, "adapter-shutdown");
+        Runtime.getRuntime().addShutdownHook(hook);
+        var reader = new Thread(NativeAdapter::readInput, "adapter-input");
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            client.start();
+            if (!StageOne.campaignReady.await(config.timeoutSeconds(), TimeUnit.SECONDS))
+                StageOne.fail("Campaign initialization timeout");
+            if (StageOne.stopping.getCount() != 0 && StageOne.failure.get() == null) {
+                EventQueue.invokeAndWait(() -> {
+                    if (!client.getPlayer().isGM() || !client.getConnection().isAlive()
+                            || client.getState() != MapToolClient.State.Connected
+                            || Window.getWindows().length != 0
+                            || client.getPlayerList().stream().noneMatch(p ->
+                                p.getName().equals(player.getName()) && p.isGM())) {
+                        StageOne.fail("Native GM readiness verification failed");
+                        return;
+                    }
+                    ready = true;
+                    event("connection_established", status(client));
+                    event("campaign_initialized", campaign(client));
+                    event("ready", status(client));
+                });
+            }
+            while (StageOne.stopping.getCount() != 0 && StageOne.failure.get() == null) {
+                if (!connection.isAlive()) {
+                    StageOne.fail("Unexpected server disconnect");
+                    break;
+                }
+                String line = requests.poll(200, TimeUnit.MILLISECONDS);
+                if (line != null) EventQueue.invokeAndWait(() -> respond(client, line));
+            }
+            if (StageOne.failure.get() != null) {
+                event("runtime_error", Map.of("reason", StageOne.failure.get()));
+                return 1;
+            }
+            return 0;
+        } finally {
+            ready = false;
+            client.close();
+            Runtime.getRuntime().removeShutdownHook(hook);
+            event("disconnected", Map.of("transportAlive", client.getConnection().isAlive()));
+        }
+    }
+
+    static Map<String, Object> status(MapToolClient client) {
+        return Map.of("connected", client.getConnection().isAlive(),
+                "role", client.getPlayer().isGM() ? "GM" : "PLAYER",
+                "state", client.getState().name(), "windows", Window.getWindows().length);
+    }
+
+    static Map<String, Object> campaign(MapToolClient client) {
+        var c = client.getCampaign();
+        return Map.of("id", c.getId().toString(), "name", Objects.toString(c.getName(), ""),
+                "mapCount", c.getZones().size());
+    }
+
+    static Object execute(MapToolClient client, String operation, JsonObject parameters) {
+        return switch (operation) {
+            case "get_status" -> status(client);
+            case "get_campaign_info" -> campaign(client);
+            case "get_runtime_info" -> Map.of("mapToolVersion", MapTool.getVersion().toString(),
+                    "adapterVersion", 1, "javaVersion", System.getProperty("java.version"));
+            case "list_maps" -> client.getCampaign().getZones().stream()
+                    .map(z -> Map.of("id", z.getId().toString(), "name", z.getName(),
+                            "tokenCount", z.getAllTokens().size())).toList();
+            case "list_tokens" -> {
+                String mapId = parameters.get("mapId").getAsString();
+                var zone = client.getCampaign().getZones().stream()
+                        .filter(z -> z.getId().toString().equals(mapId)).findFirst()
+                        .orElseThrow(() -> new IllegalArgumentException("Unknown map"));
+                yield zone.getAllTokens().stream().map(t -> Map.of("id", t.getId().toString(),
+                        "name", t.getName(), "x", t.getX(), "y", t.getY())).toList();
+            }
+            case "shutdown" -> Map.of("accepted", true);
+            default -> throw new IllegalArgumentException("Unknown operation");
+        };
+    }
+
+    private static void respond(MapToolClient client, String line) {
+        String id = "";
+        try {
+            var request = JsonParser.parseString(line).getAsJsonObject();
+            if (!request.get("id").getAsJsonPrimitive().isString()) throw new IllegalArgumentException();
+            id = request.get("id").getAsString();
+            if (!request.get("operation").getAsJsonPrimitive().isString()) throw new IllegalArgumentException();
+            String operation = request.get("operation").getAsString();
+            if (id.isBlank()) throw new IllegalArgumentException();
+            var parameters = request.getAsJsonObject("parameters");
+            if (parameters == null) throw new IllegalArgumentException();
+            Object result = execute(client, operation, parameters);
+            send(Map.of("id", id, "success", true, "result", result));
+            if (operation.equals("shutdown")) StageOne.stopping.countDown();
+        } catch (RuntimeException error) {
+            send(Map.of("id", id, "success", false,
+                    "error", Map.of("code", "invalid_request", "message", "Invalid or unsupported request")));
+        }
+    }
+}

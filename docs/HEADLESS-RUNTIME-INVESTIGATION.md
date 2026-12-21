@@ -1,4 +1,4 @@
-﻿# Milestone 7.2b — Headless execution runtime and native interactions
+# Milestone 7.2b — Headless execution runtime and native interactions
 
 Status: source and application-bytecode investigation for owner review.
 The implementation and live proof of concept require a subsequent approval.
@@ -389,3 +389,148 @@ Bytecode inspection corroborated parser-to-HTMLFactory dispatch, the legacy
 and HTML5 form encoding paths, the callback dispatch, and the modal input
 dialog. No JVM client startup, live server connection, macro execution,
 form submission or GUI observation was performed.
+
+
+## Stage 1 native GM runtime
+
+The implementation in [MapTool.Headless.Java](../src/MapTool.Headless.Java)
+uses the exact application JAR with SHA-256
+`23cad5dc002750980adb3398a77a5f3f71a4fea4e6533e102d87c3a7cd1d12f9`
+and the installed 1.18.9 dependency JARs. Java 21 is required. The JDK used
+for the proof was Microsoft OpenJDK 21.0.13.1. The C# client was untouched.
+
+### Reuse and initialization
+
+The manifest advertises `LaunchInstructions` and pinned revision
+`0016acbddd8958a588caa0c8faaee862420251e9`. The installed launcher uses the
+same main class. It calls `MapTool.main`, whose supported flags cover
+debugging, version, window placement, macro listing and loading a campaign.
+The startup path unconditionally initializes JavaFX, shows a splash and
+constructs `MapToolFrame`; its error path can create a JFrame and dialog.
+The source establishes that stock startup provides no display-free entry
+point. A direct adapter using the native campaign model additionally
+encountered a HeadlessException because Campaign eagerly constructs
+ExportDialog. The normal native handshake and message handler require
+frame widgets, renderer installation and framework callbacks.
+
+The adapter therefore uses a small pinned source patch, applied only in the
+ignored build directory and compiled against the original JAR. The overlay
+contains seven native classes, with regular application paths preserved.
+
+- `AppPreferences`: uses a dedicated headless preference node.
+- `MapTool`: skips the default personal server, retains the native parser
+  initialization and installs the independent remote client in its facade.
+- `Campaign`: avoids eager screenshot export dialog construction.
+- `ClientHandshake`: uses native password challenge, key store, wire
+  messages and server role/policy, then skips toolbar, game data and add-on
+  imports in Stage 1. Public key enrollment and non-GM authorization fail.
+- `MapToolConnection`: preserves native authentication and transport,
+  routes failure to process status and guards unopened socket state.
+- `MapToolClient`: uses native connection state, roster, server commands,
+  timed heartbeat and shutdown, avoiding GUI reconnect/personal server
+  transitions and shutting down its heartbeat executor.
+- `ClientMessageHandler`: preserves native EDT dispatch and
+  `Campaign.fromDto` conversion; installs the campaign in the native
+  client without rendering or running campaign-load callbacks.
+
+All other native runtime classes come directly from the existing JAR
+and bundled dependencies, including `ConnectionFactory`,
+`SocketConnection`, `LocalPlayer`, `ServerCommandClientImpl`,
+`MapToolLineParser`, `MapToolExpressionParser`, `Zone` and `Token`.
+There is no separate Java campaign cache. The separate process uses a
+fresh data directory for its client ID, keys and logs. Password input is
+the existing `MAPTOOL_GM_PASSWORD` environment variable. Host, port and
+distinct username are explicit arguments or environment values.
+
+The runtime creates the native remote connection and player, initializes
+the MapTool facade, starts native authentication and requests no campaign
+changes. The server's normal initial roster and SetCampaignMsg are received;
+the native EDT installs the campaign. Readiness requires the authenticated
+GM role confirmed in the server roster, a connected transport, received
+campaign and zero AWT windows.
+Native heartbeat scheduling and a bounded observation interval follow.
+STOP on standard input, process shutdown, failure or the observation
+deadline ends the session through native close. The entry point exits the
+one-session JVM after closing the transport and cancelling heartbeats.
+
+### Validation and limits
+
+The read-only proof observed the same campaign name and identity, one map
+and all five token IDs as the C# authoritative snapshot. The landing-map
+candidate matched the available map. The Java process reported GM from the native
+handshake and server roster. Strict Java headless mode reported zero AWT
+windows and Windows reported a zero main-window handle. Two native
+heartbeat submissions and two native outbound frame completion callbacks
+occurred during the final 45-second observation. The TCP connection was
+observed established and subsequently in TIME_WAIT after process exit. Heartbeats
+are keepalives. MapTool's server discards them without an acknowledgement.
+The native receiver may log Socket closed during normal disconnect.
+
+The proof intentionally does not initialize framework registration,
+asset loading, game data, renderer-backed map context, SelectionModel,
+or macro execution. Framework imports and campaign load events can run
+scripts, so those remain deferred until explicitly approved. The native
+selection model is available in the JAR but requires the later map-context
+adaptation. Campaign-changing events outside initial synchronization
+cause a diagnostic and terminate the Stage 1 process. Peer macro messages
+are never executed in this mode. Campaign identity and tokens are verified
+at initial snapshot time. Ongoing full native synchronization is Stage 2
+work. No GUI owner observation of the live session was performed.
+
+Recommended Stage 2: extract the native non-rendering map lifecycle and
+selection context, preserve serialized event ordering, and adapt campaign
+event handling while guarding script callbacks. Validate isolated map and
+selection readback before enabling any explicitly authorized macro.
+
+
+## Milestone 7.2d — Persistent native adapter
+
+The C# console launches the compiled Java adapter directly with a dedicated
+data directory, inherited password environment variable, and redirected
+standard streams. The adapter uses the same native startup and seven-class
+overlay demonstrated in Stage 1. It waits for the native GM role, roster,
+campaign and zero-window verification before emitting readiness. It keeps
+the native session open while the parent queries it. EOF, shutdown, or
+failure triggers native close and process termination. The parent bounds
+shutdown and terminates its child if graceful cleanup fails.
+
+Native campaign objects remain in the Java process. Queries execute on the
+native EDT to serialize access with campaign installation. Initial campaign and replacement campaign,
+connection, readiness, heartbeat, chat and failure events are structured.
+The Stage 1 unsupported-event guard remains active: incremental map and
+token updates require further native adaptation, and the adapter terminates
+on unsupported state-changing events. Peer macro execution and script
+callbacks remain disabled. A heartbeat event reports native submission,
+with no server acknowledgement implied.
+
+The previous bounded Stage 1 entry point remains available for isolated
+testing. The console defaults to Java ownership. Its explicit
+--legacy-protocol mode preserves standalone C# operations for reference
+and regression testing; it launches no Java process.
+
+### Live observation
+
+The C# console launched the distinct MCP-Stage1-Java GM against the
+development server. It received connection, campaign and ready events,
+then successfully requested status, runtime information, campaign metadata,
+one map and all five token summaries. The campaign was pf2eTestCampaign.
+Two native heartbeat submissions were observed during the 45-second
+observation interval. TCP inspection confirmed a single established client
+connection owned by the Java child, with no connection owned by C#.
+Status remained connected after the interval. A shutdown request returned
+success, the native disconnected event reported transportAlive=false,
+and the console exited with code zero. Both process IDs were absent
+afterward and the client TCP socket was in TIME_WAIT. No campaign mutation,
+macro execution or owner GUI verification was performed. Chat and campaign
+replacement events are implemented but were not observed live.
+### Automated validation
+
+Java focused tests passed configuration, native initialization, campaign
+dispatch and query readback, absence of AWT windows, closed status,
+cancellation and native authentication rejection. Five focused C# tests
+passed serialization and out-of-order correlation, sequential requests,
+asynchronous events, graceful shutdown, startup failure, unexpected exit,
+malformed output and cancellation. The complete C# Release regression
+suite passed 402 tests, with zero failures or skips. The Release build
+reported zero warnings and errors. The pinned MapTool JAR SHA-256 remains
+23cad5dc002750980adb3398a77a5f3f71a4fea4e6533e102d87c3a7cd1d12f9.
