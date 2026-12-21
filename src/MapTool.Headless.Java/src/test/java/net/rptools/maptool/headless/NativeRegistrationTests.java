@@ -62,7 +62,8 @@ public final class NativeRegistrationTests {
         var resourceKey = new AtomicReference<MD5Key>();
         EventQueue.invokeAndWait(() -> {
             var identity = NativeAddOns.resolve(NAMESPACE, parameters.get("assetKey").getAsString());
-            var authorization = NativeExecution.authorize(client, parameters, Set.of(identity));
+            var authorization = NativeExecution.authorize(client, parameters, Set.of(identity),
+                    NativeExecution.Scope.SYNTHETIC_LIFECYCLE);
             var script = authorization.library().getLibraryData().join().getStaticData("public/init.js").join();
             resourceKey.set(new MD5Key(script.asString()));
             check(AssetManager.getAsset(resourceKey.get()) == null, "JS callback resource is not globally cached");

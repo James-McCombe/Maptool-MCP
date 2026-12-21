@@ -3,8 +3,9 @@
 The ordinary C# console launches the persistent Java `NativeAdapter`. The
 bounded `StageOne` proof remains available through the native launcher. Both
 use the unmodified root `MapTool-1.18.9.jar` with the pinned source overlay
-ahead of it. The H1 datastore completion patch touches 36 upstream Java source
-files (34 at Increment 5 and seven at Stage 1). The launcher verifies SHA-256
+ahead of it. The Increment 6A patch touches 38 upstream Java source
+files (36 at H1, 34 at Increment 5 and seven at Stage 1). The launcher
+verifies SHA-256
 `23cad5dc002750980adb3398a77a5f3f71a4fea4e6533e102d87c3a7cd1d12f9`
 before compilation. It assumes the supplied source tree is at the specified
 revision and checks patch application, while the C# launcher checks that the
@@ -44,7 +45,9 @@ $native = @{
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestSemantic
 # Offline focused H1 datastore suite (12 processes):
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestDatastore
-# Offline integrated suite (48 top-level processes):
+# Offline focused Increment 6A controlled scenario supervisor
+.\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestControlled
+# Offline integrated suite (49 top-level processes):
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
 ```
 
@@ -55,7 +58,9 @@ exit stops that invocation before any JVM test runs.
 The 12 registration lifecycle scenarios include `timeout-return` (timeout
 during an MTScript callback), `timeout-finish` (native completion queued
 ahead of timeout invalidation), the bounded child-process timeout case
-and the deliberate rejected outbound `execFunction`. See
+and the deliberate rejected outbound `execFunction`. The `TestControlled`
+supervisor runs separate scenario children and result-checking probes,
+with separate logs and process deadlines. See
 [historical validation](../../CHANGELOG.md#native-runtime-increment-5--semantic-and-presentation-adapters).
 
 ## Bounded StageOne observation
@@ -213,6 +218,19 @@ uses controlled helper futures, and live write success remains unverified.
 See [H1 datastore completion](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-synthetic-datastore-completion-h1)
 for scope and limitations.
 
+Increment 6A introduces ordinary-only preflight and a separate explicit
+synthetic lifecycle scope. The ordinary fixture requires a native Boolean
+false initialization flag before registration and checks again at subsequent
+native lifecycle boundaries. These local checks provide no atomic guarantee
+against concurrent changes. The actual native `execFunction` and `execLink`
+dispatch paths record requests and rejected outcomes, with eligibility
+rechecked before sending. All attempts block readiness. External supervision
+bounds the synthetic child JVMs and classifies a timed-out callback outcome
+as uncertain. The process must be replaced after failure or uncertain
+completion. The ordinary adapter exposes no new operation for these fixtures.
+See [Increment 6A](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-scenarios-increment-6a)
+for scope and limitations. Real PF2E and further Increment 6 stages remain
+subject to separate owner authorization.
 
 ## Troubleshooting and evidence boundaries
 
@@ -225,9 +243,11 @@ and use supported approval for the same isolated test command when required.
 
 Historical validation reported unchecked-operation compiler notes, Log4j
 configuration warnings, Graal interpreted-mode warnings and native
-Socket closed/Stream closed diagnostics during normal disconnect. The
-deferred-exec lifecycle test deliberately rejects `execFunction` before
-submission and verifies failed initialization despite an EDT exception.
-The timeout child reports uncertain outcome and exits with code 2.
+Socket closed/Stream closed diagnostics during normal disconnect. The earlier
+deferred-exec lifecycle test produced an expected EDT exception.
+The controlled dispatch hook now retains the rejection without that routine
+unhandled exception. The earlier timeout child reports uncertain outcome and
+exits with code 2. In Increment 6A the external supervisor classifies and
+terminates a child blocked in a native callback.
 Unexpected occurrences still require investigation. Retain scenario counts,
 exit status and scope in reports, with raw logs outside Git.

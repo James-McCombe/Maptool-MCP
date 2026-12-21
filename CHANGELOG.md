@@ -1,5 +1,35 @@
 # Milestone history and validation
 
+## Native runtime increment 6A — Controlled synthetic scenarios
+
+The ordinary-only synthetic grant now checks the native flag before registration
+and at lifecycle boundaries. Controlled `execFunction` and `execLink` calls
+retain their originating phase, targets and rejected outcome. The external
+supervisor bounds isolated scenario execution and verifies child termination.
+See the [6A implementation and limitations](docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-scenarios-increment-6a).
+
+Direct compilation equivalent to the pinned Java 21 launcher succeeded
+(exit 0) for 62 sources, including 38 upstream overlay files, with unchecked
+operation notes. The first supervised ordinary case completed its assertions,
+but trailing Log4j shutdown output caused the supervisor to report a false
+invalid-result outcome. All 48 existing integrated Java cases passed. The two
+new test sources were then revised to use dedicated exact result files and
+cover flag drift and expired dispatch uncertainty following independent
+review. Recompilation succeeded (exit 0), with unchecked-operation notes.
+Fixture JVM runs required command-level approval for Windows Java Preferences,
+as in previous validation. The revised supervisor passed all ten scenario
+children and four result-checking probes, including verified
+termination of the blocked callback JVM. Across the runs, all 49 integrated
+top-level Java cases passed. The expected controlled deferred rejections did
+not require an unhandled EDT exception.
+
+To reproduce the focused supervisor run, use `-Action TestControlled` with
+the pinned Java launcher settings in the
+[native adapter build and test instructions](src/MapTool.Headless.Java/README.md#build-and-test).
+The existing lifecycle suite uses isolated synthetic loopback connections.
+No live campaign connection or mutation, C# regression suite, or real PF2E
+execution was performed. The owner authorized 6A only.
+
 ## Native runtime correction — Campaign replacement grant boundary (M2)
 
 Accepted campaign replacement now permanently prevents new synthetic execution

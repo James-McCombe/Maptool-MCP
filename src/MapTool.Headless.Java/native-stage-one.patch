@@ -666,7 +666,7 @@
              return new ByteArrayInputStream(asset.getData());
            });
      } else {
-@@ -634,6 +644,57 @@
+@@ -634,6 +644,58 @@
          .join();
    }
  
@@ -680,8 +680,9 @@
 +    var data = (AddOnLibraryData) getLibraryData().join();
 +    return data.initializeControlled(phase).thenComposeAsync(ignored -> {
 +      phase.accept("needs initialization");
-+      return data.needsInitialization();
++      return data.needsInitializationControlled();
 +    }, edt).thenComposeAsync(needInit -> {
++      if (needInit) phase.accept("first initialization required");
 +      phase.accept("JavaScript context");
 +      if (JSScriptEngine.hasAddOnContext(jsContextName)) {
 +        JSScriptEngine.removeAddOnContext(jsContextName);
@@ -724,7 +725,7 @@
    /** Registers the stat sheets that this add-on defines. */
    public void registerSheets() {
      var statSheetManager = new StatSheetManager();
-@@ -704,8 +765,10 @@
+@@ -704,8 +766,10 @@
            if (val == null) {
              return DataValueFactory.undefined(path);
            }
@@ -860,7 +861,7 @@
    /**
 --- a/net/rptools/maptool/model/library/addon/AddOnLibraryData.java
 +++ b/net/rptools/maptool/model/library/addon/AddOnLibraryData.java
-@@ -218,6 +218,26 @@
+@@ -218,6 +218,42 @@
              });
    }
  
@@ -872,6 +873,7 @@
 +    return ds.hasPropertyNamespace(DATA_TYPE, dataNameSpace).thenComposeAsync(has -> {
 +      phase.accept("data namespace");
 +      if (!has) {
++        phase.accept("create data namespace");
 +        return ds.createNamespace(DATA_TYPE, dataNameSpace).thenComposeAsync(ignored -> {
 +          phase.accept("data initial flag");
 +          return setNeedsToBeInitialized(true);
@@ -879,9 +881,24 @@
 +      }
 +      return ds.hasProperty(DATA_TYPE, dataNameSpace, NEEDS_INIT_KEY).thenComposeAsync(flag -> {
 +        phase.accept("data flag");
-+        return flag ? CompletableFuture.completedFuture(null) : setNeedsToBeInitialized(false);
++        if (flag) return CompletableFuture.completedFuture(null);
++        phase.accept("create data flag");
++        return setNeedsToBeInitialized(false);
 +      }, edt);
 +    }, edt);
++  }
++
++  /** Controlled initialization requires the authoritative flag to have its native type. */
++  CompletableFuture<Boolean> needsInitializationControlled() {
++    return new DataStoreManager()
++        .getDefaultDataStore()
++        .getProperty(DATA_TYPE, dataNameSpace, NEEDS_INIT_KEY)
++        .thenApply(flag -> {
++          if (flag.isUndefined() || flag.getDataType() != DataType.BOOLEAN) {
++            throw new IllegalStateException("Invalid native initialization flag");
++          }
++          return flag.asBoolean();
++        });
 +  }
 +
    CompletableFuture<Boolean> needsInitialization() {
@@ -1893,3 +1910,42 @@
      }
  
      /*
+--- a/net/rptools/maptool/client/functions/ExecFunction.java
++++ b/net/rptools/maptool/client/functions/ExecFunction.java
+@@ -17,3 +17,2 @@
+ import com.google.gson.JsonArray;
+-import java.awt.*;
+ import java.util.*;
+@@ -26,2 +25,3 @@
+ import net.rptools.maptool.client.macro.MacroLocationFactory;
++import net.rptools.maptool.headless.NativeDispatch;
+ import net.rptools.maptool.language.I18N;
+@@ -117,7 +117,4 @@
+       final String execName, List<Object> execArgs, boolean defer, Collection<String> targets) {
+-    if (defer) {
+-      EventQueue.invokeLater(() -> sendExecFunction(execName, execArgs, targets));
+-    } else {
+-      sendExecFunction(execName, execArgs, targets);
+-    }
++    NativeDispatch.dispatch(
++        "execFunction", defer, targets, () -> sendExecFunction(execName, execArgs, targets));
+   }
+--- a/net/rptools/maptool/client/functions/MacroLinkFunction.java
++++ b/net/rptools/maptool/client/functions/MacroLinkFunction.java
+@@ -20,3 +20,2 @@
+ import com.google.gson.JsonPrimitive;
+-import java.awt.*;
+ import java.net.URLDecoder;
+@@ -35,2 +34,3 @@
+ import net.rptools.maptool.client.macro.MacroLocationFactory;
++import net.rptools.maptool.headless.NativeDispatch;
+ import net.rptools.maptool.client.ui.commandpanel.CommandPanel;
+@@ -191,7 +191,3 @@
+   private static void sendExecLink(final String link, boolean defer, Collection<String> targets) {
+-    if (defer) {
+-      EventQueue.invokeLater(() -> sendExecLink(link, targets));
+-    } else {
+-      sendExecLink(link, targets);
+-    }
++    NativeDispatch.dispatch("execLink", defer, targets, () -> sendExecLink(link, targets));
+   }

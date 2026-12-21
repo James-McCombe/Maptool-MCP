@@ -12,7 +12,9 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.model.Campaign;
+import net.rptools.maptool.model.gamedata.DataStoreManager;
 import net.rptools.maptool.model.gamedata.MTScriptDataConversion;
+import net.rptools.maptool.model.gamedata.data.DataType;
 import net.rptools.maptool.model.gamedata.data.DataValue;
 import net.rptools.maptool.model.library.LibraryManager;
 import net.rptools.maptool.model.library.addon.AddOnLibrary;
@@ -21,6 +23,12 @@ import net.rptools.parser.ParserException;
 /** Execution authorization and lifecycle exist exclusively in the isolated synthetic session. */
 public final class NativeExecution {
     enum State { PREPARED, INITIALIZING, READY, FAILED, STALE }
+    enum Scope { ORDINARY_ONLY, SYNTHETIC_LIFECYCLE }
+
+    private static final Set<String> LIFECYCLE_PHASES = Set.of("create data namespace", "create data flag",
+            "data initial flag", "first initialization required", "first initialization flag");
+    private static final Set<String> CALLBACK_PHASES = Set.of("sheets", "onFirstInit JavaScript",
+            "onFirstInit MTScript", "onInit JavaScript", "onInit MTScript");
 
     static final class Authorization {
         private final NativeFixtureClient client;
@@ -28,13 +36,16 @@ public final class NativeExecution {
         private final long generation;
         private final NativeAddOns.Reference reference;
         private final AddOnLibrary library;
+        private final Scope scope;
 
-        private Authorization(NativeFixtureClient client, NativeAddOns.Reference reference, AddOnLibrary library) {
+        private Authorization(NativeFixtureClient client, NativeAddOns.Reference reference, AddOnLibrary library,
+                              Scope scope) {
             this.client = client;
             this.campaign = client.getCampaign();
             this.generation = StageOne.campaignGeneration();
             this.reference = reference;
             this.library = library;
+            this.scope = scope;
         }
 
         AddOnLibrary library() { return library; }
@@ -50,12 +61,16 @@ public final class NativeExecution {
         private final Authorization authorization;
         private final CompletableFuture<Void> completion = new CompletableFuture<>();
         private final List<NativePresentation.Observation> presentation = new ArrayList<>();
+        private final List<NativeDispatch.Attempt> dispatchAttempts = Collections.synchronizedList(new ArrayList<>());
         private int initialAttempts;
         private volatile State state = State.PREPARED;
         private volatile String phase = "prepared";
         private volatile boolean uncertain;
         private volatile boolean nativeFinished;
         private Throwable scriptDataFailure;
+        private boolean registrationWindow;
+        private boolean registrationVerified;
+        private boolean callbackAllowed;
 
         private Initialization(Authorization authorization) {
             this.authorization = authorization;
@@ -67,6 +82,15 @@ public final class NativeExecution {
         boolean uncertain() { return uncertain; }
         boolean nativeFinished() { return nativeFinished; }
         List<NativePresentation.Observation> presentation() { return List.copyOf(presentation); }
+        List<NativeDispatch.Attempt> dispatchAttempts() { return List.copyOf(dispatchAttempts); }
+
+        void trackDispatch(NativeDispatch.Attempt attempt) { dispatchAttempts.add(attempt); }
+
+        void requireDispatchPrerequisites() {
+            if (state != State.INITIALIZING || !registrationVerified)
+                throw new IllegalStateException("Dispatch authorization expired");
+            requirePrerequisites(authorization);
+        }
 
         void await(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException {
             if (EventQueue.isDispatchThread()) throw new IllegalStateException("Cannot await initialization on EDT");
@@ -85,11 +109,59 @@ public final class NativeExecution {
             if (state != State.INITIALIZING) throw new IllegalStateException("Initialization no longer eligible");
             if (scriptDataFailure != null) throw new CompletionException(scriptDataFailure);
             requirePrerequisites(authorization);
+            if (!dispatchAttempts.isEmpty()) throw new IllegalStateException("Native peer execution attempted");
             if (authorization.client.attempts().size() != initialAttempts)
                 throw new IllegalStateException("Outbound fixture command attempted");
             if (presentation.stream().anyMatch(NativePresentation.Observation::blocksReadiness))
                 throw new IllegalStateException("Unresolved native presentation or interaction");
             phase = next;
+            if (authorization.scope == Scope.ORDINARY_ONLY && (LIFECYCLE_PHASES.contains(next)
+                    || next.startsWith("onFirstInit ")))
+                throw new IllegalStateException("Ordinary initialization does not authorize lifecycle operations");
+            callbackAllowed = CALLBACK_PHASES.contains(next);
+        }
+
+        private void preflight() {
+            phase = "ordinary initialization preflight";
+            try {
+                var store = new DataStoreManager().getDefaultDataStoreForRemoteUpdate();
+                // Match the namespace normalization in native AddOnLibrary.getLibraryData().
+                store.getProperty("addon:", authorization.reference.namespace().toLowerCase(), "internal:needsInit")
+                        .orTimeout(5, TimeUnit.SECONDS)
+                        .whenCompleteAsync(this::finishPreflight, EventQueue::invokeLater);
+            } catch (RuntimeException error) {
+                finish(error);
+            }
+        }
+
+        private void finishPreflight(DataValue flag, Throwable error) {
+            if (state != State.INITIALIZING) {
+                nativeFinished = true;
+                return;
+            }
+            try {
+                requirePrerequisites(authorization);
+                if (error != null) throw new CompletionException(error);
+                if (flag == null || flag.isUndefined() || flag.getDataType() != DataType.BOOLEAN || flag.asBoolean())
+                    throw new IllegalStateException("Ordinary initialization requires a native boolean false flag");
+            } catch (RuntimeException failure) {
+                finish(failure);
+                return;
+            }
+            beginNativeRegistration();
+        }
+
+        private void beginNativeRegistration() {
+            try {
+                advance("register"); // Revalidate the grant after the async preflight.
+                registrationWindow = true;
+                new LibraryManager().registerControlledAddOnLibrary(authorization.library(), this::advance)
+                        .whenCompleteAsync((ignored, error) -> finish(error), EventQueue::invokeLater);
+            } catch (RuntimeException error) {
+                finish(error);
+            } finally {
+                registrationWindow = false;
+            }
         }
 
         private void stale() {
@@ -145,12 +217,8 @@ public final class NativeExecution {
             throw new IllegalStateException("Fixture has prior outbound attempts");
         initialization.state = State.INITIALIZING;
         initialization.initialAttempts = authorization.client.attempts().size();
-        try {
-            new LibraryManager().registerControlledAddOnLibrary(authorization.library(), initialization::advance)
-                    .whenCompleteAsync((ignored, error) -> initialization.finish(error), EventQueue::invokeLater);
-        } catch (RuntimeException error) {
-            initialization.finish(error);
-        }
+        if (authorization.scope == Scope.ORDINARY_ONLY) initialization.preflight();
+        else initialization.beginNativeRegistration();
         return initialization;
     }
 
@@ -158,8 +226,11 @@ public final class NativeExecution {
     public static void verifyNativeRegistration(AddOnLibrary library) {
         if (!EventQueue.isDispatchThread()) throw new IllegalStateException("Registration must run on EDT");
         for (var entry : initializations.entrySet()) {
-            if (entry.getKey().library == library && entry.getValue().state == State.INITIALIZING) {
+            var initialization = entry.getValue();
+            if (entry.getKey().library == library && initialization.state == State.INITIALIZING
+                    && initialization.registrationWindow && !initialization.registrationVerified) {
                 requirePrerequisites(entry.getKey());
+                initialization.registrationVerified = true;
                 return;
             }
         }
@@ -184,13 +255,20 @@ public final class NativeExecution {
 
     /** Called at the native synchronous callback boundary, after its phase gate. */
     public static CallbackScope observeCallback(AddOnLibrary library) {
-        verifyNativeRegistration(library);
+        if (!EventQueue.isDispatchThread()) throw new IllegalStateException("Callback must run on EDT");
         for (var entry : initializations.entrySet()) {
-            if (entry.getKey().library == library && entry.getValue().state == State.INITIALIZING)
-                return new CallbackScope(entry.getValue());
+            var initialization = entry.getValue();
+            if (entry.getKey().library == library && initialization.state == State.INITIALIZING
+                    && initialization.registrationVerified && initialization.callbackAllowed) {
+                requirePrerequisites(entry.getKey());
+                initialization.callbackAllowed = false;
+                return new CallbackScope(initialization);
+            }
         }
         throw new IllegalStateException("Native callback is not authorized");
     }
+
+    static Initialization activeCallbackInitialization() { return activeCallback.get(); }
 
     /** Retain native value conversion, except for asset references that can wait for a server. */
     public static DataValue parseScriptDataValue(String name, Object value) {
@@ -231,17 +309,27 @@ public final class NativeExecution {
 
     static Authorization authorize(NativeFixtureClient client, JsonObject parameters,
                                    Set<NativeAddOns.Reference> approved) {
+        return authorize(client, parameters, approved, Scope.ORDINARY_ONLY);
+    }
+
+    static Authorization authorize(NativeFixtureClient client, JsonObject parameters,
+                                   Set<NativeAddOns.Reference> approved, Scope scope) {
+        if (client == null || parameters == null || approved == null || scope == null)
+            throw new IllegalArgumentException("Complete library authorization is required");
         requireContext(client);
         invalidateStale();
         requireContext(client);
+        var library = NativeLibraryAssets.prepared(parameters);
         var reference = NativeAddOns.resolve(parameters.get("namespace").getAsString(),
                 parameters.get("assetKey").getAsString());
         if (!approved.contains(reference)) throw new IllegalStateException("Library identity not authorized");
-        var library = NativeLibraryAssets.prepared(parameters);
         for (var existing : initializations.keySet()) {
-            if (existing.library == library && existing.reference.equals(reference)) return existing;
+            if (existing.library == library && existing.reference.equals(reference)) {
+                if (existing.scope != scope) throw new IllegalStateException("Library authorization scope changed");
+                return existing;
+            }
         }
-        var authorization = new Authorization(client, reference, library);
+        var authorization = new Authorization(client, reference, library, scope);
         initializations.put(authorization, new Initialization(authorization));
         return authorization;
     }
@@ -277,6 +365,7 @@ public final class NativeExecution {
     }
 
     static void requirePrerequisites(Authorization authorization) {
+        if (authorization == null) throw new IllegalArgumentException("Missing library authorization");
         requireContext(authorization.client);
         if (!initializations.containsKey(authorization)
                 || authorization.generation != StageOne.campaignGeneration()

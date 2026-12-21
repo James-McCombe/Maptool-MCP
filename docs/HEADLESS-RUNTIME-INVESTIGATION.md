@@ -7,11 +7,12 @@ and applies the [approved architecture](ARCHITECTURE.md#native-client-functional
 
 ## Current disposition
 
-The implementation baseline is native runtime Increment 5 with synthetic
-datastore completion hardening (H1). The original
+The accepted implementation baseline is `56f5e93`, covering native runtime
+Increment 5 and the accepted M1, H1 and M2 corrections. The owner has since
+authorized synthetic-only Increment 6A. The original
 investigation below is historical evidence. Its initial recommendation led
 to the bounded StageOne proof and then the accepted default C#/Java
-persistent architecture. The source overlay has grown to 36 native source
+persistent architecture. The source overlay has grown to 38 native source
 files. The ordinary adapter remains passive and has no general initialization
 or macro execution IPC.
 
@@ -26,13 +27,13 @@ or macro execution IPC.
 | Trusted synthetic registration and actual completion | [Increment 4](#implemented-controlled-registration-boundary-increment-4) |
 | Semantic context and presentation capture | [Increment 5](#implemented-semantic-and-presentation-adapters-increment-5) |
 | Controlled synthetic datastore write completion | [H1](#implemented-synthetic-datastore-completion-h1) |
+| Controlled ordinary-init preflight, peer dispatch evidence and external supervision | [Increment 6A](#implemented-controlled-scenarios-increment-6a) |
 
-The independent pre-PF2E readiness review is on hold and native runtime
-Increment 6 is unapproved. Documentation review does not establish
-implementation readiness for Increments 4 and 5. The earlier R1-R5 review requirements apply
-to the synthetic registration implementation, and are distinct from the
-legacy C# Milestone 6.4 F1-F9 reliability audit. See [current owner hold](../BACKLOG.md#current-checkpoint)
-and [validation history](../CHANGELOG.md#native-runtime-increment-5--semantic-and-presentation-adapters).
+The previous pre-PF2E hold is superseded by the owner authorization for 6A
+only. Increments 6B and 6C and all real framework execution remain unapproved.
+The earlier R1-R5 review requirements concern the synthetic registration
+implementation and are distinct from the legacy C# Milestone 6.4 F1-F9
+reliability audit. See the [validation history](../CHANGELOG.md).
 
 ## Recommendation
 
@@ -886,9 +887,11 @@ legacy callbacks and complete PF2E execution remain separate work.
 Historical owner-review specification. Increments 1-5 below were approved,
 implemented and tested with synthetic-only execution. Refer to the
 implemented boundaries for their actual behavior and validation. Step 6
-is a conditional record of the original proposal, on hold and unapproved.
-It grants no authority to perform readiness review, real framework
-initialization, a campaign operation or a macro invocation.
+is a conditional record of the original proposal. The owner has since
+authorized the synthetic-only work described in the
+[Increment 6A checkpoint](#implemented-controlled-scenarios-increment-6a).
+The remaining proposal requires further authorization for real framework
+initialization, campaign operations and macro invocation.
 
 Each increment is independently reviewable and testable. Implement only
 after owner approval. Keep existing NDJSON, Java 21 launcher and pinned
@@ -1009,7 +1012,7 @@ fixtures or a separately authorized disposable server/campaign.
    desktop branch compiles and existing state tests pass. Do not treat
    an unsupported presentation or deferred callback as a completed script.
 
-6. **Conditional owner checkpoint before PF2E initialization (unapproved, on hold).**
+6. **Historical conditional owner checkpoint before PF2E initialization.**
    The original proposal identifies the need for an approved exact archived
    version, disposable campaign, permitted shared data and macro-list updates,
    map creation/rename permissions if first-init is considered, and callback
@@ -1160,9 +1163,10 @@ The coordinator rejects subsequent initialization after a failure or stale
 active registration and requires a new JVM. It records actual JS/MTScript
 exceptions and recognizes rejected deferred execution commands through the
 recording transport and the next phase guard.
-The deferred native `execFunction` path still queues its send on the EDT; its
-intentional rejection can appear as an EDT exception in fixture logs. Registration
-and local data or alias changes may remain partially applied. The tests exercised
+Earlier fixture runs recorded an EDT exception from the deliberate deferred
+native `execFunction` rejection. Increment 6A now captures that controlled
+deferred rejection on its originating initialization while preserving EDT
+scheduling. Registration and local data or alias changes may remain partially applied. The tests exercised
 late completion after both JS and MTScript callbacks, without establishing
 readiness after staleness. Cancellation cannot interrupt an executing interpreter
 on the EDT. A timeout marks the outcome uncertain and requires a fresh JVM.
@@ -1304,6 +1308,77 @@ synthetic callback. Successful native datastore writes and server acknowledgemen
 remain unverified, and the socket-free fixture transport still rejects outbound
 commands. Live framework registration and general execution remain deferred.
 
+### Implemented controlled scenarios (increment 6A)
+
+The owner accepted M1, H1 and M2 and authorized 6A for fixed synthetic,
+socket-free scenarios only. `NativeExecution.Authorization` now binds an
+explicit scope to the existing exact prepared library, reference, client,
+campaign and generation. The default `ORDINARY_ONLY` scope requires a
+synchronized native Boolean false `addon:` / `internal:needsInit` flag in
+the normalized library namespace. The asynchronous preflight reads the
+native datastore through `getDefaultDataStoreForRemoteUpdate` before registry
+insertion. True, absent namespace, absent flag and non-Boolean values deny
+the request without creating data or invoking callbacks. `SYNTHETIC_LIFECYCLE`
+is explicitly requested by the existing lifecycle fixtures to exercise
+native creation, first-init and flag-write paths against the rejecting
+transport. An existing grant cannot change scope.
+
+The ordinary preflight uses a five-second future timeout and resumes on the
+EDT, rechecking the grant before registration. Native
+`AddOnLibraryData.initializeControlled` and
+`needsInitializationControlled` check lifecycle steps and flag type again
+before callbacks. The ordinary scope denies namespace creation, flag
+creation, first-init requirements and first-init phases. Native registry
+insertion requires the coordinator's one-use registration window, and
+callback entry requires a verified registration and the permitted phase.
+These gates operate on local synchronized state and at asynchronous phase
+boundaries. Native flag reads and subsequent actions are separate steps,
+and concurrent state changes have no atomic exclusion guarantee.
+The future timeout cannot bound synchronous retrieval or a blocked EDT.
+No flags are overridden to force initialization.
+
+The pinned `ExecFunction.sendExecFunction` and `MacroLinkFunction.sendExecLink`
+scheduling overloads call `NativeDispatch.dispatch` after native argument
+and recipient processing. Outside a controlled callback the native immediate
+send and deferred EDT scheduling behavior is preserved. In a controlled
+callback, each attempt captures the operation, originating phase, deferred
+status and targets. It is pending before dispatch and the captured grant is
+rechecked on the actual send. A valid send reaches the rejecting fixture
+proxy, while expiration rejects before that proxy. Each observed attempt
+blocks readiness even if the script returns. Deferred rejection is retained
+without the earlier routine unhandled EDT exception in the controlled test.
+This records native requests and rejections only. No peer invocation is
+delivered or acknowledged, and arbitrary deferred callback completion is
+still unverified.
+
+`NativeControlledTests`, selected by the launcher through
+`-Action TestControlled`, supervises `NativeControlledScenario` in separate
+JVMs with individual data directories, stdout/stderr files and no GM password
+environment variable. It runs ten scenario children and four supervisor
+result-checking probes. The integrated `-Action Test` includes this supervisor
+as one of 49 top-level processes. Nine normal scenario checks cover ordinary
+success, four flag denials, change of the flag after preflight, deferred self
+and all requests, and expiration before deferred send. They have a 45-second
+process deadline. The tenth child must report entry into a blocked native
+callback before the supervisor allows the additional five-second wait.
+The supervisor forces termination and verifies the child has exited.
+A child-side 65-second halt is a secondary bound.
+
+The supervisor distinguishes nonzero exits, invalid or missing success
+evidence and timeouts. A zero exit and an exact matching dedicated result
+file are required for an ordinary verified result. Four probes cover
+premature failure, missing evidence, malformed evidence and valid success
+evidence followed by a nonzero exit. The expected watchdog outcome is a
+timeout after confirmed callback entry and without a completion result.
+Callback effects remain uncertain after termination, which provides no
+rollback guarantee. See the [6A validation](../CHANGELOG.md#native-runtime-increment-6a--controlled-synthetic-scenarios)
+and [launcher settings](../src/MapTool.Headless.Java/README.md#build-and-test).
+
+The existing failure, uncertainty and fresh-JVM rules continue to apply.
+This supervisor is an offline fixture tool. The ordinary adapter stays
+passive, and real PF2E initialization, actual peer dispatch, live campaign
+operations and Increments 6B and 6C require separate authorization.
+
 ### Remaining questions
 
 - Passive built-in and library-token tracking without load callbacks is
@@ -1328,8 +1403,9 @@ commands. Live framework registration and general execution remain deferred.
 
 The specification originated in a documentation-only investigation.
 Completed passive runtime and controlled synthetic registration increments are
-recorded above and in the changelog. The independent pre-PF2E review and
-Increment 6 remain on hold. The existing conditional scope requires a verified
+recorded above and in the changelog. The owner authorized synthetic-only
+Increment 6A. Later stages remain unapproved. The original conditional scope
+for real PF2E initialization requires a verified
 exact archive, disposable target campaign, explicitly permitted effects and
 recipients, baseline and authoritative post-state comparisons, independent
 GM contexts, owner-authorized cleanup and a stop on unexpected or uncertain

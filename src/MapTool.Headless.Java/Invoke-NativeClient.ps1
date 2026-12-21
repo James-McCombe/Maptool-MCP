@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)] [string] $JavaHome,
     [Parameter(Mandatory)] [string] $MapToolApp,
     [Parameter(Mandatory)] [string] $UpstreamSource,
-    [ValidateSet('Build', 'Test', 'TestSemantic', 'TestDatastore', 'Run')] [string] $Action = 'Build',
+    [ValidateSet('Build', 'Test', 'TestSemantic', 'TestDatastore', 'TestControlled', 'Run')] [string] $Action = 'Build',
     [string[]] $ClientArguments = @()
 )
 $ErrorActionPreference = 'Stop'
@@ -91,6 +91,13 @@ if ($Action -in @('Test', 'TestDatastore')) {
         & $java @vm net.rptools.maptool.headless.NativeDatastoreTests $scenario
         if ($LASTEXITCODE -ne 0) { throw "Java datastore completion scenario failed: $scenario" }
     }
+}
+if ($Action -in @('Test', 'TestControlled')) {
+    $data = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $data | Out-Null
+    $vm = @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-DMAPTOOL_DATADIR=$data", "-DMAPTOOL_LOGDIR=$data/logs", '-cp', $classpath)
+    & $java @vm net.rptools.maptool.headless.NativeControlledTests
+    if ($LASTEXITCODE -ne 0) { throw "Java controlled registration supervisor failed: $LASTEXITCODE" }
 }
 if ($Action -eq 'Run') {
     & $java @vm net.rptools.maptool.headless.StageOne @ClientArguments

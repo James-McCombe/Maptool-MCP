@@ -10,29 +10,32 @@ unaffiliated with [RPTools](https://github.com/RPTools/maptool).
 
 ## Start here
 
-**Implementation baseline** `cfeb11d5ad31267ae393a43f86ada8c6d9ac6939`
-(native runtime Increment 5). A subsequent documentation commit may change HEAD.
+**Accepted baseline** `56f5e93` (Increment 5 with the M1 timeout, H1
+datastore and M2 campaign replacement corrections). The owner has authorized
+synthetic-only Increment 6A, described in the
+[controlled scenario checkpoint](docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-scenarios-increment-6a).
 
 | Mode | Established capabilities |
 | --- | --- |
 | Default C# console | Launches one persistent Java `NativeAdapter` GM session. Passive campaign/map/token/initiative and game-data synchronization, local map and token selection, macro definition discovery/inspection, verified MTLib preparation and script inspection. |
 | Explicit `--legacy-protocol` | Independent C# TCP client. Snapshot, watch, inspection, targeting, confirmed token/initiative operations and outbound GM chat. |
 | Java `StageOne` | Historical bounded native GM connectivity and observation entry point, still available with the native launcher. |
-| Isolated Java fixtures | Synthetic controlled registration and semantic/presentation callbacks with recorded/rejected outbound commands and no socket to a campaign. |
+| Isolated Java fixtures | Synthetic controlled registration, semantic/presentation callbacks, ordinary-init preflight and rejected native peer dispatch, with supervised offline scenarios and no socket to a campaign. |
 
-The last completed validation at this baseline was 33 integrated native Java
-scenario processes and 408 C# tests, all passing, with a clean Release build.
+The Increment 5 integration passed 33 native Java scenario processes and
+408 C# tests with a clean Release build. The subsequent M1, H1 and M2
+corrections received targeted Java validation recorded in the [changelog](CHANGELOG.md).
 Earlier native live validation established one distinct GM connection, matching
-campaign data and independent selection. Increment 4-5 execution evidence
-is synthetic.
-The ordinary native adapter reports `executionReady: false`. The independent
-pre-PF2E review is on hold, native runtime Increment 6 is unapproved, and real
-framework execution, peer execution and shared mutations require separate owner
+campaign data and independent selection. Execution evidence from Increment 4
+onward is synthetic.
+The ordinary native adapter reports `executionReady: false`. The prior hold
+has been superseded for Increment 6A only. Increments 6B and 6C, real framework
+execution, peer execution and shared mutations require separate owner
 authorization. Shell approval confers no campaign permissions.
 
 | Need | Read |
 | --- | --- |
-| Operating constraints and current hold | [AGENTS.md](AGENTS.md), [development guide](docs/DEVELOPMENT.md), [BACKLOG.md](BACKLOG.md#current-checkpoint) |
+| Operating constraints and backlog | [AGENTS.md](AGENTS.md), [development guide](docs/DEVELOPMENT.md), [BACKLOG.md](BACKLOG.md#current-checkpoint) |
 | Build, launch and offline validation | [Native adapter README](src/MapTool.Headless.Java/README.md), [C# build](#build-and-test) |
 | Process ownership and design decisions | [Architecture](docs/ARCHITECTURE.md) |
 | Wire, native IPC and legacy contracts | [Protocol reference](docs/PROTOCOL.md) |

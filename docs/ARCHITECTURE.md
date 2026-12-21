@@ -314,7 +314,19 @@ authorization to the exact prepared object, advertised identity, fixture
 client, campaign and generation. The native registry, datastore, trusted
 add-on JS context and MTScript interpreter provide registration and callback
 semantics. The coordinator preserves callback order and waits for completion.
-The socket-free fixture records and rejects outbound commands. Errors and
+Each synthetic grant requires explicit library approval. In Increment 6A,
+its default scope permits ordinary initialization only and requires an
+existing native Boolean false first-init flag before registry insertion.
+A distinct explicit synthetic lifecycle scope permits the existing lifecycle
+failure fixtures. Scope is part of the grant, and a duplicate request cannot
+expand it. The local flag is checked through the native datastore at
+preflight and native lifecycle boundaries. These checks provide no atomic
+guarantee against concurrent change.
+
+The socket-free fixture records and rejects outbound commands. Controlled
+native `execFunction` and `execLink` attempts retain phase and target evidence
+across EDT scheduling, recheck the grant before dispatch, and prevent readiness.
+An external test supervisor bounds isolated JVM execution. Errors and
 unresolved interactions block readiness. Campaign replacement, cancellation,
 stale references and failures invalidate eligibility. A possibly partial
 registration requires a fresh JVM.
@@ -329,5 +341,5 @@ initialization, peer execution, shared mutations and recovery have distinct
 authorization boundaries. Native registration may have shared effects even
 when first-init is false. Human authority governs real execution, recipients,
 mutation and cleanup. No approved ordinary initialization IPC exists.
-The pending review and next owner decision are recorded in
-[BACKLOG.md](../BACKLOG.md#current-checkpoint).
+The [Increment 6A checkpoint](HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-scenarios-increment-6a)
+records the current synthetic-only scope. Further stages require owner approval.
