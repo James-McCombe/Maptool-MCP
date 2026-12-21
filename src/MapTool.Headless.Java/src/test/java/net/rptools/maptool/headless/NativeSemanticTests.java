@@ -7,6 +7,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
 import net.rptools.maptool.client.functions.FindTokenFunctions;
+import net.rptools.maptool.client.script.javascript.api.JSAPITokens;
 import net.rptools.maptool.model.*;
 
 import static net.rptools.maptool.headless.NativeRegistrationTests.check;
@@ -34,10 +35,19 @@ public final class NativeSemanticTests {
         var client = NativeRegistrationTests.startFixture("false-flag");
         var first = new Token();
         first.setName("Fixture first");
+        first.addOwner(client.getPlayer().getName());
         var second = new Token();
         second.setName("Fixture second");
+        second.setOwnedByAll(false);
         var remote = new Token();
         remote.setName("Fixture remote");
+        remote.setOwnedByAll(false);
+        var ownedButton = new MacroButtonProperties(91);
+        ownedButton.setLabel("Owned fixture");
+        ownedButton.setCommand("fixture token command");
+        ownedButton.setAllowPlayerEdits(false);
+        ownedButton.setTokenId(first);
+        first.saveMacro(ownedButton);
         var other = new Zone();
         other.setName("Fixture other");
         other.setGrid(new SquareGrid());
@@ -92,6 +102,11 @@ public final class NativeSemanticTests {
                     [h:setCurrentMap('Fixture map')]
                     [h:assert(getSelected() == '%s', 'restored selection', 0)]
                     [h,token('Fixture first'): assert(currentToken() == '%s', 'resolver token', 0)]
+                    [h:switchToken('Fixture first')]
+                    [h:assert(currentToken() == '%s', 'switched resolver token', 0)]
+                    [h:assert(getImpersonated() == '', 'no desktop impersonation', 0)]
+                    [h:assert(getMacroCommand(91) == 'fixture token command', 'token owner and macro index', 0)]
+                    [h:assert(input('') == 1, 'native empty input', 0)]
                     [h,macro('Existing@campaign'): 'fixture argument']
                     [h:assert(macro.return == 'fixture argument', 'native macro argument', 0)]
                     [h:i = createMacro(json.set('{}','label','Created','command','old'), 'campaign')]
@@ -103,10 +118,14 @@ public final class NativeSemanticTests {
                     [h:removeMacro(j, 'gm')]
                     [h:k = createMacro(json.set('{}','label','GM retained','command','new'), 'gm')]
                     [h:assert(k > j, 'native index not reused', 0)]
-                    """.formatted(remote.getId(), other.getId(), remote.getId(), first.getId(), second.getId(), second.getId(), first.getId());
+                    """.formatted(remote.getId(), other.getId(), remote.getId(), first.getId(), second.getId(), second.getId(), first.getId(), first.getId());
             case "untrusted-selection", "untrusted-macro" -> "[h,macro('Untrusted@campaign'): '']";
             case "presentation" -> "[dialog5('Fixture dialog','title=Fixture title'): {<p>dialog</p>}]"
-                    + "[overlay('Fixture overlay',''): {<p>overlay</p>}]";
+                    + "[overlay('Fixture overlay',''): {<p>overlay</p>}]"
+                    + "[h:html.dialog5('Fixture URL','lib://Fixture.Registration/fixture.html')]"
+                    + "[h:broadcast('fixture local message','self')]";
+            case "external-html" -> "[h:html.dialog5('Fixture URL','lib://unapproved.namespace/fixture.html')]";
+            case "outbound-chat" -> "[h:broadcast('fixture rejected message')]";
             case "pending-form" -> "[dialog5('Fixture form','input=1'): {<form action=\"macro://fixture\"><input name=\"value\"></form>}]";
             case "input" -> "[h:input('amount|1|Amount|TEXT')]";
             case "undefined" -> "[h:result = fixtureUndefinedVariable]";
@@ -115,7 +134,8 @@ public final class NativeSemanticTests {
             default -> throw new IllegalArgumentException(scenario);
         };
         var parameters = NativeRegistrationTests.prepare(NativeRegistrationTests.archive(Map.of(
-                "library/public/init.js", js, "library/mtscript/public/init.mts", mts)));
+                "library/public/init.js", js, "library/mtscript/public/init.mts", mts,
+                "library/public/fixture.html", "<p>scoped HTML</p>")));
         var initialization = new AtomicReference<NativeExecution.Initialization>();
         EventQueue.invokeAndWait(() -> {
             var identity = NativeAddOns.resolve(NativeRegistrationTests.NAMESPACE, parameters.get("assetKey").getAsString());
@@ -130,7 +150,9 @@ public final class NativeSemanticTests {
         check(success == (failure == null), "actual interpreter outcome");
         check(result.state() == (success ? NativeExecution.State.READY : NativeExecution.State.FAILED), "execution readiness");
         check(result.nativeFinished(), "native callback settled");
-        check(client.attempts().isEmpty(), "no outbound fixture command");
+        if (scenario.equals("outbound-chat")) {
+            check(client.attempts().size() == 1 && client.attempts().getFirst().operation().equals("message"), "outbound chat rejected before transmission");
+        } else check(client.attempts().isEmpty(), "no outbound fixture command");
         EventQueue.invokeAndWait(() -> {
             var campaign = client.getCampaign();
             var list = campaign.getMacroButtonPropertiesArray();
@@ -143,6 +165,13 @@ public final class NativeSemanticTests {
                 check(NativeContext.selected(NativeContext.currentZone()).equals(List.of(second)), "local selection retained");
                 var current = NativeContext.currentZone();
                 check(FindTokenFunctions.findToken(remote.getId().toString()) == remote, "native all-map resolver");
+                check(first.getMacro(91, false) == ownedButton && ownedButton.getToken() == first, "native token macro object retained");
+                // Outside the trusted add-on JS callback, the same JS accessors enforce token ownership.
+                var untrustedTokens = new JSAPITokens();
+                check(untrustedTokens.getMapTokens().size() == 1, "untrusted JS map ownership filter");
+                check(untrustedTokens.getMapTokenByID(first.getId().toString()).getId().equals(first.getId().toString()), "owned JS token lookup");
+                check(untrustedTokens.getMapTokenByID(second.getId().toString()) == null, "unowned JS token inaccessible");
+                check(untrustedTokens.getTokenByID(remote.getId().toString()) == null, "unowned JS cross-map token inaccessible");
                 var ownership = new MacroButtonProperties(91);
                 ownership.setTokenId(remote);
                 check(ownership.getToken() == remote, "native macro owner across maps");
@@ -150,16 +179,20 @@ public final class NativeSemanticTests {
                 NativeAdapter.selection.reconcile(client);
                 check(NativeContext.currentZone() == null && NativeContext.selected(null).isEmpty(), "missing map selection");
                 check(FindTokenFunctions.findToken(first.getId().toString(), null) == null, "missing current map lookup");
+                check(untrustedTokens.getMapTokens().isEmpty() && untrustedTokens.getSelected() == null, "missing JS map context");
             } else if (scenario.equals("presentation")) {
-                check(result.presentation().size() == 2, "two presentation observations");
-                check(result.presentation().stream().allMatch(o -> o.kind().equals("html") && !o.blocksReadiness()), "static HTML capture");
+                check(result.presentation().size() == 4, "three HTML and one local chat observation");
+                check(result.presentation().stream().noneMatch(NativePresentation.Observation::blocksReadiness), "static presentation capture");
                 check(result.presentation().getFirst().details().get("title").equals("Fixture title"), "native title");
                 check(result.presentation().getFirst().details().get("html").toString().contains("<p>dialog</p>"), "original dialog HTML");
-                check(result.presentation().getLast().details().get("kind").equals("OVERLAY"), "overlay capture");
+                check(result.presentation().get(1).details().get("kind").equals("OVERLAY"), "overlay capture");
+                check(result.presentation().get(2).details().get("html").equals("<p>scoped HTML</p>"), "scoped URL content");
+                check(result.presentation().get(2).details().get("baseUri").toString().equalsIgnoreCase("lib://Fixture.Registration/"), "native URL base");
+                check(result.presentation().getLast().kind().equals("chat") && result.presentation().getLast().details().get("message").equals("fixture local message"), "local chat capture");
             } else {
                 check(list.size() == 2 && NativeContext.selected(NativeContext.currentZone()).equals(List.of(first)), "failed interaction preserves fixture state");
                 check(result.presentation().stream().anyMatch(o -> o.kind().equals("failure")), "structured callback failure");
-                if (Set.of("input", "undefined", "unsupported-ui").contains(scenario))
+                if (Set.of("input", "undefined", "unsupported-ui", "external-html").contains(scenario))
                     check(result.presentation().stream().anyMatch(o -> o.kind().equals("unsupported")), "explicit unsupported interaction");
                 if (scenario.equals("pending-form"))
                     check(result.presentation().stream().anyMatch(o -> o.kind().equals("html") && o.blocksReadiness()), "pending form captured");

@@ -72,7 +72,19 @@
      JList list = new JList(messages);
      JOptionPane.showMessageDialog(clientFrame, list, title, messageType);
    }
-@@ -838,6 +864,11 @@
+@@ -795,6 +821,11 @@
+     if (message.isWhisper() && !getPlayer().getName().equalsIgnoreCase(message.getTarget())) {
+       return;
+     }
++    if (Boolean.getBoolean("maptool.stageOne")) {
++      if (message.isWhisper()) setLastWhisperer(message.getSource());
++      NativePresentation.chat(message);
++      return;
++    }
+     if (!getFrame().isCommandPanelVisible()) {
+       getFrame().getChatActionLabel().setVisible(true);
+     }
+@@ -838,6 +869,11 @@
     * @param e the ParserException to display the error of
     */
    public static void addErrorMessage(ParserException e) {
@@ -1080,13 +1092,12 @@
  import net.rptools.maptool.client.script.javascript.*;
  import net.rptools.maptool.language.I18N;
  import net.rptools.maptool.model.GUID;
-@@ -39,11 +40,15 @@
-   private Zone map;
+@@ -40,10 +41,21 @@
  
    public JSAPIToken(Token token) {
--    this.token = token;
-+    this.token = java.util.Objects.requireNonNull(token, "Unknown token");
+     this.token = token;
 +    if (NativeContext.headless()) {
++      java.util.Objects.requireNonNull(token, "Unknown token");
 +      this.map = NativeContext.zones().stream()
 +          .filter(zone -> zone.getToken(token.getId()) == token).findFirst().orElse(null);
 +    }
@@ -1094,11 +1105,17 @@
  
    public JSAPIToken(String tid) {
 -    this(MapTool.getFrame().getCurrentZoneRenderer().getZone().getToken(new GUID(tid)));
-+    this(NativeContext.currentZone().getToken(new GUID(tid)));
++    this(currentToken(tid));
++  }
++
++  private static Token currentToken(String tid) {
++    Zone zone = NativeContext.currentZone();
++    if (NativeContext.headless() && zone == null) throw new IllegalStateException("No current map");
++    return zone.getToken(new GUID(tid));
    }
  
    @HostAccess.Export
-@@ -267,8 +272,8 @@
+@@ -267,8 +279,8 @@
  
    @HostAccess.Export
    public boolean isOnCurrentMap() {
@@ -1330,23 +1347,29 @@
          break;
        case CURRENT:
          Token token = resolver.getTokenInContext();
-@@ -744,6 +747,7 @@
+@@ -744,6 +747,10 @@
          } else if (!match) tokenList = originalList;
          break;
        case IMPERSONATED:
-+        if (NativeContext.headless()) throw new ParserException("Headless impersonation is unavailable");
++        if (NativeContext.headless()) {
++          if (!match) tokenList = originalList;
++          break;
++        }
          Token t;
          GUID guid = MapTool.getFrame().getCommandPanel().getIdentityGUID();
          if (guid != null) t = zone.getToken(guid);
-@@ -753,6 +757,7 @@
+@@ -753,6 +760,10 @@
          } else if (!match) tokenList = originalList;
          break;
        case IMPERSONATED_GLOBAL:
-+        if (NativeContext.headless()) throw new ParserException("Headless impersonation is unavailable");
++        if (NativeContext.headless()) {
++          if (!match) tokenList = originalList;
++          break;
++        }
          t = null;
          guid = MapTool.getFrame().getImpersonatePanel().getTokenId();
          if (guid != null) {
-@@ -773,7 +778,8 @@
+@@ -773,7 +784,8 @@
          tokenList = getTokensFiltered(new OwnedFilter(findArgs, match), originalList);
          break;
        case VISIBLE:
@@ -1356,7 +1379,7 @@
          break;
        case LAYER:
          // Layer check already performed and unneeded here
-@@ -815,7 +821,7 @@
+@@ -815,7 +827,7 @@
     * @param nameOnly If a list of names is wanted.
     * @param delim The delimiter to use for lists, or "json" for a json array.
     * @param findArgs Any arguments for the find function
@@ -1365,7 +1388,7 @@
     * @return a string list that contains the ids or names of the tokens.
     * @throws ParserException if this code adds a new enum but doesn't properly handle it
     */
-@@ -825,15 +831,15 @@
+@@ -825,15 +837,15 @@
        boolean nameOnly,
        String delim,
        String findArgs,
@@ -1387,7 +1410,7 @@
  
      if (!tokens.isEmpty()) {
        for (Token token : tokens) {
-@@ -879,14 +885,14 @@
+@@ -879,14 +891,14 @@
        return null;
      }
      if (zoneNameOrId == null || zoneNameOrId.length() == 0) {
@@ -1407,7 +1430,7 @@
              if (token != null) {
                return token;
              }
-@@ -896,9 +902,7 @@
+@@ -896,9 +908,7 @@
          }
        }
  
@@ -1418,7 +1441,7 @@
          if (zone.getName().equalsIgnoreCase(zoneNameOrId)) {
            Token token = zone.resolveToken(identifier);
            if (token != null) {
-@@ -922,12 +926,10 @@
+@@ -922,12 +932,10 @@
        return null;
      }
      if (zoneName == null || zoneName.length() == 0) {
@@ -1434,7 +1457,7 @@
          if (zone.getName().equalsIgnoreCase(zoneName)) {
            Token token = zone.getToken(guid);
            if (token != null) {
-@@ -946,12 +948,10 @@
+@@ -946,12 +954,10 @@
     * @return the token
     */
    public static Token findToken(final String identifier) {
@@ -1705,6 +1728,18 @@
      if (functionName.equalsIgnoreCase("isDialogVisible")) {
        FunctionUtil.checkNumberParam(functionName, parameters, 1, 1);
        return HTMLFrameFactory.isVisible(false, parameters.get(0).toString())
+@@ -193,6 +196,11 @@
+ 
+   private String showURL(String name, URL url, String opts, FrameType frameType, boolean isHTML5)
+       throws ParserException {
++    if (Boolean.getBoolean("maptool.stageOne")) {
++      // The capture boundary validates and reads only the authorized scoped add-on URL.
++      HTMLFrameFactory.show(name, frameType, true, opts, HTMLContent.fromURL(url));
++      return "";
++    }
+     try {
+       Optional<Library> library = new LibraryManager().getLibrary(url).get();
+       if (library.isEmpty()) {
 --- a/net/rptools/maptool/client/functions/TokenImage.java
 +++ b/net/rptools/maptool/client/functions/TokenImage.java
 @@ -14,6 +14,7 @@
@@ -1772,9 +1807,29 @@
      }
      if (tabTitle == null) tabTitle = title; // if tabTitle not set, make it same as title
 +    if (Boolean.getBoolean("maptool.stageOne")) {
-+      NativePresentation.html(name, frameType.name(), isHTML5, properties, title, htmlContent);
++      NativePresentation.html(name, frameType.name(), isHTML5, properties, title, input, htmlContent);
 +      return;
 +    }
      if (frameType == FrameType.FRAME) {
        HTMLFrame.showFrame(
            name,
+--- a/net/rptools/maptool/client/functions/SwitchTokenFunction.java
++++ b/net/rptools/maptool/client/functions/SwitchTokenFunction.java
+@@ -16,6 +16,7 @@
+ 
+ import java.util.List;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeContext;
+ import net.rptools.maptool.client.MapToolVariableResolver;
+ import net.rptools.maptool.language.I18N;
+ import net.rptools.maptool.model.Token;
+@@ -48,7 +49,8 @@
+           I18N.getText(
+               "macro.function.general.notEnoughParam", functionName, 1, parameters.size()));
+     }
+-    Zone zone = MapTool.getFrame().getCurrentZoneRenderer().getZone();
++    Zone zone = NativeContext.currentZone();
++    if (zone == null) throw new ParserException("No current map");
+     Token token = zone.resolveToken(parameters.get(0).toString());
+     if (token == null) {
+       throw new ParserException(

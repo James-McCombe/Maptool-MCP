@@ -129,3 +129,16 @@ The existing `-Action Test` runner exercises the four datastore flag cases,
 registration and lifecycle failures, stale authorization and bounded process
 shutdown. See [controlled registration](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-controlled-registration-boundary-increment-4).
 Live registration and general macro execution remain deferred.
+
+The isolated increment 5 fixtures adapt native MTScript and JavaScript map,
+token, resolver and selection access to the synchronized native models.
+They exercise local GM/campaign macro list operations, native trust and
+argument semantics, structured presentation and error capture, and explicit
+failure of unsupported input or deferred interaction paths. HTML is
+captured with its original content and native options; scoped resource
+requests remain restricted to the approved synthetic add-on. Captures do
+not create windows or submit forms. The ordinary persistent adapter keeps
+its passive execution boundary. Use `-Action TestSemantic` with the same
+launcher parameters to run the targeted isolated fixture scenarios, or
+`-Action Test` for the integrated Java regression suite. See
+[semantic and presentation adapters](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-semantic-and-presentation-adapters-increment-5).

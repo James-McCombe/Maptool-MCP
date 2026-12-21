@@ -1067,6 +1067,90 @@ with exit code 2, observed by its parent within the bounded deadline. This does
 not establish rollback or general deferred callback completion. No live campaign
 connection, mutation or PF2E initialization was performed.
 
+### Implemented semantic and presentation adapters (increment 5)
+
+The native interpreter overlays share `NativeContext` for current-map,
+named-map and all-map access. In headless mode it resolves the current map
+and per-map `SelectionModel` through `NativeSelection`, and searches the
+synchronized native `Campaign` and `Zone` objects. The desktop branch uses
+the existing renderers. The MTScript token resolver, map lookup, selection
+functions, token context switching and library-token/image-token lookup
+retain their native name/GUID resolution and trust checks. The JavaScript
+token APIs wrap the same native token objects and use the same selection
+model. Named and all-map lookups retain the native ownership, visibility
+and trusted-context checks applicable to each API. The map-only JS ID
+lookup checks ownership on the resolved token before creating the wrapper.
+The pinned call sites are `MapToolLineParser`, `FindTokenFunctions`,
+`TokenSelectionFunctions`, `SwitchTokenFunction`, `MapFunctions`,
+`FunctionUtil`, `TokenImage`, `JSAPITokens` and `JSAPIToken`.
+
+`setCurrentMap` in the isolated headless context switches the existing
+client-local map and restores its local selection. `selectTokens` without
+arguments uses the native default player layer because no active desktop
+layer exists. A resolver token can differ from the selected token. There
+is no command-panel or global desktop impersonation in the isolated
+runtime, and the corresponding lookup returns an empty result. Missing
+maps and tokens produce empty lookups or explicit context errors according
+to the entry point. Renderer-dependent visibility and range/area filtering
+remain unsupported. Native map activation/readiness messages, map mutation
+and full button dispatch remain outside the approved fixture operations.
+
+The native `Campaign` methods and `MacroFunctions` retain the original
+GM/campaign macro collections, native index allocation, property updates,
+trust checks and removal logic. The headless branch omits graphical panel
+resets and hotkey refreshes. The changes are to the isolated fixture's
+local model and do not establish persistence or server synchronization.
+Native macro ownership lookup searches the actual owning token, including
+tokens on other maps. Native qualified macro calls continue to use the
+interpreter's original argument and trust semantics. The socket-free
+recording/failing transport still prevents all outbound commands.
+
+`NativePresentation` collects structured observations at the synchronous
+native JS and MTScript callback boundaries and the controlled sheet
+registration call. The observation carries its callback phase, campaign
+generation, selection context and sequence. Native message/error dialogs,
+local chat display and HTML frame/dialog/overlay requests are captured
+without invoking Swing or JavaFX presentation. HTML captures retain the
+container kind/name, native options, title, HTML5 flag, input option and
+evaluated content. Resource-backed HTML is resolved only against the
+authorized prepared add-on's scoped native store, retaining its original
+URL, base URI and resolved text. This preserves URI access policy without
+publishing scoped assets globally or loading an external resource. Native
+chat audience filtering still runs, and server-directed chat still reaches
+the recording/failing transport.
+The native presentation boundaries are `MapTool.showMessage`,
+`MapTool.addErrorMessage`, `MapTool.addServerMessage`,
+`HTMLFrameFactory.show` and `MacroDialogFunctions.showURL`.
+
+HTML that declares an input dialog, form, link, script or event handler is
+captured with a pending-interaction indication. Conservative static
+detection supplies the original HTML for later inspection and
+does not represent live DOM state, execution of browser-side JavaScript,
+or a successful deferred callback. Synchronous `input()` and undefined
+variable prompts use native parameter parsing before an explicit
+unsupported-interaction failure, with the requested specifiers or variable
+recorded. Empty input retains its native immediate success. Unsupported
+desktop container queries, operations and browser callbacks fail explicitly.
+Interpreter failures are recorded with their phase, exception type and
+message, and the actual completion future retains the failure. Captured
+errors, unsupported requests and unresolved interactions prevent execution
+readiness even when the generating parser segment returned. The existing
+staleness, partial-initialization and fresh-JVM rules still apply. No form
+submission or suspended interpreter continuation is implemented.
+
+The synthetic `NativeSemanticTests` fixtures run through the authorized
+registration path rather than a new general macro entry point. The first
+checkpoint (`d8d72c9`) passed all nine targeted scenario processes in the
+owner's external PowerShell environment with the pinned Java runtime.
+The extended suite additionally checks scoped HTML and unapproved-resource
+rejection, native local chat and rejected outbound chat, resolver context
+switching, token macro ownership and JS ownership with no trusted context.
+The extended targeted suite passed all 11 isolated processes and the
+integrated suite passed all 33 top-level processes, including the prior
+registration and lifecycle coverage. The complete C# regression suite also
+passed all 408 tests. Exact commands and validation results are recorded in
+the milestone history.
+
 ### Remaining questions
 
 - Whether built-in and library-token tracking can be initialized without

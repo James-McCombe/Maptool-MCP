@@ -70,7 +70,7 @@ if ($Action -eq 'Test') {
     }
 }
 if ($Action -in @('Test', 'TestSemantic')) {
-    foreach ($scenario in @('semantic', 'untrusted-selection', 'untrusted-macro', 'presentation', 'pending-form', 'input', 'undefined', 'unsupported-ui', 'parser-error')) {
+    foreach ($scenario in @('semantic', 'untrusted-selection', 'untrusted-macro', 'presentation', 'pending-form', 'external-html', 'outbound-chat', 'input', 'undefined', 'unsupported-ui', 'parser-error')) {
         $data = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory $data | Out-Null
         $vm = @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-DMAPTOOL_DATADIR=$data", "-DMAPTOOL_LOGDIR=$data/logs", '-cp', $classpath)

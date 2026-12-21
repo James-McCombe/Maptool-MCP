@@ -1,5 +1,42 @@
 # Milestone history and validation
 
+## Native runtime increment 5 — Semantic and presentation adapters
+
+The headless interpreter uses the existing native campaign, zone, token and
+selection models for MTScript and JavaScript context access. Native local
+GM/campaign macro-list operations retain allocation, ownership, argument and
+trust semantics while graphical refreshes are omitted in headless mode.
+Controlled callbacks capture local chat, native messages and HTML presentation
+requests, including original HTML and scoped library resource content. Native
+errors, unsupported synchronous prompts and unresolved interactions prevent
+execution readiness. The passive default, exact-library authorization,
+generation invalidation and recording/failing transport remain in effect.
+See [implemented semantic and presentation adapters](docs/HEADLESS-RUNTIME-INVESTIGATION.md#implemented-semantic-and-presentation-adapters-increment-5).
+
+Checkpoint `d8d72c9` compiled externally and passed all nine initial
+`Invoke-NativeClient.ps1 @native -Action TestSemantic` scenario processes in
+the owner's PowerShell session. The extended targeted suite passed all 11
+scenarios (exit 0), followed by external `-Action Test` (exit 0) with all 33
+top-level scenario processes passing. This includes six StageOne processes,
+one connection lifecycle process, one library asset process, four native
+registration cases, ten registration lifecycle cases and 11 semantic cases.
+The existing bounded timeout case verified its child process's uncertain
+outcome and termination, and the deliberate deferred `execFunction`
+rejection produced the expected EDT exception. The extended validation used
+command-level approval outside the sandbox after the known Windows JAR
+`AccessDeniedException` prevented native builtin initialization inside it.
+Compiler unchecked-operation notes, Log4j configuration warnings and Graal
+interpreted-mode warnings were present. The launcher verified the pinned
+MapTool JAR SHA-256 and compiled the pinned source overlays before each run.
+
+`dotnet build .\MapTool.slnx --configuration Release --no-restore --verbosity quiet`
+succeeded with zero warnings and errors. `dotnet test .\MapTool.slnx
+--configuration Release --no-build --no-restore --verbosity quiet` passed all
+408 tests with zero failures or skips. `git diff --check` passed. No PF2E
+initialization, live campaign connection or mutation, desktop GUI verification,
+general macro evaluation API or form continuation was performed. Increment 6
+remains an owner checkpoint.
+
 ## Native runtime increment 4 — Controlled native library registration
 
 The owner-approved independent review requirements R1–R5 are recorded in the
@@ -27,7 +64,8 @@ initialization. Existing compiler/Log4j warnings and Graal interpreted-mode warn
 were present. External validation was needed because the sandbox encounters the
 known JAR `AccessDeniedException`. `git diff --check` passed and the application
 JAR SHA-256 remains the pinned value. No live campaign, PF2E, desktop GUI or C#
-regression validation was performed. Increment 5 remains pending owner approval.
+regression validation was performed. Increment 5 was pending owner approval at
+that checkpoint.
 
 
 ## Native runtime increment 3 ? Verified native library preparation
