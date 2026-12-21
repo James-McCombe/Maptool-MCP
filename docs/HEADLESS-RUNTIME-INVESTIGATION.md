@@ -1153,8 +1153,11 @@ intentional rejection can appear as an EDT exception in fixture logs. Registrati
 and local data or alias changes may remain partially applied. The tests exercised
 late completion after both JS and MTScript callbacks, without establishing
 readiness after staleness. Cancellation cannot interrupt an executing interpreter
-on the EDT. A timeout is reported as uncertain and requires a fresh JVM; the
-non-returning synthetic callback was terminated by the isolated fixture process
+on the EDT. A timeout marks the outcome uncertain and requires a fresh JVM.
+`NativeExecution.Initialization.stale` preserves that uncertainty even when
+native completion runs before the queued timeout invalidation. A late return
+does not establish what effects occurred. The isolated fixture process
+terminated the non-returning synthetic callback
 with exit code 2, observed by its parent within the bounded deadline. This does
 not establish rollback or general deferred callback completion. No live campaign
 connection, mutation or PF2E initialization was performed.

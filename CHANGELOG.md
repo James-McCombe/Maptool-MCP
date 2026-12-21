@@ -1,5 +1,21 @@
 # Milestone history and validation
 
+## Native runtime correction — Timeout outcome preservation
+
+Late native completion now preserves timeout uncertainty and the fresh-JVM
+requirement. The synthetic `timeout-finish` regression reproduced the lost
+uncertainty before the fix. It and `timeout-return` cover both orders of
+native completion and queued invalidation. The existing non-returning
+callback test also verified bounded child termination with exit code 2.
+
+Java 21 compilation of the pinned overlay and adapter succeeded with
+unchecked-operation notes. All 12 targeted `NativeRegistrationLifecycleTests`
+scenarios passed in isolated JVMs. The deferred `execFunction` rejection
+produced its expected EDT exception. The unsigned PowerShell launcher was
+blocked, so validation used direct compiler and test invocations. Java
+Preferences required approved execution outside the sandbox. No integrated
+suite, C# tests, live connection or framework initialization ran.
+
 ## Native runtime implementation checkpoint
 
 At the documentation handoff, local HEAD, local main and GitHub main were

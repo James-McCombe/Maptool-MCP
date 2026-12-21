@@ -61,7 +61,7 @@ if ($Action -eq 'Test') {
         & $java @vm net.rptools.maptool.headless.NativeRegistrationTests $scenario
         if ($LASTEXITCODE -ne 0) { throw "Java registration scenario failed: $scenario" }
     }
-    foreach ($scenario in @('prepared-cancel', 'ready', 'js-failure', 'mts-failure', 'exec-rejected', 'deferred-exec', 'cancel-js', 'replace-mts', 'stale-reference', 'timeout')) {
+    foreach ($scenario in @('prepared-cancel', 'ready', 'js-failure', 'mts-failure', 'exec-rejected', 'deferred-exec', 'cancel-js', 'replace-mts', 'stale-reference', 'timeout-return', 'timeout-finish', 'timeout')) {
         $data = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory $data | Out-Null
         $vm = @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-DMAPTOOL_DATADIR=$data", "-DMAPTOOL_LOGDIR=$data/logs", '-cp', $classpath)

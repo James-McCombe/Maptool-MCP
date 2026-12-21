@@ -42,7 +42,7 @@ $native = @{
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Build
 # Offline focused Increment 5 suite (11 processes):
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestSemantic
-# Offline integrated suite (33 top-level processes):
+# Offline integrated suite (35 top-level processes):
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
 ```
 
@@ -50,8 +50,10 @@ The offline tests use native model, transport and socket-free registration
 fixtures, including a simulated connection lifecycle. They require no live
 campaign. Each action recompiles the overlay and adapter. A nonzero javac
 exit stops that invocation before any JVM test runs.
-The full suite includes the bounded child-process timeout case and the
-deliberate rejected outbound `execFunction`. See
+The 12 registration lifecycle scenarios include `timeout-return` (timeout
+during an MTScript callback), `timeout-finish` (native completion queued
+ahead of timeout invalidation), the bounded child-process timeout case
+and the deliberate rejected outbound `execFunction`. See
 [historical validation](../../CHANGELOG.md#native-runtime-increment-5--semantic-and-presentation-adapters).
 
 ## Bounded StageOne observation

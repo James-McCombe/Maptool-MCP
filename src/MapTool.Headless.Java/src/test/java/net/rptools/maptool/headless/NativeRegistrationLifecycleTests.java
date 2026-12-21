@@ -13,6 +13,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import net.rptools.maptool.client.functions.UserDefinedMacroFunctions;
 import net.rptools.maptool.client.script.javascript.JSMacro;
 import net.rptools.maptool.client.script.javascript.JSScriptEngine;
+import net.rptools.maptool.client.ui.zone.SelectionModel;
+import net.rptools.maptool.events.MapToolEventBus;
 import net.rptools.maptool.model.Campaign;
 import net.rptools.maptool.model.library.AddOnsAddedEvent;
 import net.rptools.maptool.model.library.LibraryManager;
@@ -53,13 +55,16 @@ public final class NativeRegistrationLifecycleTests {
             case "deferred-exec" -> Map.of(INIT_MTS, callback("init") + "[h:execFunction('abs','[]',1,'self')]");
             case "cancel-js", "stale-reference" -> Map.of(INIT_JS, WAIT + PROBE);
             case "replace-mts" -> Map.of(INIT_JS, "MTScript.registerMacro('fixture.initprobe', () => {" + WAIT + "return 42;});");
+            case "timeout-return" -> Map.of(INIT_MTS, "[h:deselectTokens()]" + callback("init"));
             case "timeout-child" -> Map.of(INIT_JS, "while (true) {}");
-            case "ready", "prepared-cancel" -> Map.of();
+            case "ready", "prepared-cancel", "timeout-finish" -> Map.of();
             default -> throw new IllegalArgumentException("Unknown fixture scenario");
         };
         var parameters = prepare(archive(overrides));
         var authorization = new AtomicReference<NativeExecution.Authorization>();
         var initialization = new AtomicReference<NativeExecution.Initialization>();
+        boolean timedOut = scenario.equals("timeout-return") || scenario.equals("timeout-finish");
+        var pause = new TimeoutPause(scenario.equals("timeout-return"));
         EventQueue.invokeAndWait(() -> {
             var approved = Set.of(NativeAddOns.resolve(NAMESPACE, parameters.get("assetKey").getAsString()));
             var grant = NativeExecution.authorize(client, parameters, approved);
@@ -75,9 +80,10 @@ public final class NativeRegistrationLifecycleTests {
                 return;
             }
             // Even an independently posted native added event cannot establish execution readiness.
-            new net.rptools.maptool.events.MapToolEventBus().getMainEventBus().post(
-                    new AddOnsAddedEvent(Set.of(grant.library().getLibraryInfo().join())));
+            var bus = new MapToolEventBus().getMainEventBus();
+            bus.post(new AddOnsAddedEvent(Set.of(grant.library().getLibraryInfo().join())));
             check(!NativeExecution.executionReady(grant), "independent registration event is insufficient");
+            if (timedOut) bus.register(pause);
             var started = NativeExecution.initialize(grant);
             initialization.set(started);
             check(started.state() == NativeExecution.State.INITIALIZING, "initializing state");
@@ -108,6 +114,7 @@ public final class NativeRegistrationLifecycleTests {
                 Runtime.getRuntime().halt(2);
             }
         }
+        if (timedOut) pause.verifyTimeout(started);
         boolean delayed = Set.of("cancel-js", "stale-reference", "replace-mts").contains(scenario);
         if (delayed) {
             waitPhase(started, scenario.equals("replace-mts") ? "onInit MTScript" : "onInit JavaScript");
@@ -137,8 +144,10 @@ public final class NativeRegistrationLifecycleTests {
                 verifyTrust();
                 replaceCampaign(client);
                 check(started.state() == NativeExecution.State.STALE && !NativeExecution.executionReady(grant), "same advertised identity across campaign replacement is stale");
+                check(!started.uncertain(), "replacement after successful completion has no pending outcome");
             } else {
-                check(started.state() == (delayed ? NativeExecution.State.STALE : NativeExecution.State.FAILED), "terminal lifecycle state");
+                check(started.state() == (delayed || timedOut ? NativeExecution.State.STALE : NativeExecution.State.FAILED), "terminal lifecycle state");
+                if (timedOut) check(started.uncertain(), "late native completion must preserve timeout uncertainty");
                 check(!NativeExecution.executionReady(grant), "failed or late completion cannot establish readiness");
             }
             check(JSMacro.isFunctionDefined("js.fixture.initprobe"), "partial or completed JS registration observed");
@@ -160,6 +169,51 @@ public final class NativeRegistrationLifecycleTests {
         });
         client.close();
         System.out.println("PASS lifecycle " + scenario);
+    }
+
+    /** Hold the EDT at one of two native boundaries while the test thread times out. */
+    private static final class TimeoutPause {
+        private final boolean duringCallback;
+        private final CountDownLatch paused = new CountDownLatch(1);
+        private final CompletableFuture<Void> resume = new CompletableFuture<>();
+
+        TimeoutPause(boolean duringCallback) {
+            this.duringCallback = duringCallback;
+        }
+
+        @com.google.common.eventbus.Subscribe
+        public void selectionChanged(SelectionModel.SelectionChanged event) {
+            // deselectTokens() posts synchronously, so the timeout queues expiry before callback return.
+            if (duringCallback) pause();
+        }
+
+        @com.google.common.eventbus.Subscribe
+        public void added(AddOnsAddedEvent event) {
+            // The added event queues this pause just ahead of finish(), with expiry behind it.
+            if (!duringCallback) EventQueue.invokeLater(this::pause);
+        }
+
+        private void pause() {
+            paused.countDown();
+            resume.orTimeout(10, TimeUnit.SECONDS).join();
+        }
+
+        void verifyTimeout(NativeExecution.Initialization started) throws Exception {
+            check(paused.await(15, TimeUnit.SECONDS), "native timeout boundary reached");
+            var finishedAtExpiry = new CompletableFuture<Boolean>();
+            try {
+                if (duringCallback) check(started.phase().equals("onInit MTScript"), "inside MTScript callback");
+                started.await(1, TimeUnit.MILLISECONDS);
+                throw new AssertionError("Expected timeout before native completion");
+            } catch (TimeoutException expected) {
+                check(started.uncertain() && !started.nativeFinished(), "immediate timeout uncertainty");
+                // Queue the observation immediately after expiry, then release the EDT.
+                EventQueue.invokeLater(() -> finishedAtExpiry.complete(started.nativeFinished()));
+            } finally {
+                check(resume.complete(null), "native timeout pause exceeded deadline");
+            }
+            check(finishedAtExpiry.get(10, TimeUnit.SECONDS) == !duringCallback, "native finish and expiry order");
+        }
     }
 
     private static void replaceCampaign(NativeFixtureClient client) {

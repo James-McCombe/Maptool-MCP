@@ -88,7 +88,8 @@ public final class NativeExecution {
             if (state == State.FAILED || state == State.STALE) return;
             if (state == State.INITIALIZING || state == State.READY) {
                 freshJvmRequired = true;
-                uncertain = !nativeFinished;
+                // A late native return cannot resolve effects already marked uncertain by await().
+                if (!nativeFinished) uncertain = true;
             }
             state = State.STALE;
             completion.completeExceptionally(new IllegalStateException("Execution eligibility expired"));
