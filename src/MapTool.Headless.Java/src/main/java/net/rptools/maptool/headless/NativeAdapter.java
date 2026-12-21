@@ -121,7 +121,11 @@ public final class NativeAdapter {
                 NativeLibraryAssets.close();
                 NativeGameData.clear();
             });
-            client.close();
+            try {
+                NativeLibraryAssets.awaitVerificationCleanup();
+            } finally {
+                client.close();
+            }
             Runtime.getRuntime().removeShutdownHook(hook);
             event("disconnected", Map.of("transportAlive", client.getConnection().isAlive()));
         }

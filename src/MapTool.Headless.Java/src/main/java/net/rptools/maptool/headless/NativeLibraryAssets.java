@@ -9,6 +9,9 @@ import java.util.*;
 import java.util.function.Consumer;
 import javax.swing.Timer;
 import net.rptools.lib.MD5Key;
+import net.rptools.maptool.model.Asset;
+import net.rptools.maptool.model.library.addon.AddOnLibrary;
+import net.rptools.maptool.model.library.addon.AddOnLibraryImporter;
 import net.rptools.maptool.server.proto.*;
 import net.rptools.maptool.transfer.AssetConsumer;
 import net.rptools.maptool.transfer.AssetHeader;
@@ -16,6 +19,12 @@ import net.rptools.maptool.transfer.AssetHeader;
 /** One bounded native add-on transfer at a time, with static verification off the EDT. */
 final class NativeLibraryAssets {
     private static final long MAX_ASSET_BYTES = 64L * 1024 * 1024;
+    // Bound all retained identities and prepared archive/resource storage per session.
+    private static final int MAX_TRANSFERS = 128;
+    private static final int MAX_PREPARED = 4;
+    private static boolean verifying;
+    private static Thread verificationWorker;
+    private static boolean closed;
     private static final int TIMEOUT_MS = 120_000;
     private static final Map<String, Transfer> transfers = new HashMap<>();
     private static Transfer active;
@@ -30,6 +39,8 @@ final class NativeLibraryAssets {
         String state = "requested";
         String reason = "";
         NativeLibraryArchive archive;
+        AddOnLibrary library;
+        Map<MD5Key, Asset> assets;
 
         Transfer(NativeAddOns.Reference reference) {
             this.reference = reference;
@@ -40,7 +51,8 @@ final class NativeLibraryAssets {
         Map<String, Object> status() {
             return Map.of("namespace", reference.namespace(), "version", reference.version(),
                     "assetKey", reference.assetKey(), "state", state, "receivedBytes", received,
-                    "size", size, "reason", reason, "registration", "not initialized");
+                    "size", size, "reason", reason, "registration", "not initialized",
+                    "prepared", library != null);
         }
     }
 
@@ -48,7 +60,12 @@ final class NativeLibraryAssets {
         var reference = resolve(parameters);
         var key = reference.assetKey().toLowerCase(Locale.ROOT);
         var transfer = transfers.get(key);
-        if (transfer == null || transfer.state.equals("expired")) {
+        if (closed) throw new IllegalStateException("Library session closed");
+        if (transfer == null) {
+            if (transfers.size() >= MAX_TRANSFERS || transfers.values().stream()
+                    .filter(t -> t.library != null).count() >= MAX_PREPARED)
+                throw new IllegalStateException("Library session storage limit reached");
+            if (verifying) throw new IllegalStateException("Previous verification is finishing");
             if (active != null) throw new IllegalStateException("Another add-on asset is pending");
             transfer = new Transfer(reference);
             transfers.put(key, transfer);
@@ -83,6 +100,7 @@ final class NativeLibraryAssets {
         if (transfer == null) throw new IllegalArgumentException("Unknown transfer");
         validateReference(transfer, reference);
         if (active == transfer) fail(transfer, "cancelled");
+        else if (transfer.library != null) invalidate(transfer, "cancelled");
         return transfer.status();
     }
 
@@ -101,14 +119,30 @@ final class NativeLibraryAssets {
     }
 
     private static void validateReference(Transfer transfer, NativeAddOns.Reference reference) {
-        if (!transfer.reference.namespace().equalsIgnoreCase(reference.namespace())
+        if (!transfer.reference.namespace().equals(reference.namespace())
                 || !transfer.reference.version().equals(reference.version()))
             throw new IllegalArgumentException("Changed add-on identity");
+    }
+
+    static AddOnLibrary prepared(JsonObject parameters) {
+        var reference = resolve(parameters);
+        var transfer = transfers.get(reference.assetKey().toLowerCase(Locale.ROOT));
+        if (closed || transfer == null || transfer.library == null)
+            throw new IllegalArgumentException("Prepared library unavailable");
+        validateReference(transfer, reference);
+        return transfer.library;
+    }
+
+    static byte[] verifiedArchive(JsonObject parameters) {
+        var library = prepared(parameters);
+        return transfers.get(library.getAssetKey().toString().toLowerCase(Locale.ROOT))
+                .assets.get(library.getAssetKey()).getData().clone();
     }
 
     private static Transfer find(String id) {
         var transfer = transfers.get(id.toLowerCase(Locale.ROOT));
         // Unknown assets retain the existing conservative unsupported-event behavior.
+        if (closed) return null;
         if (transfer == null) throw new IllegalArgumentException("Unexpected asset message");
         return transfer == active ? transfer : null; // Late data for a terminal transfer is discarded.
     }
@@ -123,6 +157,9 @@ final class NativeLibraryAssets {
         try {
             transfer.directory = Files.createTempDirectory(Path.of(System.getProperty("MAPTOOL_DATADIR")), "addon-");
             transfer.consumer = new AssetConsumer(transfer.directory.toFile(), AssetHeader.fromDto(header));
+            // Fallback for process shutdown while a verification still owns the file.
+            transfer.directory.toFile().deleteOnExit();
+            transfer.consumer.getFilename().deleteOnExit();
             transfer.size = header.getSize();
             transfer.state = "receiving";
             changed(transfer);
@@ -155,24 +192,42 @@ final class NativeLibraryAssets {
 
     private static void verify(Transfer transfer, Path file) {
         transfer.state = "verifying";
+        verifying = true;
         changed(transfer);
-        Thread.ofVirtual().start(() -> {
+        verificationWorker = Thread.ofVirtual().start(() -> {
             NativeLibraryArchive archive = null;
+            AddOnLibrary library = null;
+            var assets = new java.util.concurrent.ConcurrentHashMap<MD5Key, Asset>();
             try {
-                if (Files.size(file) == transfer.size) archive = NativeLibraryArchive.read(file, transfer.reference);
+                if (Files.size(file) == transfer.size) {
+                    archive = NativeLibraryArchive.read(file, transfer.reference);
+                    library = new AddOnLibraryImporter(assets).importFromFile(file.toFile());
+                    if (!library.getAssetKey().toString().equalsIgnoreCase(transfer.reference.assetKey())
+                            || !library.getNamespace().join().equals(transfer.reference.namespace())
+                            || !library.getVersion().join().equals(transfer.reference.version()))
+                        library = null;
+                }
             } catch (IOException | RuntimeException ignored) {
                 // Return a bounded error without leaking paths or source text.
             } finally {
                 cleanup(transfer);
             }
             var verified = archive;
+            var imported = library;
             EventQueue.invokeLater(() -> {
-                if (active != transfer) return;
-                if (verified == null) {
+                verifying = false;
+                if (active != transfer || closed) {
+                    assets.clear();
+                    return;
+                }
+                if (verified == null || imported == null) {
+                    assets.clear();
                     fail(transfer, "asset or archive verification failed");
                     return;
                 }
                 transfer.archive = verified;
+                transfer.library = imported;
+                transfer.assets = assets;
                 transfer.state = "ready";
                 finish(transfer);
             });
@@ -202,8 +257,30 @@ final class NativeLibraryAssets {
         }
     }
 
+    private static void invalidate(Transfer transfer, String state) {
+        transfer.archive = null;
+        transfer.library = null;
+        if (transfer.assets != null) transfer.assets.clear();
+        transfer.assets = null;
+        transfer.state = state;
+        transfer.reason = state.equals("expired") ? "advertised identity changed or session closed" : state;
+        changed(transfer);
+    }
+
     static void close() {
+        closed = true;
         if (active != null) fail(active, "cancelled");
+        for (var transfer : transfers.values()) {
+            if (transfer.library != null) invalidate(transfer, "expired");
+        }
+        transfers.clear();
+    }
+
+    // Call outside the EDT after close or cancellation so the worker can finish cleanup.
+    static void awaitVerificationCleanup() throws InterruptedException {
+        var worker = verificationWorker;
+        if (worker != null && !worker.join(java.time.Duration.ofSeconds(5)))
+            throw new IllegalStateException("Library verification cleanup timed out");
     }
 
     static void referencesChanged() {
@@ -213,9 +290,7 @@ final class NativeLibraryAssets {
             } catch (IllegalArgumentException error) {
                 if (active == transfer) fail(transfer, "advertised identity changed");
                 if (transfer.archive != null) {
-                    transfer.archive = null;
-                    transfer.state = "expired";
-                    changed(transfer);
+                    invalidate(transfer, "expired");
                 }
             }
         }

@@ -277,16 +277,22 @@ The request and native asset messages share the EDT, allowing unrelated
 campaign events and requests to proceed between chunks. The adapter permits
 one active transfer, reuses the native AssetConsumer in the isolated
 session directory, and validates size before accepting each chunk. A virtual
-thread verifies the native asset digest and archive identity, parses bounded
-ZIP metadata and indexes text in memory. Completion returns to the EDT.
-No archive entries are extracted, and the completed temporary asset is
-removed. Cached source is tied to the advertised identity and expired when
-that reference is removed or replaced. Failed or cancelled asset keys are
-retained as terminal outcomes so delayed chunks cannot corrupt a retry.
+thread verifies the native asset digest, archive identity, entry CRCs and
+bounded expanded size, indexes text and prepares the native library from
+the original file. Completion returns to the EDT. Archive entries remain
+in native Asset objects in an isolated, bounded per-library store. The
+native AddOnLibrary resource methods resolve those assets through the
+scoped lookup. Desktop imports continue using the native global AssetManager.
+This avoids publishing assets to existing cache listeners during preparation
+and preserves unrelated campaign assets. The temporary assembly is removed.
+Prepared objects expire on cancellation, removal, replacement or shutdown.
+Terminal asset keys remain recorded for the session to discard delayed
+chunks safely; verification must finish before another transfer begins.
 
 C# exposes the correlated request, polling, cancellation and focused script
 inspection through the existing persistent IPC. The manifest provides native
 public MTScript qualified names and literal registration candidates. Actual
 registry state, computed function names and invocation semantics require
-runtime evidence. No native library importer, script engine or initialization
-callback participates in acquisition or inspection.
+runtime evidence. The passive native importer constructs library metadata,
+resource mappings and event definitions; registration, initialization and
+script dispatch remain behind the future execution authorization boundary.

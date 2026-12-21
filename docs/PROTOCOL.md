@@ -1302,15 +1302,17 @@ Pinned source references:
 The first request sends native `GetAssetMsg`. Subsequent requests for the
 same identity return its current state and coalesce while pending. The
 response includes namespace, version, assetKey, state, receivedBytes, size,
-reason and registration. States are `requested`, `receiving`, `verifying`,
-`ready`, `failed` and `cancelled`. A ready result also includes `manifest`.
+reason, registration and prepared. States are `requested`, `receiving`,
+`verifying`, `ready`, `failed`, `cancelled` and `expired`. A ready result
+also includes `manifest` and indicates native preparation with `prepared: true`.
 Native state transitions emit `add_on_archive_changed`; poll for byte counts.
 Only one transfer can be active. Other campaign queries continue on the
 same connection under the existing reconciliation guards.
 
 `cancel_add_on_archive` accepts the same identity, ends local processing and
-discards subsequent chunks for that key. Native transfer messages do not
-provide a cancellation request or per-request ID. Failed and cancelled
+discards subsequent chunks for that key. Cancelling a ready library releases
+its prepared assets and source inventory. Native transfer messages do not
+provide a cancellation request or per-request ID. Terminal
 keys cannot be retried within the same session. A missing or replaced
 advertisement invalidates inspection of that identity, terminates an active
 transfer and expires its cached source. Late messages for terminal transfers
@@ -1326,11 +1328,26 @@ The adapter recognizes that failure without importing the received asset.
 Verification and ZIP parsing take place off the EDT. The parser requires
 matching `library.json` namespace and version, rejects duplicate entry names,
 and limits the archive to 10,000 entries, each inspected text entry to 1 MiB,
-and total inspected text to 16 MiB. Files are never extracted from the ZIP.
+and total inspected text to 16 MiB. All entries are checked for declared
+size and CRC, with a 64 MiB expanded content limit. Files are never extracted
+from the ZIP. The importer consumes the verified original file and preserves
+its native MTLIB Asset along with text and binary resources. The passive
+importer overlay uses native Asset objects and native AddOnLibrary lookup
+with an isolated per-library asset map. Unsupported media types whose native
+factory would discard bytes are represented as native DATA assets to retain
+the original contents. The normal desktop importer continues using AssetManager.
+At most four prepared libraries and 128 transfer identities are retained
+per session, with one verification worker at a time.
 Cleanup removes the temporary assembly on completion or transfer failure.
 An interrupted process or filesystem error can leave isolated session files,
 which are never reused as verified content. Verified metadata and scripts
-are retained in memory within the session.
+are retained in memory within the session together with original archive
+bytes and native resource mappings. The exact advertised namespace, version
+and asset key govern access; identity changes invalidate both archive and
+prepared resource storage. The native library manager contains no prepared
+active registrations, so global lib:// resolution of add-ons remains deferred.
+The internal prepared native object's resource and macro lookup methods are
+available for controlled preparation validation.
 
 The manifest includes the available JSON metadata files (`library.json`,
 `events.json`, `mts_properties.json`, `slash_commands.json`,

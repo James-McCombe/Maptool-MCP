@@ -8,10 +8,12 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
+import java.util.zip.CRC32;
 import net.rptools.lib.MD5Key;
 
 /** Static view of a verified MTLib asset. No importer, extracted files or runtime registration. */
 final class NativeLibraryArchive {
+    static final long MAX_EXPANDED_BYTES = 64L * 1024 * 1024;
     private static final int MAX_ENTRIES = 10_000;
     private static final int MAX_TEXT_BYTES = 1_048_576;
     private static final int MAX_TOTAL_TEXT_BYTES = 16 * MAX_TEXT_BYTES;
@@ -38,6 +40,7 @@ final class NativeLibraryArchive {
         var archive = new NativeLibraryArchive();
         var names = new HashSet<String>();
         int total = 0;
+        long expanded = 0;
         try (var zip = new ZipFile(file.toFile())) {
             if (zip.size() > MAX_ENTRIES) throw new IOException("Too many archive entries");
             var entries = zip.entries();
@@ -45,7 +48,26 @@ final class NativeLibraryArchive {
                 var entry = entries.nextElement();
                 String path = entry.getName();
                 if (!names.add(path)) throw new IOException("Duplicate archive entry");
-                if (entry.isDirectory()) continue;
+                if (entry.isDirectory()) {
+                    if (entry.getSize() != 0) throw new IOException("Invalid archive directory entry");
+                    continue;
+                }
+                if (entry.getSize() < 0 || entry.getSize() > MAX_EXPANDED_BYTES - expanded)
+                    throw new IOException("Archive expanded size exceeds limit");
+                expanded += entry.getSize();
+                // Validate every entry, including binary resources, before native import.
+                try (var input = zip.getInputStream(entry)) {
+                    var crc = new CRC32();
+                    byte[] buffer = new byte[8192];
+                    long count = 0;
+                    for (int length; (length = input.read(buffer)) != -1;) {
+                        count += length;
+                        if (count > entry.getSize()) throw new IOException("Archive entry size mismatch");
+                        crc.update(buffer, 0, length);
+                    }
+                    if (count != entry.getSize() || crc.getValue() != entry.getCrc())
+                        throw new IOException("Archive entry integrity mismatch");
+                }
                 boolean mts = path.startsWith("library/mtscript/") && path.toLowerCase(Locale.ROOT).endsWith(".mts");
                 boolean js = path.startsWith("library/") && path.toLowerCase(Locale.ROOT).endsWith(".js");
                 if (!mts && !js && !METADATA.contains(path)) continue;
@@ -77,7 +99,7 @@ final class NativeLibraryArchive {
         }
         var info = archive.metadata.get("library.json");
         if (info == null || !info.isJsonObject()
-                || !reference.namespace().equalsIgnoreCase(metadataString(info.getAsJsonObject(), "namespace"))
+                || !reference.namespace().equals(metadataString(info.getAsJsonObject(), "namespace"))
                 || !reference.version().equals(metadataString(info.getAsJsonObject(), "version")))
             throw new IOException("Archive identity mismatch");
         return archive;

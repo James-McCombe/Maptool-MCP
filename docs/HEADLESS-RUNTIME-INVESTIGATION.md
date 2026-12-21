@@ -693,17 +693,19 @@ Java process, native facade, overlay patch and serialized native model.
 | `model/Campaign.java`, `client/functions/MacroFunctions.java` | Native GM/campaign button creation and update mutate campaign lists, then reset graphical panels. Extract/guard panel refresh in headless branch and preserve index and property semantics. Local panel-model changes are observable locally. Both lists are campaign-backed; the inspected add/save methods and GmPanel/CampaignPanel.reset themselves do not send updates. Verify persistence and synchronization independently before enabling writes. |
 | `client/functions/MacroLinkFunction.java`, `ExecFunction.java` | Native callbacks send server commands, including self-targets. Incoming execution is a separate authority boundary. Do not enable automatic peer execution by restoring the stock message handler wholesale. |
 
-The current `NativeLibraryAssets` transfer verifies the original MD5,
-size and metadata, then deletes the assembled archive while retaining
+The original static `NativeLibraryAssets` transfer verified the original MD5,
+size and metadata, then deleted the assembled archive while retaining
 inspection text and manifest. Native import needs the whole verified asset,
 including binary images and JSON data. Extend verified transfer ownership
 to retain the bounded archive in isolated session storage (or retain verified
 bytes) until invalidation/shutdown; do not reconstruct an MTLib from the
 inspection catalog. `NativeAddOns` remains the advertisement authority and
-`NativeEvents` remains the single incoming model dispatcher. The
-`native-stage-one.patch` handshake currently skips remote game data and
-imports; the native state dispatcher currently handles add-on references
-without registration.
+`NativeEvents` remains the single incoming model dispatcher. The initial
+`native-stage-one.patch` handshake skipped remote game data and imports. Increment 2 now imports game data and applies the six remote-store
+messages on the EDT. Increment 3 prepares verified native library objects
+from the original verified archive, using isolated native Asset storage and
+native resource lookup. The add-on reference dispatcher still performs
+passive reference tracking.
 
 ### Corrected builtin lifecycle boundary
 
@@ -946,6 +948,22 @@ counts. Future execution readiness must depend on actual native registry
 and required callback completion, not on archive availability, handshake
 success or a static candidate count.
 
+### Implemented preparation boundary (increment 3)
+
+`AddOnLibraryImporter.importFromFile` builds native metadata, event mappings,
+resource mappings and an MTLIB Asset without invoking initialization. Its
+normal `addAsset` path calls `AssetManager.putAsset`, which can notify asset
+listeners and write to the persistent cache. The overlay supplies a scoped
+native Asset map for passive imports and routes `AddOnLibrary` asset lookup
+through that map; the desktop path retains `AssetManager.getAsset`. Native
+unsupported media factories can return empty broken-image placeholders.
+The scoped importer preserves those resource bytes in native DATA assets.
+The original MTLIB bytes remain available only while the advertised identity
+is current, with 64 MiB transfer and expanded limits, four prepared libraries,
+128 recorded transfer identities and one verification worker. Cancellation,
+reference changes and shutdown release the scoped assets; late completion is
+discarded. The global add-on manager and native callbacks remain inactive.
+
 ### Remaining questions
 
 - Whether built-in and library-token tracking can be initialized without
@@ -953,8 +971,8 @@ success or a static candidate count.
 - Which Graal API bindings initialize successfully without GUI services,
   whether top-level PF2E JS script evaluations have additional side effects,
   and which semantic renderer adapters are needed by current registrations.
-- Whether native import of the full archive needs additional asset-cache
-  setup or bounded handling of non-text entries beyond current inspection.
+- Whether the scoped preparation store needs further integration with native
+  asset consumers during authorized active registration.
 - How to detect and report nested/deferred callback errors and maintain
   responsive event processing when a script blocks, without violating native
   interpreter serialization or falsely claiming cancellation.
@@ -967,10 +985,9 @@ success or a static candidate count.
 - Whether an already initialized PF2E campaign can support a separately
   approved registration-only lifecycle without losing framework semantics.
 
-These are proposed compatibility changes and acceptance criteria. No
-runtime code, scripts, macro execution, live server traffic or campaign
-changes were made during this investigation. Application regression tests
-are unnecessary for this documentation-only increment.
+The specification originated in a documentation-only investigation.
+Completed passive runtime increments are documented above and in the
+changelog; further registration and execution remain subject to approval.
 
 Source references: [pinned native Java source root](https://github.com/RPTools/maptool/tree/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool),
 the classes and methods identified above, [pinned protocol schemas](../third_party/maptool/1.18.9/proto),

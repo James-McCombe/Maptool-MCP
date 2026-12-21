@@ -7,6 +7,9 @@ import java.awt.EventQueue;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Arrays;
+import java.net.URI;
+import java.nio.file.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.*;
@@ -17,9 +20,41 @@ import net.rptools.maptool.server.proto.*;
 /** Isolated native asset-consumer and archive inspection fixtures. */
 public final class NativeLibraryAssetTests {
     private static final Gson gson = new Gson();
+    private static final String MACRO = "[h:setLibProperty(\"callbackMarker\",1,\"Lib:fixture.lib\")][abort(0)]";
     private static final AtomicInteger sent = new AtomicInteger();
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        int exit = 1;
+        try {
+            run();
+            exit = 0;
+        } catch (Throwable error) {
+            error.printStackTrace();
+        } finally {
+            System.exit(exit);
+        }
+    }
+
+    private static void run() throws Exception {
+        var player = new net.rptools.maptool.model.player.LocalPlayer("asset-fixture", "fixture");
+        var connection = net.rptools.clientserver.ConnectionFactory.getInstance().createConnection(
+                player.getName(), new net.rptools.maptool.client.RemoteServerConfig.Socket("127.0.0.1", 1));
+        var outbound = new AtomicInteger();
+        var client = new net.rptools.maptool.client.MapToolClient(player, connection) {
+            @Override public net.rptools.maptool.server.ServerCommand getServerCommand() {
+                outbound.incrementAndGet();
+                throw new AssertionError("Unexpected outbound native command");
+            }
+        };
+        net.rptools.maptool.client.MapTool.initializeStageOne(client);
+        var registrationEvents = new AtomicInteger();
+        var listener = new Object() {
+            @com.google.common.eventbus.Subscribe
+            public void added(net.rptools.maptool.model.library.AddOnsAddedEvent event) {
+                registrationEvents.incrementAndGet();
+            }
+        };
+        new net.rptools.maptool.events.MapToolEventBus().getMainEventBus().register(listener);
         byte[] bytes = archive("fixture.lib");
         String key = new MD5Key(bytes).toString();
         var parameters = advertise(key);
@@ -36,6 +71,22 @@ public final class NativeLibraryAssetTests {
                 bytes.length - bytes.length / 2)));
         var ready = awaitTerminal(parameters);
         check(ready.get("state").getAsString().equals("ready"), "verified transfer");
+        check(ready.get("prepared").getAsBoolean(), "native preparation complete");
+        var nativeLibrary = new AtomicReference<net.rptools.maptool.model.library.addon.AddOnLibrary>();
+        EventQueue.invokeAndWait(() -> {
+            nativeLibrary.set(NativeLibraryAssets.prepared(parameters));
+            check(Arrays.equals(bytes, NativeLibraryAssets.verifiedArchive(parameters)), "original archive retained");
+        });
+        var library = nativeLibrary.get();
+        check(library.getMTScriptMacroInfo("sample").get().orElseThrow().macro().equals(MACRO), "native public macro lookup");
+        try (var input = library.read(URI.create("lib://fixture.lib/image.bin").toURL()).get()) {
+            check(Arrays.equals(input.readAllBytes(), BINARY), "native binary resource resolution");
+        }
+        check(library.readAsString(URI.create("lib://fixture.lib/message.txt").toURL()).get().equals("fixture text"), "native text resolution");
+        check(!new net.rptools.maptool.model.library.LibraryManager().addOnLibraryExists("fixture.lib"), "no registration");
+        check(registrationEvents.get() == 0, "no registration event");
+        check(!new net.rptools.maptool.model.gamedata.DataStoreManager().getDefaultDataStoreForRemoteUpdate()
+                .hasProperty("addon:", "fixture.lib", "callbackMarker").get(), "no callback marker");
         var manifest = ready.getAsJsonObject("manifest");
         check(manifest.getAsJsonArray("scripts").size() == 2, "manifest contains scripts only");
         check(manifest.getAsJsonArray("scripts").asList().stream().anyMatch(s ->
@@ -47,10 +98,43 @@ public final class NativeLibraryAssetTests {
         parameters.addProperty("path", "library/mtscript/public/sample.mts");
         EventQueue.invokeAndWait(() -> {
             var script = gson.toJsonTree(NativeLibraryAssets.inspect(parameters)).getAsJsonObject().getAsJsonObject("script");
-            check(script.get("source").getAsString().equals("[abort(0)]"), "exact source returned without execution");
+            check(script.get("source").getAsString().equals(MACRO), "exact source returned without execution");
             parameters.addProperty("path", "../secret.txt");
             rejects(() -> NativeLibraryAssets.inspect(parameters));
         });
+
+        EventQueue.invokeAndWait(() -> {
+            NativeLibraryAssets.cancel(parameters);
+            rejects(() -> NativeLibraryAssets.prepared(parameters));
+            rejects(() -> NativeLibraryAssets.verifiedArchive(parameters));
+        });
+        // A completed native object becomes unavailable when its advertised version changes.
+        byte[] replacement = archive("fixture.lib", "2");
+        var replacementKey = new MD5Key(replacement).toString();
+        var replacementParameters = advertise(replacementKey, "2");
+        request(replacementParameters);
+        EventQueue.invokeAndWait(() -> {
+            NativeLibraryAssets.header(header(replacementKey, replacement.length));
+            NativeLibraryAssets.chunk(chunk(replacementKey, replacement, 0, replacement.length));
+        });
+        check(awaitTerminal(replacementParameters).get("prepared").getAsBoolean(), "replacement prepared");
+        advertise(replacementKey, "3");
+        EventQueue.invokeAndWait(() -> rejects(() -> NativeLibraryAssets.prepared(replacementParameters)));
+        advertise(replacementKey, "2");
+        check(request(replacementParameters).get("state").getAsString().equals("expired"), "old identity remains expired");
+
+        byte[] late = archive("fixture.lib", "4");
+        String lateKey = new MD5Key(late).toString();
+        var lateParameters = advertise(lateKey, "4");
+        request(lateParameters);
+        EventQueue.invokeAndWait(() -> {
+            NativeLibraryAssets.header(header(lateKey, late.length));
+            NativeLibraryAssets.chunk(chunk(lateKey, late, 0, late.length));
+            NativeLibraryAssets.cancel(lateParameters);
+        });
+        NativeLibraryAssets.awaitVerificationCleanup();
+        check(request(lateParameters).get("state").getAsString().equals("cancelled"), "late native preparation discarded");
+        EventQueue.invokeAndWait(() -> rejects(() -> NativeLibraryAssets.prepared(lateParameters)));
 
         var badDigest = advertise("00000000000000000000000000000001");
         request(badDigest);
@@ -70,6 +154,34 @@ public final class NativeLibraryAssetTests {
             NativeLibraryAssets.chunk(chunk(wrongKey, wrongNamespace, 0, wrongNamespace.length));
         });
         check(awaitTerminal(wrongIdentity).get("state").getAsString().equals("failed"), "archive namespace mismatch rejected");
+
+        byte[] wrongVersion = archive("fixture.lib", "5");
+        String wrongVersionKey = new MD5Key(wrongVersion).toString();
+        var versionMismatch = advertise(wrongVersionKey, "6");
+        request(versionMismatch);
+        EventQueue.invokeAndWait(() -> {
+            NativeLibraryAssets.header(header(wrongVersionKey, wrongVersion.length));
+            NativeLibraryAssets.chunk(chunk(wrongVersionKey, wrongVersion, 0, wrongVersion.length));
+        });
+        check(awaitTerminal(versionMismatch).get("state").getAsString().equals("failed"), "archive version mismatch rejected");
+
+        // A small compressed transfer must not permit unbounded native expansion.
+        var expanded = new ByteArrayOutputStream();
+        try (var zip = new ZipOutputStream(expanded)) {
+            zip.putNextEntry(new ZipEntry("library/public/huge.bin"));
+            byte[] block = new byte[1024 * 1024];
+            for (int i = 0; i < 65; i++) zip.write(block);
+            zip.closeEntry();
+        }
+        byte[] oversizedArchive = expanded.toByteArray();
+        String expandedKey = new MD5Key(oversizedArchive).toString();
+        var expandedParameters = advertise(expandedKey);
+        request(expandedParameters);
+        EventQueue.invokeAndWait(() -> {
+            NativeLibraryAssets.header(header(expandedKey, oversizedArchive.length));
+            NativeLibraryAssets.chunk(chunk(expandedKey, oversizedArchive, 0, oversizedArchive.length));
+        });
+        check(awaitTerminal(expandedParameters).get("state").getAsString().equals("failed"), "expanded archive limit");
 
         var cancelled = advertise("00000000000000000000000000000002");
         request(cancelled);
@@ -104,28 +216,51 @@ public final class NativeLibraryAssetTests {
             rejects(() -> NativeLibraryAssets.request(parameters, k -> sent.incrementAndGet()));
         });
         check(request(wrongLength).get("state").getAsString().equals("failed"), "oversized chunk rejected");
+        EventQueue.invokeAndWait(NativeLibraryAssets::close);
+        NativeLibraryAssets.awaitVerificationCleanup();
+        try (var paths = Files.list(Path.of(System.getProperty("MAPTOOL_DATADIR")))) {
+            check(paths.noneMatch(path -> path.getFileName().toString().startsWith("addon-")), "transfer files cleaned");
+        }
+        check(registrationEvents.get() == 0, "no registration events during preparation");
+        check(outbound.get() == 0, "no outbound native commands");
+        client.close();
+        System.out.println("PASS verified native library preparation and resource resolution");
         System.out.println("PASS read-only native asset transfer, archive source, bounds, digest, cancellation and stale references");
     }
 
+    private static final byte[] BINARY = {0, (byte) 255, 4, 0, (byte) 128};
+
     private static byte[] archive(String namespace) throws IOException {
+        return archive(namespace, "1");
+    }
+
+    private static byte[] archive(String namespace, String version) throws IOException {
         var bytes = new ByteArrayOutputStream();
         try (var zip = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {
-            for (var item : Map.of("library.json", "{\"namespace\":\"" + namespace + "\",\"version\":\"1\"}",
-                    "library/mtscript/public/sample.mts", "[abort(0)]",
+            for (var item : Map.of("library.json", "{\"namespace\":\"" + namespace + "\",\"version\":\"" + version + "\",\"allowsUriAccess\":true}",
+                    "library/mtscript/public/sample.mts", MACRO,
                     "library/public/sample.js", "MTScript.registerMacro('fixture.sample', () => { throw new Error('must never run'); });",
-                    "library/public/image.bin", "not a script").entrySet()) {
+                    "library/public/message.txt", "fixture text",
+                    "events.json", "{\"events\":[{\"name\":\"onInit\",\"mts\":\"public/sample\"}]}").entrySet()) {
                 zip.putNextEntry(new ZipEntry(item.getKey()));
                 zip.write(item.getValue().getBytes(StandardCharsets.UTF_8));
                 zip.closeEntry();
             }
+            zip.putNextEntry(new ZipEntry("library/public/image.bin"));
+            zip.write(BINARY);
+            zip.closeEntry();
         }
         return bytes.toByteArray();
     }
 
     private static JsonObject advertise(String key) throws Exception {
+        return advertise(key, "1");
+    }
+
+    private static JsonObject advertise(String key, String version) throws Exception {
         NativeAddOns.receiveHandshake(AddOnLibraryListDto.newBuilder().addLibraries(
                 AddOnLibraryListDto.AddOnLibraryEntryDto.newBuilder().setMd5Hash(key)
-                        .setDetails(AddOnLibraryDto.newBuilder().setNamespace("fixture.lib").setVersion("1"))).build());
+                        .setDetails(AddOnLibraryDto.newBuilder().setNamespace("fixture.lib").setVersion(version))).build());
         EventQueue.invokeAndWait(() -> {});
         var parameters = new JsonObject();
         parameters.addProperty("namespace", "fixture.lib");

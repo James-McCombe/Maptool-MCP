@@ -393,3 +393,156 @@
    public void init() {
      SwingUtilities.invokeLater(
          () -> {
+--- a/net/rptools/maptool/model/library/addon/AddOnLibraryImporter.java
++++ b/net/rptools/maptool/model/library/addon/AddOnLibraryImporter.java
+@@ -42,6 +42,17 @@
+ /** Class for importing Drop In Libraries. */
+ public class AddOnLibraryImporter {
+ 
++  // Passive preparation uses native Asset objects without publishing them to the global cache.
++  private final Map<MD5Key, Asset> preparedAssets;
++
++  public AddOnLibraryImporter() {
++    this(null);
++  }
++
++  public AddOnLibraryImporter(Map<MD5Key, Asset> preparedAssets) {
++    this.preparedAssets = preparedAssets;
++  }
++
+   /** The file extension for add-on library files. */
+   public static final String DROP_IN_LIBRARY_EXTENSION = ".mtlib";
+ 
+@@ -202,7 +213,7 @@
+       var asset = Type.MTLIB.getFactory().apply(addOnLib.getNamespace(), data);
+       addAsset(asset);
+ 
+-      return AddOnLibrary.fromDto(
++      var library = AddOnLibrary.fromDto(
+           asset.getMD5Key(),
+           addOnLib,
+           mtsPropBuilder.build(),
+@@ -210,6 +221,10 @@
+           statSheetsBuilder.build(),
+           slashCommandsBuilder.build(),
+           pathAssetMap);
++      if (preparedAssets != null) {
++        library.usePreparedAssets(preparedAssets);
++      }
++      return library;
+     }
+   }
+ 
+@@ -250,7 +265,7 @@
+         byte[] bytes = inputStream.readAllBytes();
+         MediaType mediaType = Asset.getMediaType(entry.getName(), bytes);
+         Asset asset =
+-            Type.fromMediaType(mediaType).getFactory().apply(namespace + "/" + path, bytes);
++            createAsset(namespace + "/" + path, bytes, mediaType);
+         addAsset(asset);
+         pathAssetMap.put(path, Pair.with(asset.getMD5Key(), asset.getType()));
+       }
+@@ -279,7 +294,7 @@
+         byte[] bytes = inputStream.readAllBytes();
+         MediaType mediaType = Asset.getMediaType(entry.getName(), bytes);
+         Asset asset =
+-            Type.fromMediaType(mediaType).getFactory().apply(namespace + "/" + path, bytes);
++            createAsset(namespace + "/" + path, bytes, mediaType);
+         addAsset(asset);
+         pathAssetMap.put(path, Pair.with(asset.getMD5Key(), asset.getType()));
+       }
+@@ -292,7 +307,24 @@
+    *
+    * @param asset the {@link Asset} to add.
+    */
++  private Asset createAsset(String name, byte[] bytes, MediaType mediaType) {
++    Asset asset = Type.fromMediaType(mediaType).getFactory().apply(name, bytes);
++    // Native unsupported media types become empty placeholders. Keep the original
++    // binary resource as a native DATA asset in the passive preparation store.
++    if (preparedAssets != null && !java.util.Arrays.equals(asset.getData(), bytes)) {
++      asset = Asset.createDataAssetType(name, bytes);
++    }
++    return asset;
++  }
++
+   private void addAsset(Asset asset) {
++    if (preparedAssets != null) {
++      var previous = preparedAssets.putIfAbsent(asset.getMD5Key(), asset);
++      if (previous != null && !java.util.Arrays.equals(previous.getData(), asset.getData())) {
++        throw new IllegalArgumentException("Conflicting native asset content");
++      }
++      return;
++    }
+     if (!AssetManager.hasAsset(asset)
+         || AssetManager.getAsset(asset.getMD5Key()).getData().length == 0) {
+       AssetManager.putAsset(asset);
+--- a/net/rptools/maptool/model/library/addon/AddOnLibrary.java
++++ b/net/rptools/maptool/model/library/addon/AddOnLibrary.java
+@@ -147,6 +147,13 @@
+   /** The ID of the asset for the whole of the add-on Library. */
+   private final MD5Key assetKey;
+ 
++  // Preserve native lookup semantics while allowing isolated passive preparation.
++  private java.util.function.Function<MD5Key, Asset> assetLookup = AssetManager::getAsset;
++
++  void usePreparedAssets(Map<MD5Key, Asset> assets) {
++    assetLookup = assets::get;
++  }
++
+   /** The name of the JavaScript context for the add on library. */
+   private final String jsContextName;
+ 
+@@ -346,7 +353,7 @@
+       String macroName, MTScript macro) {
+     return CompletableFuture.supplyAsync(
+         () -> {
+-          Asset asset = AssetManager.getAsset(macro.md5Key());
++          Asset asset = assetLookup.apply(macro.md5Key());
+           String command = asset.getDataAsString();
+           // Drop In Library Functions are always trusted as only GM can add and no one can edit.
+           return Optional.of(
+@@ -432,7 +439,7 @@
+       return CompletableFuture.supplyAsync(
+           () -> {
+             var asset = pathAssetMap.get(readMeFile);
+-            return Optional.of(AssetManager.getAsset(asset.getValue0()));
++            return Optional.of(assetLookup.apply(asset.getValue0()));
+           });
+     }
+   }
+@@ -445,7 +452,7 @@
+       return CompletableFuture.supplyAsync(
+           () -> {
+             var asset = pathAssetMap.get(licenseFile);
+-            return Optional.of(AssetManager.getAsset(asset.getValue0()));
++            return Optional.of(assetLookup.apply(asset.getValue0()));
+           });
+     }
+   }
+@@ -518,7 +525,7 @@
+       }
+       return CompletableFuture.supplyAsync(
+           () -> {
+-            Asset asset = AssetManager.getAsset(values.getValue0());
++            Asset asset = assetLookup.apply(values.getValue0());
+             return asset.getDataAsString();
+           });
+     } else {
+@@ -536,7 +543,7 @@
+       }
+       return CompletableFuture.supplyAsync(
+           () -> {
+-            Asset asset = AssetManager.getAsset(values.getValue0());
++            Asset asset = assetLookup.apply(values.getValue0());
+             return new ByteArrayInputStream(asset.getData());
+           });
+     } else {
+@@ -704,7 +711,7 @@
+           if (val == null) {
+             return DataValueFactory.undefined(path);
+           }
+-          Asset asset = AssetManager.getAsset(val.getValue0());
++          Asset asset = assetLookup.apply(val.getValue0());
+           return DataValueFactory.fromAsset(filePath, asset);
+         });
+   }

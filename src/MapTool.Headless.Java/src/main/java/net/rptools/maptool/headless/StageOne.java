@@ -118,8 +118,15 @@ public final class StageOne {
         } finally {
             ready = false;
             stopping.countDown();
-            EventQueue.invokeAndWait(NativeGameData::clear);
-            client.close();
+            EventQueue.invokeAndWait(() -> {
+                NativeLibraryAssets.close();
+                NativeGameData.clear();
+            });
+            try {
+                NativeLibraryAssets.awaitVerificationCleanup();
+            } finally {
+                client.close();
+            }
             Runtime.getRuntime().removeShutdownHook(shutdown);
             System.out.println("DISCONNECTED state=" + client.getState()
                     + " transportAlive=" + client.getConnection().isAlive());

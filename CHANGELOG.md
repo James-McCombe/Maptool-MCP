@@ -1,5 +1,33 @@
 # Milestone history and validation
 
+## Native runtime increment 3 ? Verified native library preparation
+
+The verified MTLib transfer now retains the original archive and prepares a
+native AddOnLibrary using the pinned importer, isolated native Asset storage
+and native resource lookup. All entries are checked for size and CRC before
+import. Unknown binary resource types retain their original bytes as native
+DATA assets. Storage is limited to 64 MiB transferred and 64 MiB expanded
+per archive, four prepared libraries and 128 transfer identities per session.
+Cancellation, reference replacement and shutdown invalidate the prepared
+object and archive; late verification results are discarded. Terminal keys
+require a new session for retry. Active registration and callbacks remain
+outside this increment.
+
+External PowerShell with the pinned Java 21 JDK, installed MapTool 1.18.9
+app dependencies and upstream revision `0016acbddd8958a588caa0c8faaee862420251e9`
+completed `Invoke-NativeClient.ps1 @native -Action Test` (eight native Java
+scenario processes, exit 0). Following added cancellation, identity,
+expanded-size and cleanup tests, `Invoke-NativeClient.ps1 @native -Action Build`
+compiled successfully and direct isolated JVM runs of `NativeLibraryAssetTests`
+and `LifecycleTests` both passed (exit 0). Synthetic fixtures verified original
+archive bytes, native public macro source, text and binary resources, mismatch
+rejection, cancellation and late-result discard, cleanup, and absence of
+registration events, callback marker and outbound native commands. The normal
+sandbox encountered the known JAR AccessDeniedException; external validation
+succeeded. The application JAR SHA-256 remained pinned. No live campaign or
+C# regression run was required for these Java-only changes.
+
+
 ## Native runtime increment 2 — Passive game data
 
 The native handshake imports shared game data through GameDataImporter and

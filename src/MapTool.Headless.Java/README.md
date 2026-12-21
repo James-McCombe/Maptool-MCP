@@ -111,7 +111,14 @@ archive; this query does not retrieve assets or initialize libraries.
 Use `get_add_on_archive <namespace> <assetKey>` with an advertised identity
 to request and poll the native read-only MTLib download. When state is
 `ready`, the result includes the verified metadata and script inventory.
+`prepared: true` indicates that the original MTLib and its native resources
+are retained in the isolated session. Preparation uses the native importer
+and resource lookup without registration. The transfer limit is 64 MiB,
+expanded archive content is limited to 64 MiB, and at most four prepared
+libraries and 128 transfer identities are retained per session.
 Use `inspect_add_on_script <namespace> <assetKey> <path>` with an exact
 manifest path to retrieve source and lexical dependency hints. A pending
-download can be stopped locally with `cancel_add_on_archive <namespace>
-<assetKey>`. Archive registration and macro execution are deferred.
+download or prepared library can be cancelled locally with
+`cancel_add_on_archive <namespace> <assetKey>`. Cancellation, changed
+advertisements and shutdown invalidate prepared resources.
+Archive registration and macro execution are deferred.
