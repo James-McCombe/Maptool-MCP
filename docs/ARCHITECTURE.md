@@ -159,11 +159,25 @@ preserved through explicit --legacy-protocol mode for transition and
 regression testing. The default console path uses only Java. Neither
 mode launches the other runtime.
 
-Strict headless mode retains the Stage 1 guard against unsupported
-campaign-changing messages. Current capabilities cover status, campaign
-metadata, map and token summaries, runtime information, and shutdown.
-Native incremental map/token adaptation, selection context, script
-callbacks, and additional API migration remain future milestones.
+The headless event adapter uses the same native Campaign, Zone, Token and
+InitiativeList model methods as the graphical client. The native receiver
+enqueues decoded messages on the EDT, which also serves IPC state queries.
+This serializes ordered model updates and reads. The compatibility overlay
+removes renderer dependencies from model operations where necessary. C#
+delivers compact notifications on an ordered asynchronous consumer task,
+independent of request correlation.
+
+Native map replacement is also the reconciliation mechanism. A missing token
+or ambiguous initiative update requests a native GetZone; state queries are
+unavailable while that request is outstanding. A timeout, map removal or
+campaign replacement during reconciliation invalidates the session. Unknown
+campaign-changing messages and targeted peer execution still fail closed.
+The native protocol has no event sequence or revision identifier, so the
+session cannot detect every lost, duplicated or reordered application-level
+update. A fresh session obtains the initial authoritative campaign.
+
+Selection context, script callbacks, additional API migration and framework
+initialization remain future milestones.
 See [Stage 1 results](HEADLESS-RUNTIME-INVESTIGATION.md#stage-1-native-gm-runtime).
 
 ## Human authority and incremental development

@@ -49,6 +49,43 @@ public class NativeAdapterProcessTests
     }
 
     [TestMethod]
+    public async Task SlowEventConsumerDoesNotBlockResponsesAndEventsStayOrdered()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var release = new ManualResetEventSlim();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var received = new List<string>();
+        await using var adapter = new NativeAdapterProcess(Fixture("""
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            $request = [Console]::ReadLine() | ConvertFrom-Json
+            [Console]::WriteLine('{"event":"token_moved","data":{"mapId":"map","tokenId":"token"},"version":1}')
+            [Console]::WriteLine('{"event":"token_updated","data":{"mapId":"map","tokenId":"token"},"version":1}')
+            [Console]::WriteLine((@{id=$request.id;success=$true;result=@{}} | ConvertTo-Json -Compress))
+            $shutdown = [Console]::ReadLine() | ConvertFrom-Json
+            [Console]::WriteLine((@{id=$shutdown.id;success=$true;result=@{}} | ConvertTo-Json -Compress))
+            """), e =>
+        {
+            var name = e.GetProperty("event").GetString()!;
+            received.Add(name);
+            if (name == "token_moved")
+            {
+                started.TrySetResult();
+                release.Wait(deadline.Token);
+            }
+        });
+        try
+        {
+            await adapter.Ready.WaitAsync(deadline.Token);
+            var request = adapter.RequestAsync("get_token", new { mapId = "map", tokenId = "token" }, deadline.Token);
+            await started.Task.WaitAsync(deadline.Token);
+            Assert.IsTrue((await request).GetProperty("success").GetBoolean());
+        }
+        finally { release.Set(); }
+        await adapter.ShutdownAsync(deadline.Token);
+        CollectionAssert.AreEqual(new[] { "ready", "token_moved", "token_updated" }, received);
+    }
+
+    [TestMethod]
     public async Task MalformedResponseFailsPendingRequest()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));

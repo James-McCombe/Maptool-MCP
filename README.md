@@ -12,11 +12,11 @@ future integration and is not included yet.** This project is not affiliated
 with, endorsed by, or an official product of RPTools. MapTool is maintained by
 RPTools; see the official [MapTool repository](https://github.com/RPTools/maptool).
 
-## Persistent native console (Milestone 7.2d)
+## Persistent native console (Milestone 7.2e)
 
 The default console mode launches an internal Java adapter and maintains a
 single native MapTool GM connection. It exposes runtime status, campaign
-metadata, map and token summaries, native events, and graceful shutdown.
+metadata, synchronized map/token state, initiative queries, native events, and graceful shutdown.
 Build the adapter and configure Java as described in the
 [native adapter README](src/MapTool.Headless.Java/README.md).
 

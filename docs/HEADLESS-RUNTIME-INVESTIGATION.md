@@ -534,3 +534,92 @@ malformed output and cancellation. The complete C# Release regression
 suite passed 402 tests, with zero failures or skips. The Release build
 reported zero warnings and errors. The pinned MapTool JAR SHA-256 remains
 23cad5dc002750980adb3398a77a5f3f71a4fea4e6533e102d87c3a7cd1d12f9.
+
+## Milestone 7.2e — Native campaign event synchronization
+
+Source inspection of pinned 1.18.9 confirmed the following native paths.
+All supported headless model operations and IPC state queries run on the
+EDT. Receive order matters for replacements, deletions and subsequent
+partial updates.
+
+| Native message(s) | Native processing and headless behavior |
+| --- | --- |
+| SetCampaignMsg | ClientMessageHandler calls MapTool.setCampaign; headless uses MapToolClient.setCampaign(Campaign.fromDto). Complete campaign replacement. Server installs roster before sending initial campaign. |
+| PutZoneMsg, RemoveZoneMsg | Campaign.putZone/removeZone update the GUID-indexed model. PutZone completely replaces an existing map, including tokens and initiative. No renderer is created. |
+| RenameZoneMsg, ChangeZoneDisplayNameMsg, SetZoneVisibilityMsg, SetZoneGridSizeMsg, SetZoneHasFowMsg, SetVisionTypeMsg, SetBoardMsg | Native Zone setters modify existing map state. Rename and display alias are distinct. |
+| EnforceZoneMsg, EnforceZoneViewMsg, RestoreZoneViewMsg | GUI renderer navigation and view state. Enforced map is reported as a view request; player map changes use UpdatePlayerStatusMsg and native Player fields. Independent local selection/current renderer is deferred. |
+| SetCampaignNameMsg, SetCampaignLandingMapMsg, UpdateCampaignMsg, UpdateCampaignMacrosMsg, UpdateGmMacrosMsg | Native campaign metadata, CampaignProperties replacement and macro definition arrays. No macro execution. |
+| PutTokenMsg, EditTokenMsg | Token.fromDto followed by Zone.putToken/editToken. Complete token replacement; native ordered token list is updated by GUID. Edit also posts TokenEdited. |
+| RemoveTokenMsg, RemoveTokensMsg | Zone.removeToken/removeTokens remove GUIDs from both map and ordered list. Repeated removal is harmless. |
+| UpdateTokenPropertyMsg | Token.updateProperty applies the specified native Update to the existing token and posts model changes; preserves unrelated fields. GUI light flushing is bypassed in strict headless mode. |
+| StartTokenMoveMsg, UpdateTokenMoveMsg, StopTokenMoveMsg, ToggleTokenMoveWaypointMsg | Native renderer movement-selection preview, not committed positions. Updates may be coalesced by the native movement queue. Committed motion is observed from token DTO or position property updates. |
+| SetTokenLocationMsg | Native handler is restricted to a player named Table and involves screen-coordinate conversion and outbound mutation. Other identities ignore it. |
+| UpdateInitiativeMsg, UpdateTokenInitiativeMsg | InitiativeList.fromDto / Zone.setInitiativeList replace the list; TokenInitiative.update changes an indexed occurrence without transmitting. Native index mismatch falls back to a unique token occurrence. Ambiguous occurrences trigger map reconciliation. |
+| MessageMsg | TextMessageDto provides source, channel, optional target and raw message. Headless emits inert JSON; no chat macro transformation is executed. |
+| PlayerConnectedMsg, PlayerDisconnectedMsg, UpdatePlayerStatusMsg | Native client roster add/remove and Player map GUID/loaded fields. The graphical handler updates status synchronously on the receiver; headless queues it for consistent roster order. |
+| HeartbeatMsg, live typing, pointers, notification/view commands | No durable campaign-model mutations. Native periodic heartbeat still sends on the single connection. |
+| SetFowMsg, ExposeFowMsg, HideFowMsg, ClearExposedAreaMsg, UpdateExposedAreaMetaMsg, UpdateMaskTopologyMsg | Native Zone fog/meta and topology model methods. Renderer-only flushes are omitted. |
+| PutLabelMsg, RemoveLabelMsg, DrawMsg, UpdateDrawingMsg, UndoDrawMsg, ClearAllDrawingsMsg, SetWallTopologyMsg, UpdateWallDataMsg | Native Zone label, drawable and wall model methods. |
+| SetServerPolicyMsg | ServerPolicy.fromDto, MapToolClient.setServerPolicy. |
+| ExecLinkMsg, ExecFunctionMsg | Native ExecFunction.isMessageForMe determines targeting. Non-targeted requests are ignored; targeted requests invalidate the session without execution. |
+| BootPlayerMsg, transport failure | Self boot or unexpected disconnect invalidates the session. Boot directed at another player is ignored. |
+
+Native model sources:
+[Campaign](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Campaign.java),
+[Zone](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Zone.java),
+[Token](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java),
+[InitiativeList](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java).
+Server sources:
+[MapToolServer](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/MapToolServer.java),
+[ServerMessageHandler](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java),
+[ServerCommandClientImpl](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ServerCommandClientImpl.java).
+
+The server registers clients before initial campaign transmission and forwards
+many messages while posting their model update to its EDT. Native messages do
+not carry a campaign revision. Headless serializes processing of the initial
+snapshot and subsequent events, including those received before IPC readiness.
+An unexpected map-targeted event before its map exists is terminal. Recovery
+from an unknown map remains unverified. Native handlers explicitly tolerate late
+rename, alias, grid, vision, wall and undo-draw events for maps that no longer
+exist. Headless preserves these no-op cases. Token deletion uses native
+Zone removal. Initiative removal is driven by subsequent authoritative
+initiative messages. Calling InitiativeList.update to prune entries locally
+would send an unauthorized update to the server. A single GetZone request reconciles an
+observable inconsistency on a known map. The matching map replacement is
+accepted, with state queries suspended until it arrives. Native source does
+not provide causal versioning or a snapshot barrier. Repeated GUID-token/map
+puts and deletes converge. Duplicate non-idempotent operations (for example
+flipX) lack identity and cannot in general be distinguished from legitimate
+repeated actions.
+
+Remaining Stage 1 guards include renderer-derived ExposePcAreaMsg, asset
+transfer, framework/add-on and data-store synchronization, and unknown
+native messages. Targeted peer execution remains disabled; framework
+initialization, map renderer/view state and selection context are deferred.
+No automatic reconnect, asset download, macro execution or campaign write
+was added.
+
+
+### Validation
+
+The Java launcher passed event and lifecycle fixtures against the pinned JAR.
+The focused C# IPC suite passed 6 tests and the complete C# suite passed
+403 tests (zero failures/skips). Release C# compilation passed with zero
+warnings/errors. The fixture drives the real native ClientMessageHandler
+with serialized protobuf events. The reconciliation fixture injects a
+same-map PutZone response because its client is disconnected. Live GetZone
+reconciliation was not triggered during owner gameplay.
+
+Three bounded, separate read-only observations used the distinct native GM
+identity. The 120-second run confirmed idle stability. The 300-second
+owner-guided observation saw token movement, property updates, initiative,
+map and chat events without disconnection. The subsequent 60-second
+gameplay observation recorded 2 moves, 87 token updates, 3 initiative
+updates, 3 map updates, 12 chat messages and 3 heartbeats. Token coordinates
+and raw HP reflected changes; initiative advanced from round 1/current
+index 4 to round 2/current index 0, and subsequent queries confirmed the
+new state. Each run verified one client TCP connection owned by Java,
+normal console exit and transport disconnection. The final 60-second run
+preceded the last narrow native-equivalent missing-map no-op adjustments,
+which were verified in Java fixtures. No new test token or map creation,
+removal, or remote roster departure was observed in the live windows.

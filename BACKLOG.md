@@ -160,8 +160,10 @@ The persistent bidirectional session and distinction between movement previews a
 - [x] Stage 1: initialize the pinned native runtime in an independent, display-free GM process and receive the initial campaign; validate the bounded read-only connection and shutdown against the development server. See [Stage 1 results](docs/HEADLESS-RUNTIME-INVESTIGATION.md#stage-1-native-gm-runtime).
 - [x] Stage 1 owner review approved persistent C#/Java integration (7.2d).
 - [x] 7.2d: persistent Java process, correlated NDJSON, read-only native queries, asynchronous event delivery and single-connection live validation.
-- [ ] 7.2d owner review: persistent process, JSON IPC, native read-only queries and event delivery.
-- [ ] Approve native incremental event adaptation, map context and selection work.
+- [x] 7.2d owner review approved native incremental campaign event synchronization (7.2e).
+- [x] 7.2e implementation: native campaign/map/token and initiative updates, compact IPC notifications, focused token and initiative queries, and targeted map reconciliation.
+- [ ] 7.2e owner acceptance: review automated and live evidence and remaining native event limitations.
+- [ ] Approve native client map context and selection work.
 - [ ] Implement and test an authorized harmless macro in an independent native GM execution context, verifying token selection, native output and independence from the human GM's selection. Test macro creation/modification requires owner authorization.
 - [ ] Execution API, authorization, result handling, console and further live validation remain pending an approved implementation design. See [Phase A](docs/PROTOCOL.md#native-macro-execution-investigation).
 

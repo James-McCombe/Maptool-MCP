@@ -44,7 +44,7 @@ internal static class NativeConsole
         {
             await using var adapter = new NativeAdapterProcess(start, e => Console.WriteLine(e.GetRawText()));
             await adapter.Ready.WaitAsync(TimeSpan.FromMinutes(2), cancellation.Token);
-            Console.WriteLine("Commands: get_status, get_campaign_info, get_runtime_info, list_maps, list_tokens <mapId>, shutdown");
+            Console.WriteLine("Commands: get_status, get_campaign_info, get_runtime_info, list_maps, list_tokens <mapId>, get_token <mapId> <tokenId>, get_initiative <mapId>, shutdown");
             while (!cancellation.IsCancellationRequested)
             {
                 var input = Task.Run(Console.ReadLine).WaitAsync(cancellation.Token);
@@ -52,10 +52,16 @@ internal static class NativeConsole
                     throw new IOException("Native runtime terminated unexpectedly.");
                 var line = await input;
                 if (line is null || line.Trim() == "shutdown") break;
-                var parts = line.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var parts = line.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 if (parts.Length == 0) continue;
-                if (parts[0] is not ("get_status" or "get_campaign_info" or "get_runtime_info" or "list_maps" or "list_tokens") ||
-                    (parts[0] == "list_tokens" ? parts.Length != 2 : parts.Length != 1))
+                var expected = parts[0] switch
+                {
+                    "get_status" or "get_campaign_info" or "get_runtime_info" or "list_maps" => 1,
+                    "list_tokens" or "get_initiative" => 2,
+                    "get_token" => 3,
+                    _ => 0
+                };
+                if (parts.Length != expected)
                 {
                     Console.Error.WriteLine("Invalid command.");
                     continue;
@@ -63,6 +69,7 @@ internal static class NativeConsole
                 using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
                 requestTimeout.CancelAfter(TimeSpan.FromSeconds(30));
                 var response = await adapter.RequestAsync(parts[0],
+                    parts.Length == 3 ? new { mapId = parts[1], tokenId = parts[2] } :
                     parts.Length == 2 ? new { mapId = parts[1] } : null, requestTimeout.Token);
                 Console.WriteLine(response.GetRawText());
             }

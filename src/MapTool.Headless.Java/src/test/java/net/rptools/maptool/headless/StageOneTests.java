@@ -10,10 +10,10 @@ import net.rptools.maptool.client.ClientMessageHandler;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.client.MapToolClient;
 import net.rptools.maptool.client.RemoteServerConfig;
-import net.rptools.maptool.model.Campaign;
+import net.rptools.maptool.model.*;
+import net.rptools.maptool.model.drawing.DrawableColorPaint;
 import net.rptools.maptool.model.player.LocalPlayer;
-import net.rptools.maptool.server.proto.Message;
-import net.rptools.maptool.server.proto.SetCampaignMsg;
+import net.rptools.maptool.server.proto.*;
 
 public final class StageOneTests {
     public static void main(String[] args) throws Exception {
@@ -45,6 +45,8 @@ public final class StageOneTests {
             check(NativeAdapter.execute(client, "list_maps", parameters) instanceof java.util.List, "IPC maps");
             check(NativeAdapter.status(client).get("connected").equals(false), "IPC disconnected status");
             rejects(() -> NativeAdapter.execute(client, "unknown", parameters));
+            if (args.length == 0) eventTests(client);
+            else terminalEventTest(client, args[0]);
             check(Window.getWindows().length == 0, "no windows");
         } finally {
             client.close();
@@ -52,6 +54,161 @@ public final class StageOneTests {
         check(client.getState() == MapToolClient.State.Closed, "closed state");
         check(!client.getConnection().isAlive(), "closed transport");
         System.out.println("PASS configuration, native initialization, campaign dispatch, no windows, shutdown");
+    }
+
+    private static void eventTests(MapToolClient client) throws Exception {
+        var handler = new ClientMessageHandler(client);
+        var output = new java.io.StringWriter();
+        var protocol = NativeAdapter.class.getDeclaredField("protocol");
+        protocol.setAccessible(true);
+        protocol.set(null, new java.io.PrintWriter(output));
+        var ready = NativeAdapter.class.getDeclaredField("ready");
+        ready.setAccessible(true);
+        ready.set(null, true);
+        var fixture = new Zone();
+        fixture.setGrid(new SquareGrid());
+        fixture.setBackgroundPaint(new DrawableColorPaint(0));
+        fixture.setName("Fixture map");
+        String mapId = fixture.getId().toString();
+        var token = new Token();
+        token.setName("Original");
+        token.setProperty("preserve", "unchanged");
+        String tokenId = token.getId().toString();
+
+        // Queue consecutive messages without an intervening query, as the receiver does.
+        receive(handler, Message.newBuilder().setPutZoneMsg(PutZoneMsg.newBuilder().setZone(fixture.toDto())));
+        var put = Message.newBuilder().setPutTokenMsg(PutTokenMsg.newBuilder().setZoneGuid(mapId).setToken(token.toDto()));
+        receive(handler, put);
+        receive(handler, put);
+        receive(handler, property(mapId, tokenId, TokenUpdateDto.setXY, integer(40), integer(50)));
+        receive(handler, property(mapId, tokenId, TokenUpdateDto.setXY, integer(40), integer(50)));
+        receive(handler, property(mapId, tokenId, TokenUpdateDto.setProperty, string("HP"), string("17")));
+        receive(handler, property(mapId, tokenId, TokenUpdateDto.setName, string("Renamed")));
+        receive(handler, property(mapId, tokenId, TokenUpdateDto.setVisible, TokenPropertyValueDto.newBuilder().setBoolValue(false).build()));
+        receive(handler, property(mapId, tokenId, TokenUpdateDto.setLayer, string("GM")));
+        EventQueue.invokeAndWait(() -> {
+            var zone = client.getCampaign().getZone(fixture.getId());
+            check(zone.getAllTokens().size() == 1, "duplicate put does not duplicate token");
+            var actual = zone.getToken(token.getId());
+            check(actual.getX() == 40 && actual.getY() == 50, "ordered committed movement");
+            check("17".equals(actual.getProperty("HP")) && "unchanged".equals(actual.getProperty("preserve")), "property preservation");
+            check(actual.getName().equals("Renamed") && !actual.isVisible() && actual.getLayer() == Zone.Layer.GM, "rename, visibility, layer");
+            var params = new com.google.gson.JsonObject();
+            params.addProperty("mapId", mapId);
+            params.addProperty("tokenId", tokenId);
+            check(((Map<?, ?>) NativeAdapter.execute(client, "get_token", params)).get("x").equals(40), "query on EDT");
+        });
+        receive(handler, Message.newBuilder().setUpdateInitiativeMsg(UpdateInitiativeMsg.newBuilder().setList(
+                InitiativeListDto.newBuilder().setZoneId(mapId).setCurrent(0).setRound(2)
+                        .addTokens(TokenInitiativeDto.newBuilder().setTokenId(tokenId)))));
+        receive(handler, Message.newBuilder().setUpdateTokenInitiativeMsg(UpdateTokenInitiativeMsg.newBuilder()
+                .setZoneGuid(mapId).setTokenGuid(tokenId).setIndex(0).setIsHolding(true)
+                .setState(com.google.protobuf.StringValue.of("12"))));
+        receive(handler, Message.newBuilder().setRenameZoneMsg(RenameZoneMsg.newBuilder().setZoneGuid(mapId).setName("Renamed map")));
+        receive(handler, Message.newBuilder().setSetZoneVisibilityMsg(SetZoneVisibilityMsg.newBuilder().setZoneGuid(mapId).setIsVisible(false)));
+        var player = PlayerDto.newBuilder().setName("fixture-player").setRole("PLAYER").setZoneGuid(mapId);
+        receive(handler, Message.newBuilder().setPlayerConnectedMsg(PlayerConnectedMsg.newBuilder().setPlayer(player)));
+        receive(handler, Message.newBuilder().setMessageMsg(MessageMsg.newBuilder().setMessage(TextMessageDto.newBuilder().setSource("fixture-player").setMessage("hello"))));
+        EventQueue.invokeAndWait(() -> {
+            var zone = client.getCampaign().getZone(fixture.getId());
+            check(zone.getName().equals("Renamed map") && !zone.isVisible(), "map rename and visibility");
+            check(zone.getInitiativeList().getRound() == 2 && zone.getInitiativeList().getTokenInitiative(0).isHolding(), "initiative delta");
+            check(client.isPlayerConnected("fixture-player"), "roster addition");
+        });
+        receive(handler, Message.newBuilder().setPlayerDisconnectedMsg(PlayerDisconnectedMsg.newBuilder().setPlayer(player)));
+        var remove = Message.newBuilder().setRemoveTokenMsg(RemoveTokenMsg.newBuilder().setZoneGuid(mapId).setTokenGuid(tokenId));
+        receive(handler, remove);
+        receive(handler, remove);
+        EventQueue.invokeAndWait(() -> {
+            check(client.getCampaign().getZone(fixture.getId()).getAllTokens().isEmpty(), "idempotent deletion");
+            check(!client.isPlayerConnected("fixture-player"), "roster removal");
+        });
+        // A missing target triggers native GetZone and blocks state queries until a
+        // same-map PutZone arrives. In this disconnected fixture we inject the response.
+        receive(handler, property(mapId, tokenId, TokenUpdateDto.setXY, integer(1), integer(2)));
+        EventQueue.invokeAndWait(() -> {
+            check(NativeEvents.synchronizing(), "missing token schedules reconciliation");
+            try {
+                NativeAdapter.execute(client, "list_maps", new com.google.gson.JsonObject());
+                throw new AssertionError("Queries during reconciliation must fail");
+            } catch (IllegalStateException expected) {}
+        });
+        fixture.putToken(token);
+        receive(handler, Message.newBuilder().setPutZoneMsg(PutZoneMsg.newBuilder().setZone(fixture.toDto())));
+        EventQueue.invokeAndWait(() -> {
+            check(!NativeEvents.synchronizing(), "authoritative map completes reconciliation");
+            check(client.getCampaign().getZone(fixture.getId()).getToken(token.getId()) != null, "map replacement");
+        });
+        receive(handler, Message.newBuilder().setRemoveZoneMsg(RemoveZoneMsg.newBuilder().setZoneGuid(mapId)));
+        receive(handler, Message.newBuilder().setSetZoneGridSizeMsg(SetZoneGridSizeMsg.newBuilder().setZoneGuid(mapId).setSize(100)));
+        EventQueue.invokeAndWait(() -> {
+            check(client.getCampaign().getZone(fixture.getId()) == null, "map removed");
+            check(StageOne.failure.get() == null, "late grid update for removed map is harmless");
+        });
+        var replacement = new Campaign();
+        replacement.setName("Replacement");
+        receive(handler, Message.newBuilder().setSetCampaignMsg(SetCampaignMsg.newBuilder().setCampaign(replacement.toDto())));
+        EventQueue.invokeAndWait(() -> {
+            check(client.getCampaign().getId().equals(replacement.getId()), "campaign replacement");
+            check(client.getCampaign().getZones().isEmpty(), "map removal");
+            check(StageOne.failure.get() == null, "normal events remain supported: " + StageOne.failure.get());
+        });
+        var events = output.toString();
+        for (String event : java.util.List.of("map_added", "token_added", "token_updated", "token_moved",
+                "initiative_updated", "player_connected", "chat", "player_disconnected", "token_removed",
+                "map_updated", "map_removed", "map_sync_pending", "map_reconciled", "campaign_changed"))
+            check(events.contains("\"event\":\"" + event + "\""), "IPC event " + event);
+        receive(handler, Message.newBuilder().setExecLinkMsg(ExecLinkMsg.newBuilder().setLink("never execute").setTarget("someone else")));
+        EventQueue.invokeAndWait(() -> check(StageOne.failure.get() == null, "peer macro targeting another player is ignored"));
+        receive(handler, Message.newBuilder().setExecLinkMsg(ExecLinkMsg.newBuilder().setLink("never execute").setTarget("all")));
+        EventQueue.invokeAndWait(() -> check(StageOne.failure.get() != null, "unsupported execution invalidates session"));
+        StageOne.failure.set(null);
+        handler.handleMessage("fixture", new byte[] {(byte) 0xff});
+        EventQueue.invokeAndWait(() -> check(StageOne.failure.get().equals("Malformed native message"), "malformed event invalidates session"));
+        System.out.println("PASS native event synchronization, ordering, replacement, and terminal guards");
+    }
+
+    private static void terminalEventTest(MapToolClient client, String scenario) throws Exception {
+        var handler = new ClientMessageHandler(client);
+        if (scenario.equals("unknown")) {
+            // A future oneof field is preserved as an unknown protobuf field and does
+            // not select a known MessageTypeCase.
+            handler.handleMessage("fixture", new byte[] {(byte) 0xa0, 0x06, 0x01});
+            EventQueue.invokeAndWait(() -> check(StageOne.failure.get().contains("Unsupported native event"), "unknown event invalidates session"));
+        } else if (scenario.equals("malformed")) {
+            var zone = new Zone();
+            zone.setGrid(new SquareGrid());
+            zone.setBackgroundPaint(new DrawableColorPaint(0));
+            zone.setName("Malformed fixture");
+            String mapId = zone.getId().toString();
+            var token = new Token();
+            token.setName("Token");
+            zone.putToken(token);
+            receive(handler, Message.newBuilder().setPutZoneMsg(PutZoneMsg.newBuilder().setZone(zone.toDto())));
+            receive(handler, property(mapId, token.getId().toString(), TokenUpdateDto.setXY, string("wrong type"), integer(50)));
+            EventQueue.invokeAndWait(() -> {
+                check(StageOne.failure.get() != null, "malformed property invalidates session");
+                check(client.getCampaign().getZone(zone.getId()).getToken(token.getId()).getY() == 0, "malformed update did not partially mutate token");
+            });
+        } else throw new AssertionError("Unknown test scenario");
+        System.out.println("PASS terminal native event: " + scenario);
+    }
+
+    private static void receive(ClientMessageHandler handler, Message.Builder message) {
+        handler.handleMessage("fixture", message.build().toByteArray());
+    }
+
+    private static Message.Builder property(String map, String token, TokenUpdateDto update, TokenPropertyValueDto... values) {
+        return Message.newBuilder().setUpdateTokenPropertyMsg(UpdateTokenPropertyMsg.newBuilder()
+                .setZoneGuid(map).setTokenGuid(token).setProperty(update).addAllValues(java.util.List.of(values)));
+    }
+
+    private static TokenPropertyValueDto integer(int value) {
+        return TokenPropertyValueDto.newBuilder().setIntValue(value).build();
+    }
+
+    private static TokenPropertyValueDto string(String value) {
+        return TokenPropertyValueDto.newBuilder().setStringValue(value).build();
     }
 
     private static void check(boolean condition, String name) {

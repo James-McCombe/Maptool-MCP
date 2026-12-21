@@ -1,5 +1,49 @@
 # Milestone history and validation
 
+## Milestone 7.2e — Native campaign event synchronization
+
+The persistent Java adapter now applies campaign, map, token, initiative
+and roster events to the native models on the EDT. Map and token changes
+emit compact IPC notifications. Drag previews remain renderer interaction.
+Committed token positions arrive through native token updates. The native
+overlay adapts renderer dependencies for light and fog updates. Existing
+campaign queries expose current summaries, with focused token and
+initiative queries added. C# delivers ordered asynchronous notifications
+independently of request/response correlation.
+
+A missing token update or ambiguous initiative occurrence requests an
+authoritative native map replacement. Campaign queries are suspended until
+reconciliation completes. Unresolvable or unsupported state changes and
+targeted peer execution retain terminal guards. Native protocol events have
+no sequence or revision identifier.
+
+Six focused C# IPC tests and all 403 C# regression tests passed
+with zero failures or skips. The Release build succeeded with zero warnings
+and errors. The Java tests exercised native ordered event dispatch, map and
+campaign replacement, token creation and deletion, movement, property
+preservation, initiative, roster, chat, map reconciliation, unknown and
+malformed event guards, cancellation and authentication rejection. The
+original application JAR retains its pinned SHA-256 hash.
+
+The designated development server was observed over separate bounded
+read-only connections of 120, 300 and 60 seconds. During owner gameplay
+in the five-minute window the native session received movement, token,
+map, initiative and chat events while remaining connected. In the final
+60-second gameplay window the IPC stream reported 2 token moves, 87 token
+updates, 3 initiative updates, 3 map updates, 12 chat messages and 3
+heartbeats. Follow-up queries reflected changed coordinates, token HP,
+and initiative advancing from round 1/current index 4 to round 2/current
+index 0. Each window confirmed one Java-owned client TCP connection,
+successful shutdown and TCP disconnection. Live token/map creation and
+removal and remote-player departures were unobserved in live sessions. Deterministic
+fixtures cover these model operations. The owner performed all campaign
+changes in the GUI. The last missing-map no-op adjustments were verified
+in Java fixtures after the second gameplay window.
+
+See the [native event investigation](docs/HEADLESS-RUNTIME-INVESTIGATION.md#milestone-72e--native-campaign-event-synchronization)
+for source evidence, supported messages and remaining limitations. Owner
+review is pending before selection context or macro execution work.
+
 ## Milestone 7.2d — Persistent native runtime and C#/Java integration
 
 The console now defaults to the Java-owned persistent GM session. Added

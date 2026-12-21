@@ -62,7 +62,7 @@ untouched. See [the investigation](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#
 for the validated scope and remaining runtime limitations.
 
 
-## Persistent C# console (7.2d)
+## Persistent C# console (7.2e)
 
 Run the launcher with -Action Build first, using the prerequisites above.
 From the repository root set MAPTOOL_JAVA_HOME to the Java 21 JDK,
@@ -76,7 +76,8 @@ dotnet run --project src/MapTool.Console -- --host 127.0.0.1 --port 51234 --user
 ```
 
 Enter get_status, get_runtime_info, get_campaign_info, list_maps,
-list_tokens followed by a map ID, or shutdown. Each result and native
+list_tokens or get_initiative followed by a map ID, get_token followed by
+a map ID and token ID, or shutdown. Each result and native
 event is printed as JSON. The adapter remains connected between requests.
 The existing C# standalone commands require --legacy-protocol as their
 first argument during the transition.

@@ -46,7 +46,8 @@ public final class NativeAdapter {
 
     public static void chat(net.rptools.maptool.server.proto.TextMessageDto message) {
         if (ready) event("chat", Map.of("source", message.getSource(),
-                "channel", message.getChannel(), "message", message.getMessage()));
+                "channel", message.getChannel(), "message", message.getMessage(),
+                "target", message.hasTarget() ? message.getTarget().getValue() : ""));
     }
 
     public static void campaignUpdated(MapToolClient client) {
@@ -107,12 +108,15 @@ public final class NativeAdapter {
                 if (line != null) EventQueue.invokeAndWait(() -> respond(client, line));
             }
             if (StageOne.failure.get() != null) {
+                if (!connection.isAlive()) event("connection_lost", Map.of("connected", false));
                 event("runtime_error", Map.of("reason", StageOne.failure.get()));
                 return 1;
             }
             return 0;
         } finally {
             ready = false;
+            StageOne.stopping.countDown();
+            EventQueue.invokeAndWait(() -> {});
             client.close();
             Runtime.getRuntime().removeShutdownHook(hook);
             event("disconnected", Map.of("transportAlive", client.getConnection().isAlive()));
@@ -120,18 +124,22 @@ public final class NativeAdapter {
     }
 
     static Map<String, Object> status(MapToolClient client) {
-        return Map.of("connected", client.getConnection().isAlive(),
+        return Map.of("connected", client.getConnection().isAlive() && StageOne.failure.get() == null,
                 "role", client.getPlayer().isGM() ? "GM" : "PLAYER",
-                "state", client.getState().name(), "windows", Window.getWindows().length);
+                "state", client.getState().name(), "windows", Window.getWindows().length,
+                "synchronizing", NativeEvents.synchronizing());
     }
 
     static Map<String, Object> campaign(MapToolClient client) {
         var c = client.getCampaign();
         return Map.of("id", c.getId().toString(), "name", Objects.toString(c.getName(), ""),
-                "mapCount", c.getZones().size());
+                "mapCount", c.getZones().size(), "landingMapId", Objects.toString(c.getLandingMapId(), ""));
     }
 
     static Object execute(MapToolClient client, String operation, JsonObject parameters) {
+        if (StageOne.failure.get() != null) throw new IllegalStateException("Native session invalid");
+        if (NativeEvents.synchronizing() && !Set.of("get_status", "get_runtime_info", "shutdown").contains(operation))
+            throw new IllegalStateException("Map reconciliation pending");
         return switch (operation) {
             case "get_status" -> status(client);
             case "get_campaign_info" -> campaign(client);
@@ -139,14 +147,34 @@ public final class NativeAdapter {
                     "adapterVersion", 1, "javaVersion", System.getProperty("java.version"));
             case "list_maps" -> client.getCampaign().getZones().stream()
                     .map(z -> Map.of("id", z.getId().toString(), "name", z.getName(),
-                            "tokenCount", z.getAllTokens().size())).toList();
+                            "tokenCount", z.getAllTokens().size(), "visible", z.isVisible(),
+                            "playerAlias", Objects.toString(z.getPlayerAlias(), ""),
+                            "hasFog", z.hasFog(), "vision", z.getVisionType().name(),
+                            "gridSize", z.getGrid().getSize())).toList();
             case "list_tokens" -> {
                 String mapId = parameters.get("mapId").getAsString();
                 var zone = client.getCampaign().getZones().stream()
                         .filter(z -> z.getId().toString().equals(mapId)).findFirst()
                         .orElseThrow(() -> new IllegalArgumentException("Unknown map"));
                 yield zone.getAllTokens().stream().map(t -> Map.of("id", t.getId().toString(),
-                        "name", t.getName(), "x", t.getX(), "y", t.getY())).toList();
+                        "name", t.getName(), "x", t.getX(), "y", t.getY(),
+                        "visible", t.isVisible(), "layer", t.getLayer().name())).toList();
+            }
+            case "get_token" -> {
+                var zone = client.getCampaign().getZone(net.rptools.maptool.model.GUID.valueOf(parameters.get("mapId").getAsString()));
+                var token = zone.getToken(net.rptools.maptool.model.GUID.valueOf(parameters.get("tokenId").getAsString()));
+                yield Map.of("id", token.getId().toString(), "name", token.getName(), "x", token.getX(), "y", token.getY(),
+                        "visible", token.isVisible(), "layer", token.getLayer().name(), "properties", token.toDto().getPropertiesMap());
+            }
+            case "get_initiative" -> {
+                var zone = client.getCampaign().getZone(net.rptools.maptool.model.GUID.valueOf(parameters.get("mapId").getAsString()));
+                var list = zone.getInitiativeList();
+                yield Map.of("round", list.getRound(), "current", list.getCurrent(),
+                        "entries", java.util.stream.IntStream.range(0, list.getSize()).mapToObj(i -> {
+                            var entry = list.getTokenInitiative(i);
+                            return Map.of("tokenId", entry.getId().toString(), "holding", entry.isHolding(),
+                                    "state", Objects.toString(entry.getState(), ""));
+                        }).toList());
             }
             case "shutdown" -> Map.of("accepted", true);
             default -> throw new IllegalArgumentException("Unknown operation");
@@ -167,6 +195,9 @@ public final class NativeAdapter {
             Object result = execute(client, operation, parameters);
             send(Map.of("id", id, "success", true, "result", result));
             if (operation.equals("shutdown")) StageOne.stopping.countDown();
+        } catch (IllegalStateException error) {
+            send(Map.of("id", id, "success", false,
+                    "error", Map.of("code", "state_unavailable", "message", "Native campaign state unavailable")));
         } catch (RuntimeException error) {
             send(Map.of("id", id, "success", false,
                     "error", Map.of("code", "invalid_request", "message", "Invalid or unsupported request")));

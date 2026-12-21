@@ -1057,6 +1057,50 @@ process exit status and bounds shutdown duration.
 
 Native source provenance and limitations remain as documented under Stage 1.
 Chat uses the confirmed MessageMsg/TextMessageDto contract and EDT dispatch.
-Incremental campaign changes outside the supported initial campaign and
-roster handling cause a structured runtime error and disconnect; continued
-native campaign synchronization is a subsequent milestone.
+
+## Native campaign event synchronization (7.2e)
+
+Verified against the pinned upstream revision
+`0016acbddd8958a588caa0c8faaee862420251e9`, the vendored protobuf schemas
+and the matching application JAR. The original native
+[ClientMessageHandler](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ClientMessageHandler.java)
+enqueues campaign/model updates on the EDT. The headless receiver dispatches
+each decoded message once to the same EDT used by queries. The headless
+adapter invokes the underlying native model methods and omits GUI effects.
+See the [investigation](HEADLESS-RUNTIME-INVESTIGATION.md#milestone-72e--native-campaign-event-synchronization)
+for message semantics and source references.
+
+IPC event names remain version 1. Existing `campaign_changed`, `chat`,
+`heartbeat`, `ready`, and `disconnected` are preserved. New map notifications
+(`map_added`, `map_removed`, `map_updated`, `map_view_requested`,
+`map_sync_pending`, `map_reconciled`) contain mapId. Token notifications
+(`token_added`, `token_removed`, `token_moved`, `token_updated`) contain
+mapId and tokenId. `initiative_updated` identifies the map. Roster
+notifications contain player name and role; `player_status_changed` also
+identifies the player's map and loaded status. `connection_lost` reports
+transport loss. Notifications describe an applied event, and a later query may
+observe subsequent events. Audit and mutation confirmation require separate evidence.
+
+Map and token summaries include basic map settings, token visibility and
+layer. The focused `get_token` operation accepts mapId and tokenId and returns
+token coordinates, name, visibility, layer and raw stored properties.
+`get_initiative` accepts mapId and returns round, current index and ordered
+entries. `get_status.synchronizing` is true while reconciliation is pending.
+Campaign-dependent queries then return `state_unavailable`. Native message
+data and IPC query results can contain GM-only campaign information.
+
+The native GetZone request produces a PutZone response containing the entire
+map. A missing token update or unresolvable indexed initiative update triggers
+one native GetZone for the affected map. The matching PutZone replaces the
+native map and clears the pending condition. Requests are uncorrelated at the
+native protocol level, so any same-map PutZone is authoritative replacement
+evidence. Concurrent removal, campaign replacement, multiple different maps
+needing refresh or a 15-second timeout invalidates the session. Subsequent
+native events continue to be processed in receive order. No revision,
+sequence or compare-and-swap protection exists. TCP provides ordered
+transport, but silent upstream application omissions and duplicate toggle
+operations cannot be detected from message bytes alone. An unexpected unknown map,
+invalid message or unsupported state-changing event remains terminal.
+Native no-op cases such as a late grid update during map removal are preserved.
+A new adapter session obtains a full campaign snapshot. There is no automatic
+reconnection or independent Java campaign cache.

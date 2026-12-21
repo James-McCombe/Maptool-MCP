@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 
 namespace MapTool.ConsoleApp;
 
@@ -14,6 +15,9 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task reader;
     private readonly Task diagnostics;
+    private readonly Channel<JsonElement> events = Channel.CreateUnbounded<JsonElement>(
+        new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+    private readonly Task eventDelivery;
     private volatile Exception? terminalFailure;
     public event Action<JsonElement>? EventReceived;
     public Task Completion => reader;
@@ -30,6 +34,7 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
         startInfo.StandardErrorEncoding = Encoding.UTF8;
         EventReceived = onEvent;
         process = Process.Start(startInfo) ?? throw new InvalidOperationException("Adapter failed to start.");
+        eventDelivery = DeliverEventsAsync();
         reader = ReadAsync();
         diagnostics = DrainDiagnosticsAsync();
     }
@@ -38,6 +43,20 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     {
         // Native logs can contain local campaign information. Keep them in the isolated native log directory.
         while (await process.StandardError.ReadLineAsync() is not null) { }
+    }
+
+    private async Task DeliverEventsAsync()
+    {
+        await foreach (var message in events.Reader.ReadAllAsync())
+        {
+            // Consumers may make requests while handling an event. Keep the pipe
+            // reader independent of callbacks and deliver notifications in order.
+            foreach (Action<JsonElement> callback in EventReceived?.GetInvocationList() ?? [])
+            {
+                try { callback(message); }
+                catch (Exception) { /* A consumer exception must not corrupt the native session. */ }
+            }
+        }
     }
 
     private async Task ReadAsync()
@@ -51,7 +70,7 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
                 var message = document.RootElement.Clone();
                 if (message.TryGetProperty("event", out var name))
                 {
-                    EventReceived?.Invoke(message);
+                    events.Writer.TryWrite(message);
                     if (name.GetString() == "ready") ready.TrySetResult();
                     continue;
                 }
@@ -64,6 +83,7 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
         catch (Exception e) { failure = e; throw; }
         finally
         {
+            events.Writer.TryComplete();
             terminalFailure = failure;
             ready.TrySetException(failure);
             foreach (var request in pending.Values) request.TrySetException(failure);
@@ -101,6 +121,7 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
             throw new IOException("Adapter rejected shutdown.");
         await process.WaitForExitAsync(cancellationToken);
         await reader.WaitAsync(cancellationToken);
+        await eventDelivery.WaitAsync(cancellationToken);
         if (process.ExitCode != 0) throw new IOException("Adapter shutdown failed.");
     }
 
@@ -126,6 +147,7 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
             }
             try { await reader; } catch (Exception) { }
             await diagnostics;
+            await eventDelivery.WaitAsync(TimeSpan.FromSeconds(10));
         }
         finally
         {

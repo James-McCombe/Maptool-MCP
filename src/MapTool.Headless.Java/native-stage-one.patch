@@ -215,68 +215,28 @@
  }
 --- a/net/rptools/maptool/client/ClientMessageHandler.java
 +++ b/net/rptools/maptool/client/ClientMessageHandler.java
-@@ -103,6 +103,24 @@
+@@ -103,6 +103,10 @@
        var msgType = msg.getMessageTypeCase();
        log.debug("{} got: {}", id, msgType);
  
 +      if (Boolean.getBoolean("maptool.stageOne")) {
-+        // Keep the original native handlers for the initial snapshot and roster.
-+        // Other campaign events require later GUI/event adaptation. Stop rather than
-+        // continue with potentially stale state or execute a peer macro.
-+        switch (msgType) {
-+          case SET_CAMPAIGN_MSG, PLAYER_CONNECTED_MSG, PLAYER_DISCONNECTED_MSG -> {}
-+          case MESSAGE_MSG -> {
-+            EventQueue.invokeLater(() -> net.rptools.maptool.headless.NativeAdapter.chat(msg.getMessageMsg().getMessage()));
-+            return;
-+          }
-+          case SET_LIVE_TYPING_LABEL_MSG, MOVE_POINTER_MSG, HIDE_POINTER_MSG,
-+              SHOW_POINTER_MSG, UPDATE_PLAYER_STATUS_MSG, HEARTBEAT_MSG -> { return; }
-+          default -> {
-+            net.rptools.maptool.headless.StageOne.fail("Unsupported Stage 1 event: " + msgType);
-+            return;
-+          }
-+        }
++        net.rptools.maptool.headless.NativeEvents.enqueue(client, msg);
++        return;
 +      }
        switch (msgType) {
          case UPDATE_MASK_TOPOLOGY_MSG -> handle(msg.getUpdateMaskTopologyMsg());
          case BOOT_PLAYER_MSG -> handle(msg.getBootPlayerMsg());
-@@ -658,6 +672,16 @@
-   private void handle(SetCampaignMsg msg) {
-     EventQueue.invokeLater(
-         () -> {
-+          if (Boolean.getBoolean("maptool.stageOne")) {
-+            try {
-+              client.setCampaign(Campaign.fromDto(msg.getCampaign()));
-+              net.rptools.maptool.headless.StageOne.campaignReceived();
-+              net.rptools.maptool.headless.NativeAdapter.campaignUpdated(client);
-+            } catch (RuntimeException | LinkageError error) {
-+              net.rptools.maptool.headless.StageOne.fail("Campaign initialization failed: " + error.getClass().getSimpleName());
-+            }
-+            return;
-+          }
-           Campaign campaign = Campaign.fromDto(msg.getCampaign());
-           MapTool.setCampaign(campaign, null);
- 
-@@ -794,6 +817,9 @@
-         () -> {
-           var player = Player.fromDto(msg.getPlayer());
-           client.removePlayer(player);
-+          if (Boolean.getBoolean("maptool.stageOne")) {
-+            return;
-+          }
- 
-           if (!player.equals(client.getPlayer())) {
-             MapTool.addLocalMessage(
-@@ -811,6 +837,9 @@
-         () -> {
-           var player = Player.fromDto(msg.getPlayer());
-           client.addPlayer(player);
-+          if (Boolean.getBoolean("maptool.stageOne")) {
-+            return;
-+          }
- 
-           if (!player.equals(client.getPlayer())) {
-             MapTool.addLocalMessage(
+@@ -178,6 +182,10 @@
+       }
+       log.debug(id + " handled: " + msgType);
+     } catch (Exception e) {
++      if (Boolean.getBoolean("maptool.stageOne")) {
++        net.rptools.maptool.headless.NativeEvents.malformed();
++        return;
++      }
+       log.error(e);
+     }
+   }
 --- a/net/rptools/maptool/model/Campaign.java
 +++ b/net/rptools/maptool/model/Campaign.java
 @@ -54,9 +54,8 @@
@@ -291,3 +251,48 @@
  
    // Static data isn't written to the campaign file when saved; these two fields hold the output
    // location and type, and the
+--- a/net/rptools/maptool/model/Token.java
++++ b/net/rptools/maptool/model/Token.java
+@@ -2962,7 +2962,7 @@
+         setIsFlippedIso(!getIsFlippedIso());
+         break;
+     }
+-    if (lightChanged) {
++    if (lightChanged && !Boolean.getBoolean("maptool.stageOne")) {
+       getZoneRenderer().flushLight(); // flush lights if it changed
+     }
+     if (macroChanged) {
+--- a/net/rptools/maptool/model/Zone.java
++++ b/net/rptools/maptool/model/Zone.java
+@@ -1198,9 +1198,6 @@
+       boolean isAllowed =
+           MapTool.getPlayer().isGM() || !MapTool.getServerPolicy().useStrictTokenManagement();
+       String playerId = MapTool.getPlayer().getName();
+-      MapToolFrame frame = MapTool.getFrame();
+-      ZoneRenderer zr = frame.getZoneRenderer(getId());
+-      ZoneView zoneView = zr.getZoneView();
+       ExposedAreaMetaData meta = null;
+ 
+       for (GUID guid : selectedToks) {
+@@ -1253,7 +1250,9 @@
+         meta.clearExposedAreaHistory();
+         meta.addToExposedAreaHistory(area);
+         exposedAreaMeta.put(tok.getExposedAreaGUID(), meta);
+-        MapTool.getFrame().getZoneRenderer(this.getId()).getZoneView().flush(tok);
++        if (!Boolean.getBoolean("maptool.stageOne")) {
++          MapTool.getFrame().getZoneRenderer(this.getId()).getZoneView().flush(tok);
++        }
+         putToken(tok);
+       }
+     } else {
+@@ -1291,7 +1290,9 @@
+         }
+         meta.removeExposedAreaHistory(area);
+         exposedAreaMeta.put(tok.getExposedAreaGUID(), meta);
+-        MapTool.getFrame().getZoneRenderer(this.getId()).getZoneView().flush(tok);
++        if (!Boolean.getBoolean("maptool.stageOne")) {
++          MapTool.getFrame().getZoneRenderer(this.getId()).getZoneView().flush(tok);
++        }
+         putToken(tok);
+       }
+     } else {
