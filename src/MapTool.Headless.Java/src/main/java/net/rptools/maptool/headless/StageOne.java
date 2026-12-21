@@ -24,6 +24,15 @@ public final class StageOne {
     static final CountDownLatch stopping = new CountDownLatch(1);
     static final AtomicReference<String> failure = new AtomicReference<>();
     private static volatile boolean ready;
+    private static volatile boolean passiveRuntimeReady;
+
+    public static void passiveRuntimeInitialized() {
+        passiveRuntimeReady = true;
+    }
+
+    static boolean passiveRuntimeReady() {
+        return passiveRuntimeReady;
+    }
 
     public static void campaignReceived() {
         campaignReady.countDown();

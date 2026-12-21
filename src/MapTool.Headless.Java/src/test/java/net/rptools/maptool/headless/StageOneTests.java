@@ -16,7 +16,20 @@ import net.rptools.maptool.model.player.LocalPlayer;
 import net.rptools.maptool.server.proto.*;
 
 public final class StageOneTests {
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        int exitCode = 1;
+        try {
+            run(args);
+            exitCode = 0;
+        } catch (Throwable failure) {
+            failure.printStackTrace(System.err);
+        } finally {
+            // Native library services can own process-wide background threads.
+            System.exit(exitCode);
+        }
+    }
+
+    private static void run(String[] args) throws Exception {
         var env = Map.of("MAPTOOL_HOST", "localhost", "MAPTOOL_PORT", "12345",
                 "MAPTOOL_USERNAME", "test", "MAPTOOL_GM_PASSWORD", "fixture");
         var config = Configuration.load(new String[] {"--observe", "1"}, env);
@@ -29,17 +42,58 @@ public final class StageOneTests {
         var connection = ConnectionFactory.getInstance().createConnection(
                 player.getName(), new RemoteServerConfig.Socket("127.0.0.1", 1));
         var client = new MapToolClient(player, connection);
-        MapTool.initializeStageOne(client);
-        check(MapTool.getParser() != null && MapTool.getFrame() == null, "native initialization");
         try {
+            MapTool.initializeStageOne(client);
+            check(MapTool.getParser() != null && MapTool.getFrame() == null, "native initialization");
+            check(StageOne.passiveRuntimeReady(), "passive runtime readiness");
+            check(net.rptools.maptool.client.MapToolLineParser.expressionParser.evaluate("abs(-2)",
+                    new net.rptools.maptool.client.MapToolVariableResolver(null), true) != null,
+                    "native parser function");
+            var manager = new net.rptools.maptool.model.library.LibraryManager();
+            var builtin = manager.getLibrary(java.net.URI.create("lib://net.rptools.simpleStatSheet").toURL()).join();
+            check(builtin.isPresent(), "native bundled library resolution");
+            try (var resource = java.net.URI.create(
+                    "lib://net.rptools.simpleStatSheet/sheets/stats/simple/index.hbs").toURL().openStream()) {
+                check(resource.readAllBytes().length > 0, "native builtin resource bytes");
+            }
+            check(!manager.addOnLibraryExists("net.rptools.simpleStatSheet"), "no active addon registration");
+            try {
+                MapTool.initializeStageOne(client);
+                throw new AssertionError("Duplicate passive setup accepted");
+            } catch (IllegalStateException expected) {
+                // One native runtime per JVM.
+            }
             Campaign campaign = new Campaign();
             campaign.setName("Synthetic stage one");
+            var libraryZone = new Zone();
+            libraryZone.setName("Passive library fixture");
+            libraryZone.setGrid(new SquareGrid());
+            libraryZone.setBackgroundPaint(new DrawableColorPaint(0));
+            var libraryToken = new Token();
+            libraryToken.setName("Lib:PassiveFixture");
+            libraryToken.setAllowURIAccess(true);
+            libraryToken.getMacroPropertiesMap(false).put(1, MacroButtonProperties.fromDto(
+                    MacroButtonPropertiesDto.newBuilder().setIndex(1).setLabel("onCampaignLoad")
+                            .setCommand("[h: setProperty('callbackMarker', 'ran')]").build()));
+            libraryZone.putToken(libraryToken);
+            campaign.putZone(libraryZone);
             var message = Message.newBuilder().setSetCampaignMsg(
                     SetCampaignMsg.newBuilder().setCampaign(campaign.toDto())).build();
             new ClientMessageHandler(client).handleMessage("fixture", message.toByteArray());
             EventQueue.invokeAndWait(() -> {});
             check(client.getCampaign().getId().equals(campaign.getId()), "native campaign ID");
             check(client.getCampaign().getName().equals(campaign.getName()), "native campaign name");
+            check(manager.getLibrary(java.net.URI.create("lib://PassiveFixture").toURL()).join().isPresent(),
+                    "native initial library token resolution");
+            check(manager.getLegacyEventTargets("onCampaignLoad").join().size() == 1,
+                    "passive legacy event target tracked");
+            check(client.getCampaign().getZone(libraryZone.getId()).getToken(libraryToken.getId())
+                    .getProperty("callbackMarker") == null, "no library callback marker");
+            receive(new ClientMessageHandler(client), Message.newBuilder().setRemoveZoneMsg(
+                    RemoveZoneMsg.newBuilder().setZoneGuid(libraryZone.getId().toString())));
+            EventQueue.invokeAndWait(() -> {});
+            check(manager.getLegacyEventTargets("onCampaignLoad").join().isEmpty(),
+                    "removed zone invalidates library tracking");
             var parameters = new com.google.gson.JsonObject();
             check(NativeAdapter.campaign(client).get("id").equals(campaign.getId().toString()), "IPC campaign ID");
             check(NativeAdapter.execute(client, "list_maps", parameters) instanceof java.util.List, "IPC maps");

@@ -705,6 +705,29 @@ inspection catalog. `NativeAddOns` remains the advertisement authority and
 imports; the native state dispatcher currently handles add-on references
 without registration.
 
+### Corrected builtin lifecycle boundary
+
+The pinned source has two distinct registration methods. The call from
+`BuiltInLibraryManager.loadBuiltIns()` resolves to its own
+`registerLibrary(BuiltInLibrary)`, which only inserts into its native
+namespace map. It then calls `ClassPathAddOnLibrary.initialize()`, which
+only calls `AddOnLibrary.registerSheets()`. It does not reach
+`AddOnLibraryManager.registerLibrary(AddOnLibrary)` or the full
+`AddOnLibrary.initialize()` callback chain. The installed builtin add-on
+JAR contains two stat-sheet archives, neither with an events.json entry.
+Native parser functions are registered independently by the expression
+parser. Executable initialization is therefore unnecessary for passive
+builtin metadata and resource resolution.
+
+The headless overlay explicitly loads builtin resources and namespace
+entries without registering sheets or the add-on slash-command listener.
+The existing native token manager reconciles its tracking from the
+authoritative campaign on model dispatch. Desktop initialization retains
+its original sheet registration and listeners. Stat-sheet presentation,
+active add-on registration, trusted JavaScript contexts and framework
+callbacks remain deferred to subsequent authorized work.
+Passive runtime status represents infrastructure readiness only.
+
 ### Normal client load sequence and proposed headless ordering
 
 Stock MapTool startup installs URL handlers, initializes libraries and asset

@@ -128,7 +128,8 @@ public final class NativeAdapter {
         return Map.of("connected", client.getConnection().isAlive() && StageOne.failure.get() == null,
                 "role", client.getPlayer().isGM() ? "GM" : "PLAYER",
                 "state", client.getState().name(), "windows", Window.getWindows().length,
-                "synchronizing", NativeEvents.synchronizing());
+                "synchronizing", NativeEvents.synchronizing(),
+                "passiveRuntimeReady", StageOne.passiveRuntimeReady());
     }
 
     static Map<String, Object> campaign(MapToolClient client) {

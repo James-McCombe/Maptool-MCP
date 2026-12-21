@@ -19,7 +19,7 @@
      try {
        var connections = DirectConnection.create("local");
        var playerDB = new PersonalServerPlayerDatabase(new LocalPlayer());
-@@ -192,6 +193,15 @@
+@@ -192,6 +193,22 @@
      } catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
        throw new RuntimeException("Unable to create default personal server", e);
      }
@@ -32,6 +32,13 @@
 +    }
 +    version = "1.18.9";
 +    client = remoteClient;
++    RPTURLStreamHandlerFactory factory = new RPTURLStreamHandlerFactory();
++    factory.registerProtocol("asset", new AssetURLStreamHandler());
++    factory.registerProtocol("lib", new LibraryURLStreamHandler());
++    URL.setURLStreamHandlerFactory(factory);
++    LibraryManager.initPassive();
++    net.rptools.maptool.headless.StageOne.passiveRuntimeInitialized();
++
    }
  
    public static Dimension getThumbnailSize() {
@@ -310,3 +317,78 @@
      if (!zone.isTokenVisible(token)) {
        return AppUtil.playerOwns(token); // can't own or see
      }
+--- a/net/rptools/maptool/model/library/LibraryManager.java
++++ b/net/rptools/maptool/model/library/LibraryManager.java
+@@ -75,6 +75,16 @@
+   private static final AddOnSlashCommandManager addOnSlashCommandManager =
+       new AddOnSlashCommandManager();
+ 
++  /** Headless infrastructure only: no sheet registration or slash-command listener. */
++  public static void initPassive() {
++    builtInLibraryManager.loadBuiltIns(false);
++    libraryTokenManager.reconcilePassive();
++  }
++
++  public static void reconcilePassiveTokens() {
++    libraryTokenManager.reconcilePassive();
++  }
++
+   public static void init() {
+     libraryTokenManager.init();
+     builtInLibraryManager.loadBuiltIns();
+--- a/net/rptools/maptool/model/library/builtin/BuiltInLibraryManager.java
++++ b/net/rptools/maptool/model/library/builtin/BuiltInLibraryManager.java
+@@ -132,12 +132,18 @@
+ 
+   /** Initializes the built in libraries. */
+   public void loadBuiltIns() {
++    loadBuiltIns(true);
++  }
++
++  /** Load native namespace and resources; sheet setup is a separate desktop step. */
++  public void loadBuiltIns(boolean initializeSheets) {
+     var classLoader = Thread.currentThread().getContextClassLoader();
+ 
+     URI uri;
+     try {
+       uri = classLoader.getResource(ClassPathAddOnLibrary.BUILTIN_LIB_CLASSPATH_DIR).toURI();
+     } catch (URISyntaxException e) {
++      if (!initializeSheets) throw new IllegalStateException("Builtin library path", e);
+       MapTool.showError("msg.error.library.builtin.path", e);
+       return;
+     }
+@@ -157,13 +163,15 @@
+                   var lib = importer.importFromClassPath(l.toString());
+                   var clib = new ClassPathAddOnLibrary(l.toString(), lib);
+                   registerLibrary(clib);
+-                  clib.initialize();
++                  if (initializeSheets) clib.initialize();
+ 
+                 } catch (Exception e) {
++                  if (!initializeSheets) throw new IllegalStateException("Builtin library import", e);
+                   MapTool.showError("msg.error.library.builtin.load", e);
+                 }
+               });
+     } catch (IOException e) {
++      if (!initializeSheets) throw new IllegalStateException("Builtin library import", e);
+       MapTool.showError("msg.error.library.builtin.load", e);
+     }
+   }
+--- a/net/rptools/maptool/model/library/token/LibraryTokenManager.java
++++ b/net/rptools/maptool/model/library/token/LibraryTokenManager.java
+@@ -154,6 +154,15 @@
+         });
+   }
+ 
++  /** Rebuild from the authoritative headless campaign on its model dispatch thread. */
++  public void reconcilePassive() {
++    clearLibraries();
++    for (var zone : MapTool.getCampaign().getZones()) {
++      addTokens(zone.getTokensFiltered(t -> t.getName().toLowerCase().startsWith("lib:"))
++          .stream().map(LibraryToken::new).toList());
++    }
++  }
++
+   public void init() {
+     SwingUtilities.invokeLater(
+         () -> {

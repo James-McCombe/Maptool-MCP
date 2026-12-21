@@ -50,6 +50,12 @@ public final class NativeEvents {
             if (StageOne.failure.get() != null || StageOne.stopping.getCount() == 0) return;
             try {
                 apply(client, message);
+                switch (message.getMessageTypeCase()) {
+                    case SET_CAMPAIGN_MSG, PUT_ZONE_MSG, REMOVE_ZONE_MSG, PUT_TOKEN_MSG, EDIT_TOKEN_MSG,
+                            REMOVE_TOKEN_MSG, REMOVE_TOKENS_MSG, UPDATE_TOKEN_PROPERTY_MSG ->
+                        net.rptools.maptool.model.library.LibraryManager.reconcilePassiveTokens();
+                    default -> {}
+                }
                 NativeAdapter.selection.reconcile(client);
             } catch (RuntimeException | LinkageError error) {
                 StageOne.fail("Native event failed: " + message.getMessageTypeCase()
