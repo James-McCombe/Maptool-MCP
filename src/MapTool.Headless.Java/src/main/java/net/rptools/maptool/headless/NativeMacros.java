@@ -2,11 +2,100 @@
 package net.rptools.maptool.headless;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.util.JsonFormat;
 import java.util.*;
+import java.util.regex.Pattern;
 import net.rptools.maptool.model.*;
 
 /** Inventory of synchronized native macro buttons, with client-local context. */
 final class NativeMacros {
+    private static final Pattern CALL = Pattern.compile("(?<![\\w.])([A-Za-z_][\\w]*(?:\\.[A-Za-z_][\\w]*)*)\\s*\\(");
+    private static final Pattern LOCATION = Pattern.compile("(?i)@(?:campaign|gm|global|token|this|lib:[\\w.-]+)\\b|lib://[\\w.-]+");
+
+    static Object inspect(Campaign campaign, Map<String, Object> context, JsonObject parameters) {
+        String category = string(parameters, "category");
+        String id = string(parameters, "id");
+        var value = parameters.get("index");
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber())
+            throw new IllegalArgumentException("Invalid index");
+        int index = value.getAsBigDecimal().intValueExact();
+        Token token = null;
+        String mapId = "", tokenId = "", tokenName = "";
+        MacroButtonProperties macro;
+        if (category.equals("campaign") || category.equals("gm")) {
+            if (parameters.has("mapId") || parameters.has("tokenId"))
+                throw new IllegalArgumentException("Unexpected token context");
+            var buttons = category.equals("campaign") ? campaign.getMacroButtonPropertiesArray()
+                    : campaign.getGmMacroButtonPropertiesArray();
+            var matches = buttons.stream().filter(b -> b.getIndex() == index
+                    && b.toDto().getMacroId().equals(id)).toList();
+            if (matches.size() != 1) throw new IllegalArgumentException("Missing or ambiguous macro");
+            macro = matches.getFirst();
+        } else if (category.equals("token") || category.equals("library")) {
+            mapId = string(parameters, "mapId");
+            tokenId = string(parameters, "tokenId");
+            var zone = campaign.getZone(GUID.valueOf(mapId));
+            if (zone == null) throw new IllegalArgumentException("Unknown map");
+            token = zone.getToken(GUID.valueOf(tokenId));
+            if (token == null || category.equals("library") != isLibrary(token.getName()))
+                throw new IllegalArgumentException("Unknown token or category");
+            tokenName = Objects.toString(token.getName(), "");
+            macro = token.getMacroPropertiesMap(false).get(index);
+            if (macro == null || !macro.toDto().getMacroId().equals(id))
+                throw new IllegalArgumentException("Unknown macro identity");
+        } else throw new IllegalArgumentException("Unknown category");
+
+        var dto = macro.toDto();
+        boolean currentMap = token != null && mapId.equals(context.get("mapId"));
+        boolean selected = currentMap && ((List<?>) context.get("tokenIds")).contains(tokenId);
+        var identity = summary(category, mapId, tokenId, tokenName, selected, index, macro);
+        var requirements = new LinkedHashMap<String, Object>();
+        requirements.put("ownerOnCurrentMap", currentMap);
+        requirements.put("ownerSelected", selected);
+        requirements.put("buttonContext", dto.getApplyToTokens() ? "selected tokens on current map"
+                : token == null ? "no associated token" : "associated token on current map");
+        requirements.put("applyToSelectedTokens", dto.getApplyToTokens());
+        requirements.put("autoExecute", dto.getAutoExecute());
+        requirements.put("qualifiedLocation", category.equals("library") ? "@" + tokenName : "@" + category);
+        requirements.put("resolverTokenRequiredForAtToken", true);
+        requirements.put("selectionRequiredByApplyFlag", dto.getApplyToTokens());
+        requirements.put("selectedTokenCount", ((List<?>) context.get("tokenIds")).size());
+        requirements.put("actualInvocationContext", "not established");
+        requirements.put("argumentContract", "unknown");
+        if (token != null) {
+            requirements.put("tokenOwners", token.getOwners().stream().sorted().toList());
+            requirements.put("ownedByAll", token.isOwnedByAll());
+        }
+        try {
+            var definition = JsonParser.parseString(JsonFormat.printer().alwaysPrintFieldsWithNoPresence().print(dto));
+            return Map.of("identity", identity, "definition", definition, "context", context,
+                    "requirements", requirements, "sourceHints", sourceHints(dto.getCommand()));
+        } catch (InvalidProtocolBufferException error) {
+            throw new IllegalStateException("Native definition unavailable");
+        }
+    }
+
+    private static String string(JsonObject parameters, String key) {
+        var value = parameters.get(key);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString())
+            throw new IllegalArgumentException("Invalid " + key);
+        return value.getAsString();
+    }
+
+    private static boolean isLibrary(String name) {
+        return name != null && name.length() > 4 && name.regionMatches(true, 0, "Lib:", 0, 4);
+    }
+
+    private static Object sourceHints(String command) {
+        var calls = CALL.matcher(command).results().map(m -> m.group(1)).distinct().sorted().toList();
+        var locations = LOCATION.matcher(command).results().map(m -> m.group()).distinct().sorted().toList();
+        return Map.of("analysis", "lexical candidates", "callNames", calls, "locations", locations,
+                "mentionsMacroArgs", command.toLowerCase(Locale.ROOT).contains("macro.args"),
+                "dependenciesResolved", false);
+    }
+
     static Object list(Campaign campaign, Map<String, Object> context, JsonObject parameters) {
         String scope = parameters.has("scope") && parameters.get("scope").isJsonPrimitive()
                 && parameters.get("scope").getAsJsonPrimitive().isString()
@@ -30,8 +119,7 @@ final class NativeMacros {
                     boolean selected = mapId.equals(context.get("mapId"))
                             && ((List<?>) context.get("tokenIds")).contains(tokenId);
                     String name = token.getName();
-                    boolean library = name != null && name.length() > 4
-                            && name.regionMatches(true, 0, "Lib:", 0, 4);
+                    boolean library = isLibrary(name);
                     if (scope.equals("library") && !library
                             || scope.equals("context") && !selected && !library) continue;
                     for (var entry : token.getMacroPropertiesMap(false).entrySet()) {

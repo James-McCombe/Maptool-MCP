@@ -167,7 +167,9 @@ The persistent bidirectional session and distinction between movement previews a
 - [x] 7.2f live selection validation: verified map switching, single/multiple selection, clearing and owner-observed GUI independence.
 - [x] 7.2f owner acceptance: approved 7.2g.1 read-only enumeration.
 - [x] 7.2g.1: enumerate synchronized native campaign, GM and token macro buttons, including library-token candidates and selection context, through persistent Java/C# IPC. Automated and read-only live validation completed. See [native macro enumeration](docs/PROTOCOL.md#native-macro-enumeration-ipc-72g1).
-- [ ] 7.2g.1 owner review: approve the next milestone. Recommended next step is read-only macro definition inspection and investigation of framework library/runtime dependencies before execution.
+- [x] 7.2g.1 owner acceptance: approved autonomous read-only macro discovery and inspection.
+- [x] 7.2g.2: inspect a scoped native macro identity and return the complete synchronized button DTO, ownership, selection context and conservative source hints. Automated and read-only live validation completed.
+- [ ] Continue read-only framework dependency discovery: expose advertised add-on identities, establish asset provenance and inspect script manifests without registering or invoking libraries.
 - [x] Approve native client map context and selection work.
 - [ ] Implement and test an authorized harmless macro in an independent native GM execution context, verifying token selection, native output and independence from the human GM's selection. Test macro creation/modification requires owner authorization.
 - [ ] Execution API, authorization, result handling, console and further live validation remain pending an approved implementation design. See [Phase A](docs/PROTOCOL.md#native-macro-execution-investigation).

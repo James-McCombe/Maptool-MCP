@@ -87,3 +87,11 @@ Use `list_macros all`, `list_macros campaign`, `list_macros gm`,
 enumerate native macro metadata. The context scope includes selected tokens
 from the adapter's own map context, campaign/GM buttons and library-token
 candidates. See [scope and runtime coverage](../../docs/PROTOCOL.md#native-macro-enumeration-ipc-72g1).
+
+Inspect one returned identity with `inspect_macro campaign <index> [id]`,
+`inspect_macro gm <index> [id]`, or
+`inspect_macro <token|library> <mapId> <tokenId> <index> [id]`.
+Supply the inventory's ID when nonempty; an omitted ID represents an empty
+native ID. The full native definition, command text, ownership, context and
+lexical dependency candidates are returned as JSON. Treat source text as
+local campaign data.

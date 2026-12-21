@@ -247,3 +247,16 @@ library scripts, and dynamically defined functions are outside the current
 native startup coverage. Enumeration uses neither library initialization
 nor parser execution. C# forwards requests and returns correlated JSON
 through the existing persistent IPC channel.
+
+## Native macro inspection (7.2g.2)
+
+The Java adapter resolves an individual macro using its enumerated category,
+native lookup index and macro ID, with map and token IDs for token-backed
+definitions. Panel ambiguity and stale identities are rejected. Native
+button metadata and complete protobuf definitions are detached on the EDT,
+including the command text and default-valued fields. Ownership and client
+selection are captured from the same synchronized state. The request does
+not establish a resolver or initialize the interpreter. Source hints are
+lexical candidates and may include comments, strings and generated names.
+They support investigation without asserting a complete dependency graph
+or conclusive argument, trust or execution requirements.

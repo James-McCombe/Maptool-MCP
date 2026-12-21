@@ -11,6 +11,7 @@ Established behaviour and limitations for MapTool 1.18.9. See [supported version
 - [Token targeting and macro discovery](#token-targeting-and-macro-discovery)
 - [Native macro execution investigation](#native-macro-execution-investigation)
 - [Native macro enumeration IPC (7.2g.1)](#native-macro-enumeration-ipc-72g1)
+- [Native macro inspection IPC (7.2g.2)](#native-macro-inspection-ipc-72g2)
 - [Native headless execution context investigation](#native-headless-execution-context-investigation)
 - [Map reconciliation](#map-reconciliation)
 - [Token mutations](#token-mutations)
@@ -1194,3 +1195,50 @@ Pinned source references:
 - [Campaign.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Campaign.java), [Token.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java), [MacroButtonProperties.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/MacroButtonProperties.java).
 - [LibraryTokenManager.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/library/token/LibraryTokenManager.java), [LibraryManager.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/library/LibraryManager.java), [AddOnLibrary.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/library/addon/AddOnLibrary.java).
 - [MapToolLineParser.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/MapToolLineParser.java), [MacroLocation.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/macro/MacroLocation.java), [MacroButtonPrefs.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/macrobuttons/buttons/MacroButtonPrefs.java).
+
+## Native macro inspection IPC (7.2g.2)
+
+`inspect_macro` requires `category`, integer `index`, and string `id` from
+an inventory entry. For `token` or `library` it also requires `mapId` and
+`tokenId`. For `campaign` and `gm` those parameters must be omitted. Empty
+native IDs are valid. The token lookup uses the map key and verifies the
+native ID, while a panel lookup must match exactly one index and ID. A
+removed, ambiguous or changed identity produces `invalid_request`.
+The result includes the current `identity`, complete `definition` (all 19
+fields of MacroButtonPropertiesDto in protobuf JSON including defaults),
+`context`, `requirements` and `sourceHints`. Token owners and owned-by-all
+are captured when applicable. The definition includes raw command text.
+Source text is campaign data and may include sensitive information.
+
+Native `MacroButton.mouseReleased` applies a button to selected tokens if
+Shift, applyToTokens or common-button handling is active; with no selected
+tokens that GUI branch performs no invocation. Otherwise the button uses
+its associated token, if any. `MacroButtonProperties.executeCommand`
+establishes context using the current renderer's map and supplied token ID,
+splits slash commands at newline boundaries, optionally commits the label,
+and either commits the command or populates the chat area according to
+autoExecute. The parser's qualified macro path separately resolves labels,
+requiring a resolver token for `@token`; `@this` depends on caller location.
+Trust varies by entry path, GM role, panel and allowPlayerEdits. A definition
+does not provide a universal argument or context contract. The returned
+selection and current map therefore describe the observed adapter context,
+and button flags describe native GUI invocation behavior. No invocation is
+performed or actual invocation context established.
+
+`sourceHints` reports unique sorted call-name and qualified-location lexical
+candidates and whether the command mentions `macro.args`. This simple scan
+does not parse MTScript or JavaScript, and can include comments, quoted text,
+or miss computed names. The result explicitly marks dependencies unresolved.
+See the pinned [MacroButton.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/macrobuttons/buttons/MacroButton.java)
+and the native model and parser sources above.
+
+The available local PF2E framework source version 0.16.0 demonstrates why
+these limits matter. `library/mtscript/public/onInit.mts` enumerates library
+contents, defines `ca.pz2e.*` functions from MTScript filenames, evaluates
+JavaScript URI scripts in its namespace, sets library properties and invokes
+creation of GM/campaign macros and UI updates. `events.json` registers
+initialization and legacy initiative/movement/mouse events. The local source
+is illustrative until its asset hash is matched to the server advertisement.
+The native button DTO contains neither these script assets nor the dynamic
+registry. Inspecting their definitions requires the corresponding MTLib
+archive; confirming actual registration requires runtime evidence.

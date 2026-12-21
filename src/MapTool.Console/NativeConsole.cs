@@ -44,7 +44,7 @@ internal static class NativeConsole
         {
             await using var adapter = new NativeAdapterProcess(start, e => Console.WriteLine(e.GetRawText()));
             await adapter.Ready.WaitAsync(TimeSpan.FromMinutes(2), cancellation.Token);
-            Console.WriteLine("Commands: get_status, get_campaign_info, get_runtime_info, list_maps, list_tokens <mapId>, get_token <mapId> <tokenId>, get_initiative <mapId>, get_current_map, set_current_map <mapId>, get_selected_tokens, select_tokens <mapId> [tokenIds...], clear_selection, list_macros <all|context|campaign|gm|token|library>, shutdown");
+            Console.WriteLine("Commands: get_status, get_campaign_info, get_runtime_info, list_maps, list_tokens <mapId>, get_token <mapId> <tokenId>, get_initiative <mapId>, get_current_map, set_current_map <mapId>, get_selected_tokens, select_tokens <mapId> [tokenIds...], clear_selection, list_macros <all|context|campaign|gm|token|library>, inspect_macro, shutdown");
             while (!cancellation.IsCancellationRequested)
             {
                 var input = Task.Run(Console.ReadLine).WaitAsync(cancellation.Token);
@@ -54,6 +54,25 @@ internal static class NativeConsole
                 if (line is null || line.Trim() == "shutdown") break;
                 var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 if (parts.Length == 0) continue;
+                if (parts[0] == "inspect_macro")
+                {
+                    bool panel = parts.Length >= 2 && parts[1] is "campaign" or "gm";
+                    bool token = parts.Length >= 2 && parts[1] is "token" or "library";
+                    int indexPosition = panel ? 2 : 4;
+                    if ((!panel && !token) || parts.Length < indexPosition + 1 ||
+                        parts.Length > indexPosition + 2 || !int.TryParse(parts[indexPosition], out int index))
+                    {
+                        Console.Error.WriteLine("Usage: inspect_macro <campaign|gm> <index> [id], or inspect_macro <token|library> <mapId> <tokenId> <index> [id]");
+                        continue;
+                    }
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                    var inspected = await adapter.InspectMacroAsync(parts[1], index,
+                        parts.Length == indexPosition + 2 ? parts[indexPosition + 1] : "",
+                        token ? parts[2] : null, token ? parts[3] : null, timeout.Token);
+                    Console.WriteLine(inspected.GetRawText());
+                    continue;
+                }
                 var expected = parts[0] switch
                 {
                     "get_status" or "get_campaign_info" or "get_runtime_info" or "list_maps" or "get_current_map" or "get_selected_tokens" or "clear_selection" => 1,

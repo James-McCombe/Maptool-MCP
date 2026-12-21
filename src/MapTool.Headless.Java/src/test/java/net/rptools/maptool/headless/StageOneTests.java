@@ -64,7 +64,8 @@ public final class StageOneTests {
             var campaign = new Campaign();
             var button = MacroButtonPropertiesDto.newBuilder().setMacroId("fixture-id")
                     .setIndex(4).setLabel("Duplicate").setGroup("Actions")
-                    .setCommand("[abort(0)]").setAutoExecute(true).build();
+                    .setCommand("[abort(0)][ca.fixture.attack(macro.args)] [macro('helper@Lib:Fixture'): 0]")
+                    .setAutoExecute(true).setToolTip("Fixture tooltip").build();
             campaign.setMacroButtonPropertiesArray(java.util.List.of(MacroButtonProperties.fromDto(button)));
             campaign.setGmMacroButtonPropertiesArray(java.util.List.of(MacroButtonProperties.fromDto(button)));
             var zone = new Zone();
@@ -123,6 +124,32 @@ public final class StageOneTests {
             rejects(() -> NativeAdapter.execute(client, "list_macros", invalid));
             check(baseline.equals(campaign.toDto()), "campaign preserved");
             check(selection.equals(NativeAdapter.selection.state()), "selection preserved");
+            var inspect = new com.google.gson.JsonObject();
+            inspect.addProperty("category", "token");
+            inspect.addProperty("mapId", zone.getId().toString());
+            inspect.addProperty("tokenId", token.getId().toString());
+            inspect.addProperty("index", 9);
+            inspect.addProperty("id", "fixture-id");
+            var inspected = gson.toJsonTree(NativeAdapter.execute(client, "inspect_macro", inspect)).getAsJsonObject();
+            var definition = inspected.getAsJsonObject("definition");
+            check(definition.get("command").getAsString().equals(button.getCommand()), "complete command");
+            check(definition.get("toolTip").getAsString().equals("Fixture tooltip"), "complete native fields");
+            check(!definition.get("allowPlayerEdits").getAsBoolean(), "default flags included");
+            check(inspected.getAsJsonObject("requirements").get("ownerSelected").getAsBoolean(), "selected owner");
+            check(inspected.getAsJsonObject("sourceHints").getAsJsonArray("callNames").asList().stream()
+                    .anyMatch(v -> v.getAsString().equals("ca.fixture.attack")), "qualified call candidate");
+            inspect.addProperty("id", "stale-id");
+            rejects(() -> NativeAdapter.execute(client, "inspect_macro", inspect));
+            inspect.addProperty("id", "fixture-id");
+            inspect.addProperty("index", 4);
+            rejects(() -> NativeAdapter.execute(client, "inspect_macro", inspect));
+            inspect.addProperty("category", "campaign");
+            inspect.remove("mapId");
+            inspect.remove("tokenId");
+            check(gson.toJsonTree(NativeAdapter.execute(client, "inspect_macro", inspect)).getAsJsonObject()
+                    .getAsJsonObject("definition").equals(definition), "panel definition");
+            check(baseline.equals(campaign.toDto()) && selection.equals(NativeAdapter.selection.state()),
+                    "inspection preserves campaign and selection");
             client.setCampaign(new Campaign());
             var query = new com.google.gson.JsonObject();
             query.addProperty("scope", "all");

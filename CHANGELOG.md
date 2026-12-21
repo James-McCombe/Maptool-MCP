@@ -1,5 +1,17 @@
 # Milestone history and validation
 
+## Milestone 7.2g.2 - Native macro inspection
+
+Added `inspect_macro` to the persistent Java adapter and C# console. The
+scoped lookup validates native identity and returns all 19 native button
+definition fields, including source and execution flags, together with
+token ownership, current adapter context and lexical dependency hints.
+The native Java suite and nine focused C# IPC tests passed. Live inspection
+of campaign, GM and token definitions returned all 19 fields, and repeat
+queries confirmed unchanged macro inventory, map/campaign summaries and
+adapter selection. The single persistent session shut down gracefully.
+No macros or framework functions were invoked. See [inspection protocol](docs/PROTOCOL.md#native-macro-inspection-ipc-72g2).
+
 ## Milestone 7.2g.1 - Native macro enumeration
 
 Added GM-only `list_macros` IPC and C# console support for campaign, GM,

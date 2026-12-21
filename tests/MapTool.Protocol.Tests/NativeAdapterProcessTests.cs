@@ -19,6 +19,34 @@ public class NativeAdapterProcessTests
     }
 
     [TestMethod]
+    public async Task MacroInspectionPassesScopedIdentityAndReturnsDefinition()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var adapter = new NativeAdapterProcess(Fixture("""
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            while ($line = [Console]::ReadLine()) {
+              $r = $line | ConvertFrom-Json
+              if ($r.operation -eq 'inspect_macro') {
+                if ($r.parameters.category -eq 'token' -and $r.parameters.index -eq 9 -and $r.parameters.id -eq 'native-id' -and $r.parameters.mapId -eq 'map' -and $r.parameters.tokenId -eq 'token') {
+                  [Console]::WriteLine((@{id=$r.id;success=$true;result=@{definition=@{command='[abort(0)]';autoExecute=$true}}} | ConvertTo-Json -Compress -Depth 5))
+                } else {
+                  [Console]::WriteLine((@{id=$r.id;success=$false;error=@{code='invalid_request'}} | ConvertTo-Json -Compress))
+                }
+              } else {
+                [Console]::WriteLine((@{id=$r.id;success=$true;result=@{}} | ConvertTo-Json -Compress))
+              }
+              if ($r.operation -eq 'shutdown') { break }
+            }
+            """));
+        await adapter.Ready.WaitAsync(deadline.Token);
+        var response = await adapter.InspectMacroAsync("token", 9, "native-id", "map", "token", deadline.Token);
+        Assert.AreEqual("[abort(0)]", response.GetProperty("result").GetProperty("definition").GetProperty("command").GetString());
+        var rejected = await adapter.InspectMacroAsync("token", 9, "stale", "map", "token", deadline.Token);
+        Assert.IsFalse(rejected.GetProperty("success").GetBoolean());
+        await adapter.ShutdownAsync(deadline.Token);
+    }
+
+    [TestMethod]
     public async Task MacroEnumerationUsesScopeAndPreservesSessionAfterRejection()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
