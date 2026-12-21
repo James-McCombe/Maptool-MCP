@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)] [string] $JavaHome,
     [Parameter(Mandatory)] [string] $MapToolApp,
     [Parameter(Mandatory)] [string] $UpstreamSource,
-    [ValidateSet('Build', 'Test', 'Run')] [string] $Action = 'Build',
+    [ValidateSet('Build', 'Test', 'TestSemantic', 'Run')] [string] $Action = 'Build',
     [string[]] $ClientArguments = @()
 )
 $ErrorActionPreference = 'Stop'
@@ -67,6 +67,15 @@ if ($Action -eq 'Test') {
         $vm = @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-DMAPTOOL_DATADIR=$data", "-DMAPTOOL_LOGDIR=$data/logs", '-cp', $classpath)
         & $java @vm net.rptools.maptool.headless.NativeRegistrationLifecycleTests $scenario
         if ($LASTEXITCODE -ne 0) { throw "Java registration lifecycle scenario failed: $scenario" }
+    }
+}
+if ($Action -in @('Test', 'TestSemantic')) {
+    foreach ($scenario in @('semantic', 'untrusted-selection', 'untrusted-macro', 'presentation', 'pending-form', 'input', 'undefined', 'unsupported-ui', 'parser-error')) {
+        $data = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $data | Out-Null
+        $vm = @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-DMAPTOOL_DATADIR=$data", "-DMAPTOOL_LOGDIR=$data/logs", '-cp', $classpath)
+        & $java @vm net.rptools.maptool.headless.NativeSemanticTests $scenario
+        if ($LASTEXITCODE -ne 0) { throw "Java semantic adapter scenario failed: $scenario" }
     }
 } else {
     & $java @vm net.rptools.maptool.headless.StageOne @ClientArguments

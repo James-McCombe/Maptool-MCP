@@ -43,6 +43,7 @@ public final class NativeExecution {
     static final class Initialization {
         private final Authorization authorization;
         private final CompletableFuture<Void> completion = new CompletableFuture<>();
+        private final List<NativePresentation.Observation> presentation = new ArrayList<>();
         private int initialAttempts;
         private volatile State state = State.PREPARED;
         private volatile String phase = "prepared";
@@ -58,6 +59,7 @@ public final class NativeExecution {
         String phase() { return phase; }
         boolean uncertain() { return uncertain; }
         boolean nativeFinished() { return nativeFinished; }
+        List<NativePresentation.Observation> presentation() { return List.copyOf(presentation); }
 
         void await(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException {
             if (EventQueue.isDispatchThread()) throw new IllegalStateException("Cannot await initialization on EDT");
@@ -77,6 +79,8 @@ public final class NativeExecution {
             requirePrerequisites(authorization);
             if (authorization.client.attempts().size() != initialAttempts)
                 throw new IllegalStateException("Outbound fixture command attempted");
+            if (presentation.stream().anyMatch(NativePresentation.Observation::blocksReadiness))
+                throw new IllegalStateException("Unresolved native presentation or interaction");
             phase = next;
         }
 
@@ -107,6 +111,12 @@ public final class NativeExecution {
             } catch (RuntimeException failure) {
                 state = State.FAILED;
                 freshJvmRequired = true;
+                Throwable cause = failure;
+                while (cause instanceof java.util.concurrent.CompletionException && cause.getCause() != null)
+                    cause = cause.getCause();
+                presentation.add(new NativePresentation.Observation("failure", Map.of(
+                        "phase", phase, "type", cause.getClass().getName(),
+                        "message", Objects.toString(cause.getMessage(), "")), true));
                 completion.completeExceptionally(failure);
             }
         }
@@ -141,6 +151,16 @@ public final class NativeExecution {
             }
         }
         throw new IllegalStateException("Native registration is not authorized");
+    }
+
+    /** Called at the native synchronous callback boundary, after its phase gate. */
+    public static NativePresentation.Scope observeCallback(AddOnLibrary library) {
+        verifyNativeRegistration(library);
+        for (var entry : initializations.entrySet()) {
+            if (entry.getKey().library == library && entry.getValue().state == State.INITIALIZING)
+                return new NativePresentation.Scope(library, entry.getValue().presentation, entry.getValue().phase);
+        }
+        throw new IllegalStateException("Native callback is not authorized");
     }
 
     static Authorization authorize(NativeFixtureClient client, JsonObject parameters,

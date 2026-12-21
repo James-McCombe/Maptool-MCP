@@ -11,7 +11,15 @@
        store.defineBoolean("fillSelectionBox", true);
 --- a/net/rptools/maptool/client/MapTool.java
 +++ b/net/rptools/maptool/client/MapTool.java
-@@ -181,6 +181,7 @@
+@@ -14,6 +14,7 @@
+  */
+ package net.rptools.maptool.client;
+ 
++import net.rptools.maptool.headless.NativePresentation;
+ import com.jidesoft.plaf.LookAndFeelFactory;
+ import com.jidesoft.plaf.UIDefaultsLookup;
+ import com.jidesoft.plaf.basic.ThemePainter;
+@@ -181,6 +182,7 @@
    @Nullable private static RemoteServerConfig remoteServerConfig = null;
  
    static {
@@ -19,7 +27,7 @@
      try {
        var connections = DirectConnection.create("local");
        var playerDB = new PersonalServerPlayerDatabase(new LocalPlayer());
-@@ -192,6 +193,22 @@
+@@ -192,6 +194,22 @@
      } catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
        throw new RuntimeException("Unable to create default personal server", e);
      }
@@ -42,6 +50,40 @@
    }
  
    public static Dimension getThumbnailSize() {
+@@ -254,6 +272,10 @@
+   public static void showMessage(
+       String message, String titleKey, int messageType, Object... params) {
+     String title = I18N.getText(titleKey, params);
++    if (Boolean.getBoolean("maptool.stageOne")) {
++      NativePresentation.message(title, messageType, java.util.List.of(I18N.getText(message, params)));
++      return;
++    }
+     JOptionPane.showMessageDialog(
+         clientFrame, "<html>" + I18N.getText(message, params), title, messageType);
+   }
+@@ -276,6 +298,10 @@
+   public static void showMessage(
+       Object[] messages, String titleKey, int messageType, Object... params) {
+     String title = I18N.getText(titleKey, params);
++    if (Boolean.getBoolean("maptool.stageOne")) {
++      NativePresentation.message(title, messageType, java.util.Arrays.stream(messages).map(String::valueOf).toList());
++      return;
++    }
+     JList list = new JList(messages);
+     JOptionPane.showMessageDialog(clientFrame, list, title, messageType);
+   }
+@@ -838,6 +864,11 @@
+    * @param e the ParserException to display the error of
+    */
+   public static void addErrorMessage(ParserException e) {
++    if (Boolean.getBoolean("maptool.stageOne")) {
++      NativePresentation.message("Macro error", JOptionPane.ERROR_MESSAGE,
++          java.util.List.of(String.valueOf(e.getMessage()), String.join(" << ", e.getMacroStackTrace())));
++      return;
++    }
+     MapTool.addLocalMessage(e.getMessage());
+ 
+     String[] macroStackTrace = e.getMacroStackTrace();
 --- a/net/rptools/maptool/server/ClientHandshake.java
 +++ b/net/rptools/maptool/server/ClientHandshake.java
 @@ -169,6 +169,9 @@
@@ -248,7 +290,15 @@
    }
 --- a/net/rptools/maptool/model/Campaign.java
 +++ b/net/rptools/maptool/model/Campaign.java
-@@ -54,9 +54,8 @@
+@@ -25,6 +25,7 @@
+ import net.rptools.lib.MD5Key;
+ import net.rptools.lib.net.Location;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeContext;
+ import net.rptools.maptool.client.ui.ToolbarPanel;
+ import net.rptools.maptool.client.ui.exportdialog.ExportDialog;
+ import net.rptools.maptool.client.ui.macrobuttons.panels.AbstractMacroPanel;
+@@ -54,9 +55,8 @@
  
    private String name; // the name of the campaign, to be displayed in the MapToolFrame title bar
  
@@ -260,6 +310,57 @@
  
    // Static data isn't written to the campaign file when saved; these two fields hold the output
    // location and type, and the
+@@ -521,9 +521,9 @@
+       macroButtonLastIndex = lastIndex;
+     }
+ 
+-    AbstractMacroPanel macroPanel =
++    AbstractMacroPanel macroPanel = NativeContext.headless() ? null :
+         gmPanel ? MapTool.getFrame().getGmPanel() : MapTool.getFrame().getCampaignPanel();
+-    macroPanel.reset();
++    if (!NativeContext.headless()) macroPanel.reset();
+   }
+ 
+   /**
+@@ -535,7 +535,7 @@
+   public void saveMacroButtonProperty(MacroButtonProperties properties, boolean gmPanel) {
+     List<MacroButtonProperties> macroButtonList =
+         gmPanel ? gmMacroButtonProperties : macroButtonProperties;
+-    AbstractMacroPanel macroPanel =
++    AbstractMacroPanel macroPanel = NativeContext.headless() ? null :
+         gmPanel ? MapTool.getFrame().getGmPanel() : MapTool.getFrame().getCampaignPanel();
+ 
+     for (MacroButtonProperties prop : macroButtonList) {
+@@ -563,12 +563,12 @@
+         prop.setCompareSortPrefix(properties.getCompareSortPrefix());
+         prop.setCompareCommand(properties.getCompareCommand());
+ 
+-        macroPanel.reset();
++        if (!NativeContext.headless()) macroPanel.reset();
+         return;
+       }
+     }
+     macroButtonList.add(properties);
+-    macroPanel.reset();
++    if (!NativeContext.headless()) macroPanel.reset();
+   }
+ 
+   public int getMacroButtonNextIndex() {
+@@ -591,12 +591,12 @@
+ 
+   public void deleteMacroButton(MacroButtonProperties properties) {
+     macroButtonProperties.remove(properties);
+-    MapTool.getFrame().getCampaignPanel().reset();
++    if (!NativeContext.headless()) MapTool.getFrame().getCampaignPanel().reset();
+   }
+ 
+   public void deleteGmMacroButton(MacroButtonProperties properties) {
+     gmMacroButtonProperties.remove(properties);
+-    MapTool.getFrame().getGmPanel().reset();
++    if (!NativeContext.headless()) MapTool.getFrame().getGmPanel().reset();
+   }
+ 
+   /**
 --- a/net/rptools/maptool/model/Token.java
 +++ b/net/rptools/maptool/model/Token.java
 @@ -2962,7 +2962,7 @@
@@ -553,7 +654,7 @@
              return new ByteArrayInputStream(asset.getData());
            });
      } else {
-@@ -634,6 +644,53 @@
+@@ -634,6 +644,57 @@
          .join();
    }
  
@@ -561,7 +662,9 @@
 +  CompletableFuture<Void> initializeControlled(java.util.function.Consumer<String> phase) {
 +    java.util.concurrent.Executor edt = SwingUtilities::invokeLater;
 +    phase.accept("sheets");
-+    registerSheets();
++    try (var observation = net.rptools.maptool.headless.NativeExecution.observeCallback(this)) {
++      registerSheets();
++    }
 +    var data = (AddOnLibraryData) getLibraryData().join();
 +    return data.initializeControlled(phase).thenComposeAsync(ignored -> {
 +      phase.accept("needs initialization");
@@ -588,7 +691,7 @@
 +    if (jsEventNameMap.containsKey(event)) {
 +      js = readFile(jsEventNameMap.get(event)).thenAcceptAsync(script -> {
 +        phase.accept(event + " JavaScript");
-+        try {
++        try (var observation = net.rptools.maptool.headless.NativeExecution.observeCallback(this)) {
 +          JSScriptEngine.getJSScriptEngine()
 +              .evalAddOnScript(jsContextName, script.asAsset().getDataAsString(), true);
 +        } catch (ParserException | ScriptException e) {
@@ -598,16 +701,18 @@
 +    }
 +    return js.thenComposeAsync(ignored -> {
 +      phase.accept(event + " MTScript");
-+      return mtScriptEventNameMap.containsKey(event)
-+          ? callMTSFunction(mtScriptEventNameMap.get(event))
-+          : CompletableFuture.completedFuture(null);
++      try (var observation = net.rptools.maptool.headless.NativeExecution.observeCallback(this)) {
++        return mtScriptEventNameMap.containsKey(event)
++            ? callMTSFunction(mtScriptEventNameMap.get(event))
++            : CompletableFuture.completedFuture(null);
++      }
 +    }, edt);
 +  }
 +
    /** Registers the stat sheets that this add-on defines. */
    public void registerSheets() {
      var statSheetManager = new StatSheetManager();
-@@ -704,8 +761,10 @@
+@@ -704,8 +765,10 @@
            if (val == null) {
              return DataValueFactory.undefined(path);
            }
@@ -770,3 +875,906 @@
    CompletableFuture<Boolean> needsInitialization() {
      return new DataStoreManager()
          .getDefaultDataStore()
+--- a/net/rptools/maptool/client/MapToolLineParser.java
++++ b/net/rptools/maptool/client/MapToolLineParser.java
+@@ -32,6 +32,7 @@
+ import net.rptools.maptool.client.ui.htmlframe.HTMLFrameFactory.FrameType;
+ import net.rptools.maptool.client.ui.macrobuttons.buttons.MacroButtonPrefs;
+ import net.rptools.maptool.client.ui.zone.renderer.ZoneRenderer;
++import net.rptools.maptool.headless.NativeContext;
+ import net.rptools.maptool.language.I18N;
+ import net.rptools.maptool.model.MacroButtonProperties;
+ import net.rptools.maptool.model.Token;
+@@ -577,10 +578,10 @@
+                   if (!isMacroTrusted()) {
+                     throw new ParserException(I18N.getText("macro.function.roll.noPerm"));
+                   }
++                  Zone currentZone = NativeContext.currentZone();
++                  if (currentZone == null) throw new ParserException("No current map");
+                   Token newToken =
+-                      MapTool.getFrame()
+-                          .getCurrentZoneRenderer()
+-                          .getZone()
++                      currentZone
+                           .resolveToken(
+                               option.getParsedParam(0, resolver, tokenInContext, this).toString());
+                   if (newToken != null) {
+@@ -1480,10 +1481,9 @@
+     final String libTokenName = location;
+     Token libToken = null;
+     if (libTokenName.length() > 0) {
+-      List<ZoneRenderer> zrenderers = MapTool.getFrame().getZoneRenderers();
+-      for (ZoneRenderer zr : zrenderers) {
++      for (Zone zone : NativeContext.zones()) {
+         List<Token> tokenList =
+-            zr.getZone().getTokensFiltered(t -> t.getName().equalsIgnoreCase(libTokenName));
++            zone.getTokensFiltered(t -> t.getName().equalsIgnoreCase(libTokenName));
+ 
+         for (Token token : tokenList) {
+           // If we are not the GM and the token is not visible to players then we don't
+@@ -1521,10 +1521,9 @@
+     final String libTokenName = location;
+     Zone libTokenZone = null;
+     if (libTokenName.length() > 0) {
+-      List<ZoneRenderer> zrenderers = MapTool.getFrame().getZoneRenderers();
+-      for (ZoneRenderer zr : zrenderers) {
++      for (Zone zone : NativeContext.zones()) {
+         List<Token> tokenList =
+-            zr.getZone().getTokensFiltered(t -> t.getName().equalsIgnoreCase(libTokenName));
++            zone.getTokensFiltered(t -> t.getName().equalsIgnoreCase(libTokenName));
+ 
+         for (Token token : tokenList) {
+           // If we are not the GM and the token is not visible to players then we don't
+@@ -1537,7 +1536,7 @@
+             throw new ParserException(I18N.getText("lineParser.duplicateLibTokens", libTokenName));
+           }
+ 
+-          libTokenZone = zr.getZone();
++          libTokenZone = zone;
+         }
+       }
+       return libTokenZone;
+--- a/net/rptools/maptool/model/MacroButtonProperties.java
++++ b/net/rptools/maptool/model/MacroButtonProperties.java
+@@ -22,6 +22,7 @@
+ import javax.swing.text.JTextComponent;
+ import net.rptools.maptool.client.AppPreferences;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeContext;
+ import net.rptools.maptool.client.MapToolMacroContext;
+ import net.rptools.maptool.client.MapToolUtil;
+ import net.rptools.maptool.client.macro.MacroLocation;
+@@ -570,6 +571,7 @@
+   }
+ 
+   public Token getToken() {
++    if (NativeContext.headless()) return NativeContext.tokenById(tokenId);
+     Token token = MapTool.getFrame().getCurrentZoneRenderer().getZone().getToken(this.tokenId);
+ 
+     // If token not in current map, look for token in other maps.
+--- a/net/rptools/maptool/client/script/javascript/api/JSAPITokens.java
++++ b/net/rptools/maptool/client/script/javascript/api/JSAPITokens.java
+@@ -17,10 +17,12 @@
+ import java.util.ArrayList;
+ import java.util.List;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeContext;
+ import net.rptools.maptool.client.script.javascript.*;
+ import net.rptools.maptool.client.ui.zone.renderer.ZoneRenderer;
+ import net.rptools.maptool.model.GUID;
+ import net.rptools.maptool.model.Token;
++import net.rptools.maptool.model.Zone;
+ import org.graalvm.polyglot.HostAccess;
+ 
+ public class JSAPITokens implements MapToolJSAPIInterface {
+@@ -31,21 +33,25 @@
+ 
+   @HostAccess.Export
+   public List<Object> getMapTokens() {
+-    return getMapTokens(MapTool.getFrame().getCurrentZoneRenderer());
++    return getMapTokens(NativeContext.currentZone());
+   }
+ 
+   @HostAccess.Export
+   public List<Object> getMapTokens(String zoneName) {
+ 
+-    return getMapTokens(MapTool.getFrame().getZoneRenderer(zoneName));
++    return getMapTokens(NativeContext.zoneByName(zoneName));
+   }
+ 
+   public List<Object> getMapTokens(ZoneRenderer zr) {
++    return getMapTokens(zr.getZone());
++  }
++
++  private List<Object> getMapTokens(Zone zone) {
+     final List<Object> tokens = new ArrayList<>();
+     boolean trusted = JSScriptEngine.inTrustedContext();
+     String playerId = MapTool.getPlayer().getName();
+-    zr.getZone()
+-        .getAllTokens()
++    if (zone == null) return tokens;
++    zone.getAllTokens()
+         .forEach(
+             (t -> {
+               if (trusted || t.isOwner(playerId)) {
+@@ -60,9 +66,9 @@
+   public JSAPIToken getTokenByName(String tokenName) {
+     boolean trusted = JSScriptEngine.inTrustedContext();
+     String playerId = MapTool.getPlayer().getName();
+-    for (ZoneRenderer z : MapTool.getFrame().getZoneRenderers()) {
+-      if (trusted || z.getZone().isVisible()) {
+-        Token t = z.getZone().getTokenByName(tokenName);
++    for (Zone z : NativeContext.zones()) {
++      if (trusted || z.isVisible()) {
++        Token t = z.getTokenByName(tokenName);
+         if (t != null && (trusted || t.isOwner(playerId))) {
+           return new JSAPIToken(t);
+         }
+@@ -73,7 +79,7 @@
+ 
+   @HostAccess.Export
+   public List<JSAPIToken> getSelectedTokens() {
+-    List<Token> tokens = MapTool.getFrame().getCurrentZoneRenderer().getSelectedTokensList();
++    List<Token> tokens = NativeContext.selected(NativeContext.currentZone());
+     List<JSAPIToken> out_tokens = new ArrayList<JSAPIToken>();
+     for (Token token : tokens) {
+       out_tokens.add(new JSAPIToken(token));
+@@ -83,7 +89,7 @@
+ 
+   @HostAccess.Export
+   public JSAPIToken getSelected() {
+-    List<Token> tokens = MapTool.getFrame().getCurrentZoneRenderer().getSelectedTokensList();
++    List<Token> tokens = NativeContext.selected(NativeContext.currentZone());
+     if (tokens.size() > 0) {
+       return new JSAPIToken(tokens.get(0));
+     }
+@@ -93,18 +99,17 @@
+   @HostAccess.Export
+   public JSAPIToken getTokenByID(String uuid) {
+     JSAPIToken token = null;
+-    Token findToken =
+-        MapTool.getFrame().getCurrentZoneRenderer().getZone().getToken(new GUID(uuid));
++    Zone current = NativeContext.currentZone();
++    Token findToken = current == null ? null : current.getToken(new GUID(uuid));
+     if (findToken != null) {
+       token = new JSAPIToken(findToken);
+-      token.setMap(MapTool.getFrame().getCurrentZoneRenderer().getZone());
++      token.setMap(current);
+     } else {
+-      List<ZoneRenderer> zrenderers = MapTool.getFrame().getZoneRenderers();
+-      for (ZoneRenderer zr : zrenderers) {
+-        findToken = zr.getZone().resolveToken(uuid);
++      for (Zone zone : NativeContext.zones()) {
++        findToken = zone.resolveToken(uuid);
+         if (findToken != null) {
+           token = new JSAPIToken(findToken);
+-          token.setMap(zr.getZone());
++          token.setMap(zone);
+           break;
+         }
+       }
+@@ -119,12 +124,12 @@
+   @HostAccess.Export
+   public JSAPIToken getMapTokenByID(String uuid) {
+     JSAPIToken token = null;
+-    Token findToken =
+-        MapTool.getFrame().getCurrentZoneRenderer().getZone().getToken(new GUID(uuid));
++    Zone current = NativeContext.currentZone();
++    Token findToken = current == null ? null : current.getToken(new GUID(uuid));
+     if (findToken != null
+-        && (JSScriptEngine.inTrustedContext() || token.isOwner(MapTool.getPlayer().getName()))) {
++        && (JSScriptEngine.inTrustedContext() || findToken.isOwner(MapTool.getPlayer().getName()))) {
+       token = new JSAPIToken(findToken);
+-      token.setMap(MapTool.getFrame().getCurrentZoneRenderer().getZone());
++      token.setMap(current);
+     }
+     return token;
+   }
+--- a/net/rptools/maptool/client/script/javascript/api/JSAPIToken.java
++++ b/net/rptools/maptool/client/script/javascript/api/JSAPIToken.java
+@@ -19,6 +19,7 @@
+ import java.util.List;
+ import java.util.Set;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeContext;
+ import net.rptools.maptool.client.script.javascript.*;
+ import net.rptools.maptool.language.I18N;
+ import net.rptools.maptool.model.GUID;
+@@ -39,11 +40,15 @@
+   private Zone map;
+ 
+   public JSAPIToken(Token token) {
+-    this.token = token;
++    this.token = java.util.Objects.requireNonNull(token, "Unknown token");
++    if (NativeContext.headless()) {
++      this.map = NativeContext.zones().stream()
++          .filter(zone -> zone.getToken(token.getId()) == token).findFirst().orElse(null);
++    }
+   }
+ 
+   public JSAPIToken(String tid) {
+-    this(MapTool.getFrame().getCurrentZoneRenderer().getZone().getToken(new GUID(tid)));
++    this(NativeContext.currentZone().getToken(new GUID(tid)));
+   }
+ 
+   @HostAccess.Export
+@@ -267,8 +272,8 @@
+ 
+   @HostAccess.Export
+   public boolean isOnCurrentMap() {
+-    Token findToken =
+-        MapTool.getFrame().getCurrentZoneRenderer().getZone().getToken(new GUID(this.getId()));
++    Zone current = NativeContext.currentZone();
++    Token findToken = current == null ? null : current.getToken(new GUID(this.getId()));
+     return this.token == findToken;
+   }
+ 
+--- a/net/rptools/maptool/client/functions/TokenSelectionFunctions.java
++++ b/net/rptools/maptool/client/functions/TokenSelectionFunctions.java
+@@ -20,6 +20,7 @@
+ import java.util.Collections;
+ import java.util.List;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeContext;
+ import net.rptools.maptool.client.functions.json.JSONMacroFunctions;
+ import net.rptools.maptool.client.ui.zone.SelectionModel;
+ import net.rptools.maptool.client.ui.zone.renderer.ZoneRenderer;
+@@ -66,9 +67,9 @@
+   }
+ 
+   private void deselectTokens(List<Object> parameters) throws ParserException {
+-    ZoneRenderer zr = MapTool.getFrame().getCurrentZoneRenderer();
+-    Zone zone = zr.getZone();
+-    SelectionModel selectionModel = zr.getSelectionModel();
++    Zone zone = NativeContext.currentZone();
++    if (zone == null) throw new ParserException("No current map");
++    SelectionModel selectionModel = NativeContext.selection(zone);
+ 
+     if (parameters == null || parameters.isEmpty()) {
+       // Deselect all currently selected tokens
+@@ -128,9 +129,9 @@
+   }
+ 
+   private void selectTokens(List<Object> parameters) throws ParserException {
+-    ZoneRenderer zr = MapTool.getFrame().getCurrentZoneRenderer();
+-    Zone zone = zr.getZone();
+-    SelectionModel selectionModel = zr.getSelectionModel();
++    Zone zone = NativeContext.currentZone();
++    if (zone == null) throw new ParserException("No current map");
++    SelectionModel selectionModel = NativeContext.selection(zone);
+ 
+     final var newSelection = new ArrayList<GUID>();
+     final boolean replaceSelection;
+@@ -138,7 +139,8 @@
+     if (parameters == null || parameters.isEmpty()) {
+       replaceSelection = true;
+       // Select all tokens
+-      List<Token> allTokens = zone.getTokensOnLayer(zr.getActiveLayer());
++      List<Token> allTokens = zone.getTokensOnLayer(NativeContext.headless()
++          ? Zone.Layer.getDefaultPlayerLayer() : MapTool.getFrame().getCurrentZoneRenderer().getActiveLayer());
+       if (allTokens != null) {
+         for (Token t : allTokens) {
+           GUID tid = t.getId();
+--- a/net/rptools/maptool/client/functions/MacroFunctions.java
++++ b/net/rptools/maptool/client/functions/MacroFunctions.java
+@@ -22,6 +22,7 @@
+ import javax.swing.*;
+ import net.rptools.lib.MD5Key;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeContext;
+ import net.rptools.maptool.client.MapToolVariableResolver;
+ import net.rptools.maptool.client.functions.json.JSONMacroFunctions;
+ import net.rptools.maptool.client.ui.macrobuttons.MacroButtonHotKeyManager;
+@@ -941,10 +942,12 @@
+       } else {
+         MapTool.getCampaign().setMacroButtonPropertiesArray(list);
+       }
+-      AbstractMacroPanel macroPanel =
+-          gmPanel ? MapTool.getFrame().getGmPanel() : MapTool.getFrame().getCampaignPanel();
+-      MapTool.getFrame().updateKeyStrokes(); // ensure hotkeys are updated
+-      macroPanel.reset();
++      if (!NativeContext.headless()) {
++        AbstractMacroPanel macroPanel =
++            gmPanel ? MapTool.getFrame().getGmPanel() : MapTool.getFrame().getCampaignPanel();
++        MapTool.getFrame().updateKeyStrokes(); // ensure hotkeys are updated
++        macroPanel.reset();
++      }
+       return "Removed macro button "
+           + label
+           + "(index = "
+--- a/net/rptools/maptool/client/functions/FindTokenFunctions.java
++++ b/net/rptools/maptool/client/functions/FindTokenFunctions.java
+@@ -24,6 +24,7 @@
+ import java.util.*;
+ import java.util.List;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeContext;
+ import net.rptools.maptool.client.MapToolVariableResolver;
+ import net.rptools.maptool.client.ui.zone.renderer.ZoneRenderer;
+ import net.rptools.maptool.language.I18N;
+@@ -329,7 +330,7 @@
+     String delim = ",";
+     FindType findType;
+     String findArgs = null;
+-    ZoneRenderer zoneRenderer = null;
++    Zone zone = null;
+     if (functionName.equalsIgnoreCase("currentToken")) {
+       FunctionUtil.checkNumberParam(functionName, parameters, 0, 0);
+       findType = FindType.CURRENT;
+@@ -368,7 +369,7 @@
+       findType = FindType.OWNED;
+       findArgs = psize > 0 ? parameters.get(0).toString() : MapTool.getPlayer().getName();
+       delim = psize > 1 ? parameters.get(1).toString() : delim;
+-      zoneRenderer = FunctionUtil.getZoneRendererFromParam(functionName, parameters, 2);
++      zone = FunctionUtil.getZoneFromParam(functionName, parameters, 2);
+     } else if (functionName.startsWith("getVisibleToken")) {
+       FunctionUtil.checkNumberParam(functionName, parameters, 0, 1);
+       findType = FindType.VISIBLE;
+@@ -388,7 +389,7 @@
+           (MapToolVariableResolver) resolver, nameOnly, delim, parameters.get(1).toString());
+     }
+     return getTokens(
+-        (MapToolVariableResolver) resolver, findType, nameOnly, delim, findArgs, zoneRenderer);
++        (MapToolVariableResolver) resolver, findType, nameOnly, delim, findArgs, zone);
+   }
+ 
+   /**
+@@ -427,15 +428,15 @@
+         }
+       }
+     }
+-    ZoneRenderer zoneRenderer;
++    Zone zone;
+     String mapName;
+     if (!jobj.has("mapName")) {
+       mapName = null; // set to null so findToken searches the current map
+-      zoneRenderer = MapTool.getFrame().getCurrentZoneRenderer();
++      zone = NativeContext.currentZone();
+     } else {
+       mapName = jobj.get("mapName").getAsString();
+-      zoneRenderer = MapTool.getFrame().getZoneRenderer(mapName);
+-      if (zoneRenderer == null) {
++      zone = NativeContext.zoneByName(mapName);
++      if (zone == null) {
+         throw new ParserException(
+             I18N.getText(
+                 "macro.function.moveTokenMap.unknownMap",
+@@ -443,7 +444,7 @@
+                 mapName));
+       }
+     }
+-    Zone zone = zoneRenderer.getZone();
++    if (zone == null) throw new ParserException("No current map");
+     allTokens = zone.getTokensFiltered(new LayerFilter(layers));
+     List<Token> tokenList = new ArrayList<Token>(allTokens.size());
+     tokenList.addAll(allTokens);
+@@ -467,7 +468,7 @@
+         for (JsonElement item : states) {
+           tokenList =
+               getTokenList(
+-                  resolver, FindType.STATE, item.getAsString(), match, tokenList, zoneRenderer);
++                  resolver, FindType.STATE, item.getAsString(), match, tokenList, zone);
+         }
+       } else if ("range".equalsIgnoreCase(searchType)) {
+         // We will do this as one of the last steps as it's one of the most expensive so we want to
+@@ -541,24 +542,25 @@
+       } else {
+         match = booleanCheck(jobj, searchType);
+         if ("npc".equalsIgnoreCase(searchType)) {
+-          tokenList = getTokenList(resolver, FindType.NPC, "", match, tokenList, zoneRenderer);
++          tokenList = getTokenList(resolver, FindType.NPC, "", match, tokenList, zone);
+         } else if ("pc".equalsIgnoreCase(searchType)) {
+-          tokenList = getTokenList(resolver, FindType.PC, "", match, tokenList, zoneRenderer);
++          tokenList = getTokenList(resolver, FindType.PC, "", match, tokenList, zone);
+         } else if ("selected".equalsIgnoreCase(searchType)) {
+-          tokenList = getTokenList(resolver, FindType.SELECTED, "", match, tokenList, zoneRenderer);
++          tokenList = getTokenList(resolver, FindType.SELECTED, "", match, tokenList, zone);
+         } else if ("visible".equalsIgnoreCase(searchType)) {
+-          tokenList = getTokenList(resolver, FindType.VISIBLE, "", match, tokenList, zoneRenderer);
++          tokenList = getTokenList(resolver, FindType.VISIBLE, "", match, tokenList, zone);
+         } else if ("current".equalsIgnoreCase(searchType)) {
+-          tokenList = getTokenList(resolver, FindType.CURRENT, "", match, tokenList, zoneRenderer);
++          tokenList = getTokenList(resolver, FindType.CURRENT, "", match, tokenList, zone);
+         } else if ("impersonated".equalsIgnoreCase(searchType)) {
+           tokenList =
+-              getTokenList(resolver, FindType.IMPERSONATED, "", match, tokenList, zoneRenderer);
++              getTokenList(resolver, FindType.IMPERSONATED, "", match, tokenList, zone);
+         }
+       }
+     }
+ 
+     // Loop through and compare ranges if we have them
+     if (range != null) {
++      if (NativeContext.headless()) throw new ParserException("Headless range filtering is unavailable");
+       TokenLocationFunctions instance = TokenLocationFunctions.getInstance();
+       Token token;
+       if (range.has("token")) {
+@@ -609,6 +611,7 @@
+ 
+     // Loop through and compare the area if we have it
+     if (area != null) {
++      if (NativeContext.headless()) throw new ParserException("Headless area filtering is unavailable");
+       TokenLocationFunctions instance = TokenLocationFunctions.getInstance();
+       Token token;
+       if (area.has("token")) {
+@@ -709,7 +712,7 @@
+    * @param findArgs additional argument for the search
+    * @param match should the property match? true: only include matches, false: exclude matches
+    * @param originalList the list of tokens to search from
+-   * @param zoneRenderer the zone render of the map where the tokens are
++   * @param zone the native map where the tokens are
+    * @return tokenList satisfying the requirement
+    */
+   private static List<Token> getTokenList(
+@@ -718,12 +721,12 @@
+       String findArgs,
+       boolean match,
+       List<Token> originalList,
+-      ZoneRenderer zoneRenderer)
++      Zone zone)
+       throws ParserException {
+     List<Token> tokenList = new LinkedList<Token>();
+     if (originalList.size() == 0) return tokenList;
+ 
+-    Zone zone = zoneRenderer.getZone();
++    if (zone == null) throw new ParserException("No current map");
+     switch (findType) {
+       case ALL:
+         tokenList = getTokensFiltered(new AllFilter(match), originalList);
+@@ -735,7 +738,7 @@
+         tokenList = getTokensFiltered(new PCFilter(match), originalList);
+         break;
+       case SELECTED:
+-        tokenList = getTokensFiltered(zoneRenderer.getSelectedTokensList(), originalList, match);
++        tokenList = getTokensFiltered(NativeContext.selected(zone), originalList, match);
+         break;
+       case CURRENT:
+         Token token = resolver.getTokenInContext();
+@@ -744,6 +747,7 @@
+         } else if (!match) tokenList = originalList;
+         break;
+       case IMPERSONATED:
++        if (NativeContext.headless()) throw new ParserException("Headless impersonation is unavailable");
+         Token t;
+         GUID guid = MapTool.getFrame().getCommandPanel().getIdentityGUID();
+         if (guid != null) t = zone.getToken(guid);
+@@ -753,6 +757,7 @@
+         } else if (!match) tokenList = originalList;
+         break;
+       case IMPERSONATED_GLOBAL:
++        if (NativeContext.headless()) throw new ParserException("Headless impersonation is unavailable");
+         t = null;
+         guid = MapTool.getFrame().getImpersonatePanel().getTokenId();
+         if (guid != null) {
+@@ -773,7 +778,8 @@
+         tokenList = getTokensFiltered(new OwnedFilter(findArgs, match), originalList);
+         break;
+       case VISIBLE:
+-        tokenList = getTokensFiltered(zoneRenderer.getVisibleTokens(), originalList, match);
++        if (NativeContext.headless()) throw new ParserException("Headless renderer visibility is unavailable");
++        tokenList = getTokensFiltered(MapTool.getFrame().getZoneRenderer(zone).getVisibleTokens(), originalList, match);
+         break;
+       case LAYER:
+         // Layer check already performed and unneeded here
+@@ -815,7 +821,7 @@
+    * @param nameOnly If a list of names is wanted.
+    * @param delim The delimiter to use for lists, or "json" for a json array.
+    * @param findArgs Any arguments for the find function
+-   * @param zoneRenderer the zone renderer, or null if using the current one
++   * @param zone the native map, or null if using the current one
+    * @return a string list that contains the ids or names of the tokens.
+    * @throws ParserException if this code adds a new enum but doesn't properly handle it
+    */
+@@ -825,15 +831,15 @@
+       boolean nameOnly,
+       String delim,
+       String findArgs,
+-      ZoneRenderer zoneRenderer)
++      Zone zone)
+       throws ParserException {
+     ArrayList<String> values = new ArrayList<String>();
+-    if (zoneRenderer == null) {
+-      zoneRenderer = MapTool.getFrame().getCurrentZoneRenderer();
+-    }
+-    Zone zone = zoneRenderer.getZone();
++    if (zone == null) {
++      zone = NativeContext.currentZone();
++    }
++    if (zone == null) throw new ParserException("No current map");
+     List<Token> tokens =
+-        getTokenList(resolver, findType, findArgs, true, zone.getAllTokens(), zoneRenderer);
++        getTokenList(resolver, findType, findArgs, true, zone.getAllTokens(), zone);
+ 
+     if (!tokens.isEmpty()) {
+       for (Token token : tokens) {
+@@ -879,14 +885,14 @@
+       return null;
+     }
+     if (zoneNameOrId == null || zoneNameOrId.length() == 0) {
+-      ZoneRenderer zr = MapTool.getFrame().getCurrentZoneRenderer();
+-      return zr == null ? null : zr.getZone().resolveToken(identifier);
++      Zone zone = NativeContext.currentZone();
++      return zone == null ? null : zone.resolveToken(identifier);
+     } else {
+       if (!GUID.isNotGUID(zoneNameOrId)) {
+         try {
+-          final var zr = MapTool.getFrame().getZoneRenderer(GUID.valueOf(zoneNameOrId));
+-          if (zr != null) {
+-            Token token = zr.getZone().resolveToken(identifier);
++          final var zone = NativeContext.zoneById(GUID.valueOf(zoneNameOrId));
++          if (zone != null) {
++            Token token = zone.resolveToken(identifier);
+             if (token != null) {
+               return token;
+             }
+@@ -896,9 +902,7 @@
+         }
+       }
+ 
+-      List<ZoneRenderer> zrenderers = MapTool.getFrame().getZoneRenderers();
+-      for (ZoneRenderer zr : zrenderers) {
+-        Zone zone = zr.getZone();
++      for (Zone zone : NativeContext.zones()) {
+         if (zone.getName().equalsIgnoreCase(zoneNameOrId)) {
+           Token token = zone.resolveToken(identifier);
+           if (token != null) {
+@@ -922,12 +926,10 @@
+       return null;
+     }
+     if (zoneName == null || zoneName.length() == 0) {
+-      ZoneRenderer zr = MapTool.getFrame().getCurrentZoneRenderer();
+-      return zr == null ? null : zr.getZone().getToken(guid);
++      Zone zone = NativeContext.currentZone();
++      return zone == null ? null : zone.getToken(guid);
+     } else {
+-      List<ZoneRenderer> zrenderers = MapTool.getFrame().getZoneRenderers();
+-      for (ZoneRenderer zr : zrenderers) {
+-        Zone zone = zr.getZone();
++      for (Zone zone : NativeContext.zones()) {
+         if (zone.getName().equalsIgnoreCase(zoneName)) {
+           Token token = zone.getToken(guid);
+           if (token != null) {
+@@ -946,12 +948,10 @@
+    * @return the token
+    */
+   public static Token findToken(final String identifier) {
+-    final Zone currentZone = MapTool.getFrame().getCurrentZoneRenderer().getZone();
+-    Token token = currentZone.resolveToken(identifier);
++    final Zone currentZone = NativeContext.currentZone();
++    Token token = currentZone == null ? null : currentZone.resolveToken(identifier);
+     if (token == null) {
+-      final List<ZoneRenderer> zrenderers = MapTool.getFrame().getZoneRenderers();
+-      for (final ZoneRenderer zr : zrenderers) {
+-        final Zone zone = zr.getZone();
++      for (final Zone zone : NativeContext.zones()) {
+         token = zone.resolveToken(identifier);
+         if (token != null) {
+           return token;
+--- a/net/rptools/maptool/util/FunctionUtil.java
++++ b/net/rptools/maptool/util/FunctionUtil.java
+@@ -14,6 +14,7 @@
+  */
+ package net.rptools.maptool.util;
+ 
++import net.rptools.maptool.model.Zone;
+ import com.google.gson.JsonArray;
+ import com.google.gson.JsonElement;
+ import com.google.gson.JsonObject;
+@@ -30,6 +31,7 @@
+ import javax.swing.*;
+ import net.rptools.lib.MD5Key;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeContext;
+ import net.rptools.maptool.client.MapToolUtil;
+ import net.rptools.maptool.client.MapToolVariableResolver;
+ import net.rptools.maptool.client.functions.FindTokenFunctions;
+@@ -186,7 +188,7 @@
+       if (token == null) {
+         if (map == null) {
+           throw new ParserException(I18N.getText(KEY_UNKNOWN_TOKEN, functionName, id));
+-        } else if (MapTool.getFrame().getZoneRenderer(map) == null) {
++        } else if (NativeContext.zoneByName(map) == null) {
+           throw new ParserException(I18N.getText(KEY_UNKNOWN_MAP, functionName, map));
+         } else {
+           throw new ParserException(I18N.getText(KEY_UNKNOWN_TOKEN_ON_MAP, functionName, id, map));
+@@ -199,6 +201,26 @@
+       }
+     }
+     return token;
++  }
++
++  /** Resolves a native map without requiring a renderer. */
++  public static Zone getZoneFromParam(String functionName, List<Object> params, int index)
++      throws ParserException {
++    if (!NativeContext.headless()) return getZoneRendererFromParam(functionName, params, index).getZone();
++    String map = index >= 0 && params.size() > index ? params.get(index).toString() : null;
++    if (map == null) {
++      Zone zone = NativeContext.currentZone();
++      if (zone == null) throw new ParserException(I18N.getText("macro.function.map.none", functionName));
++      return zone;
++    }
++    Zone zone = null;
++    if (!GUID.isNotGUID(map)) {
++      try { zone = NativeContext.zoneById(GUID.valueOf(map)); }
++      catch (InvalidGUIDException ignored) {}
++    }
++    if (zone == null) zone = NativeContext.zoneByName(map);
++    if (zone == null) throw new ParserException(I18N.getText(KEY_UNKNOWN_MAP, functionName, map));
++    return zone;
+   }
+ 
+   /**
+@@ -669,8 +691,8 @@
+         id = assetKey.get().toString();
+       }
+     } else if (assetUrlOrId.toLowerCase().startsWith("image:")) {
+-      for (ZoneRenderer z : MapTool.getFrame().getZoneRenderers()) {
+-        Token t = z.getZone().getTokenByName(assetUrlOrId);
++      for (Zone z : NativeContext.zones()) {
++        Token t = z.getTokenByName(assetUrlOrId);
+         if (t != null) {
+           id = t.getImageAssetId().toString();
+         }
+--- a/net/rptools/maptool/client/functions/MapFunctions.java
++++ b/net/rptools/maptool/client/functions/MapFunctions.java
+@@ -22,6 +22,7 @@
+ import java.util.function.Consumer;
+ import net.rptools.maptool.client.AppPreferences;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeContext;
+ import net.rptools.maptool.client.MapToolUtil;
+ import net.rptools.maptool.client.ui.zone.renderer.ZoneRenderer;
+ import net.rptools.maptool.language.I18N;
+@@ -78,11 +79,11 @@
+       throws ParserException {
+     if (functionName.equalsIgnoreCase("getCurrentMapID")) {
+       FunctionUtil.checkNumberParam(functionName, parameters, 0, 0);
+-      ZoneRenderer currentZR = MapTool.getFrame().getCurrentZoneRenderer();
++      Zone currentZR = NativeContext.currentZone();
+       if (currentZR == null) {
+         throw new ParserException(I18N.getText("macro.function.map.none", functionName));
+       }
+-      return currentZR.getZone().getId().toString();
++      return currentZR.getId().toString();
+     } else if (functionName.equalsIgnoreCase("getMapIDs")) {
+       FunctionUtil.checkNumberParam(functionName, parameters, 1, 2);
+       final var mapName = parameters.get(0).toString();
+@@ -96,30 +97,27 @@
+       return FunctionUtil.delimitedResult(delim, zoneIds);
+     } else if (functionName.equalsIgnoreCase("getCurrentMapName")) {
+       FunctionUtil.checkNumberParam(functionName, parameters, 0, 0);
+-      ZoneRenderer currentZR = MapTool.getFrame().getCurrentZoneRenderer();
++      Zone currentZR = NativeContext.currentZone();
+       if (currentZR == null) {
+         throw new ParserException(I18N.getText("macro.function.map.none", functionName));
+       }
+-      return currentZR.getZone().getName();
++      return currentZR.getName();
+ 
+     } else if (functionName.equalsIgnoreCase("getMapDisplayName")) {
+       FunctionUtil.blockUntrustedMacro(functionName);
+       FunctionUtil.checkNumberParam(functionName, parameters, 0, 1);
+-      final var zr = FunctionUtil.getZoneRendererFromParam(functionName, parameters, 0);
+-      return zr.getZone().getDisplayName();
++      return FunctionUtil.getZoneFromParam(functionName, parameters, 0).getDisplayName();
+ 
+     } else if (functionName.equalsIgnoreCase("setCurrentMap")) {
+       FunctionUtil.blockUntrustedMacro(functionName);
+       FunctionUtil.checkNumberParam(functionName, parameters, 1, 1);
+       String mapNameOrId = parameters.get(0).toString();
+-      final var zr = FunctionUtil.getZoneRenderer(functionName, mapNameOrId);
+-      MapTool.getFrame().setCurrentZoneRenderer(zr);
++      NativeContext.switchMap(FunctionUtil.getZoneFromParam(functionName, parameters, 0));
+       return mapNameOrId;
+ 
+     } else if ("getMapVisible".equalsIgnoreCase(functionName)) {
+       FunctionUtil.checkNumberParam(functionName, parameters, 0, 1);
+-      final var zr = FunctionUtil.getZoneRendererFromParam(functionName, parameters, 0);
+-      return zr.getZone().isVisible() ? BigDecimal.ONE : BigDecimal.ZERO;
++      return FunctionUtil.getZoneFromParam(functionName, parameters, 0).isVisible() ? BigDecimal.ONE : BigDecimal.ZERO;
+ 
+     } else if ("setMapVisible".equalsIgnoreCase(functionName)) {
+       FunctionUtil.blockUntrustedMacro(functionName);
+@@ -308,9 +306,9 @@
+       }
+ 
+       List<String> mapIds = new LinkedList<>();
+-      for (ZoneRenderer zr : MapTool.getFrame().getZoneRenderers()) {
+-        if (allMaps || zr.getZone().isVisible()) {
+-          mapIds.add(zr.getZone().getId().toString());
++      for (Zone zr : NativeContext.zones()) {
++        if (allMaps || zr.isVisible()) {
++          mapIds.add(zr.getId().toString());
+         }
+       }
+ 
+@@ -325,9 +323,9 @@
+       }
+ 
+       List<String> mapNames = new LinkedList<>();
+-      for (ZoneRenderer zr : MapTool.getFrame().getZoneRenderers()) {
+-        if (allMaps || zr.getZone().isVisible()) {
+-          mapNames.add(zr.getZone().getName());
++      for (Zone zr : NativeContext.zones()) {
++        if (allMaps || zr.isVisible()) {
++          mapNames.add(zr.getName());
+         }
+       }
+ 
+@@ -344,9 +342,9 @@
+       }
+ 
+       List<String> mapNames = new LinkedList<>();
+-      for (ZoneRenderer zr : MapTool.getFrame().getZoneRenderers()) {
+-        if (allMaps || zr.getZone().isVisible()) {
+-          mapNames.add(zr.getZone().getDisplayName());
++      for (Zone zr : NativeContext.zones()) {
++        if (allMaps || zr.isVisible()) {
++          mapNames.add(zr.getDisplayName());
+         }
+       }
+ 
+@@ -360,10 +358,10 @@
+       final var map = parameters.get(0).toString();
+ 
+       // First try treat it as a map ID.
+-      ZoneRenderer match = null;
++      Zone match = null;
+       if (!GUID.isNotGUID(map)) {
+         try {
+-          match = MapTool.getFrame().getZoneRenderer(GUID.valueOf(map));
++          match = NativeContext.zoneById(GUID.valueOf(map));
+         } catch (InvalidGUIDException ignored) {
+           // Wasn't a GUID after all.
+         }
+@@ -371,15 +369,15 @@
+ 
+       if (match == null) {
+         // Fall back to look up by display name.
+-        for (ZoneRenderer zr : MapTool.getFrame().getZoneRenderers()) {
+-          if (map.equals(zr.getZone().getDisplayName())) {
++        for (Zone zr : NativeContext.zones()) {
++          if (map.equals(zr.getDisplayName())) {
+             match = zr;
+             break;
+           }
+         }
+       }
+       if (match != null) {
+-        return match.getZone().getName();
++        return match.getName();
+       }
+ 
+       throw new ParserException(I18N.getText("macro.function.map.notFound", functionName));
+@@ -388,6 +386,7 @@
+       // this is kind of a map function? :)
+       FunctionUtil.blockUntrustedMacro(functionName);
+       FunctionUtil.checkNumberParam(functionName, parameters, 1, 1);
++      if (NativeContext.headless()) throw net.rptools.maptool.headless.NativePresentation.unsupported(functionName, parameters);
+       boolean vis = !parameters.get(0).toString().equals("0");
+       if (MapTool.getFrame().getFullsZoneButton() != null) {
+         MapTool.getFrame().getFullsZoneButton().setVisible(vis);
+@@ -415,8 +414,9 @@
+       return "";
+     } else if ("getMapVision".equalsIgnoreCase(functionName)) {
+       FunctionUtil.checkNumberParam(functionName, parameters, 0, 0);
+-      ZoneRenderer currentZR = MapTool.getFrame().getCurrentZoneRenderer();
+-      return currentZR.getZone().getVisionType().toString();
++      Zone currentZR = NativeContext.currentZone();
++      if (currentZR == null) throw new ParserException(I18N.getText("macro.function.map.none", functionName));
++      return currentZR.getVisionType().toString();
+     }
+ 
+     throw new ParserException(I18N.getText("macro.function.general.unknownFunction", functionName));
+--- a/net/rptools/maptool/client/functions/InputFunction.java
++++ b/net/rptools/maptool/client/functions/InputFunction.java
+@@ -14,6 +14,7 @@
+  */
+ package net.rptools.maptool.client.functions;
+ 
++import net.rptools.maptool.headless.NativePresentation;
+ import com.google.gson.JsonElement;
+ import com.google.gson.JsonObject;
+ import de.muntjak.tinylookandfeel.TinyComboBoxButton;
+@@ -1009,6 +1010,9 @@
+     // Check if any variables were defined
+     if (varSpecs.isEmpty())
+       return BigDecimal.ONE; // No work to do, so treat it as a successful invocation.
++
++    if (Boolean.getBoolean("maptool.stageOne"))
++      throw NativePresentation.unsupported("input", varStrings);
+ 
+     // UI step 1 - First, see if a token is in context.
+     VariableResolver varRes = resolver;
+--- a/net/rptools/maptool/client/functions/MacroDialogFunctions.java
++++ b/net/rptools/maptool/client/functions/MacroDialogFunctions.java
+@@ -14,6 +14,7 @@
+  */
+ package net.rptools.maptool.client.functions;
+ 
++import net.rptools.maptool.headless.NativePresentation;
+ import com.google.gson.JsonArray;
+ import com.google.gson.JsonObject;
+ import java.io.IOException;
+@@ -80,6 +81,8 @@
+       throw new ParserException(
+           I18N.getText("msg.error.frame.reservedName", parameters.get(0).toString()));
+     }
++    if (Boolean.getBoolean("maptool.stageOne") && !functionName.toLowerCase().startsWith("html."))
++      throw NativePresentation.unsupported(functionName, parameters);
+     if (functionName.equalsIgnoreCase("isDialogVisible")) {
+       FunctionUtil.checkNumberParam(functionName, parameters, 1, 1);
+       return HTMLFrameFactory.isVisible(false, parameters.get(0).toString())
+--- a/net/rptools/maptool/client/functions/TokenImage.java
++++ b/net/rptools/maptool/client/functions/TokenImage.java
+@@ -14,6 +14,7 @@
+  */
+ package net.rptools.maptool.client.functions;
+ 
++import net.rptools.maptool.headless.NativeContext;
+ import com.google.gson.JsonObject;
+ import com.jidesoft.utils.Base64;
+ import java.awt.Image;
+@@ -359,10 +360,9 @@
+   private static Token findImageToken(final String name, String functionName) {
+     Token imageToken = null;
+     if (name != null && name.length() > 0) {
+-      List<ZoneRenderer> zrenderers = MapTool.getFrame().getZoneRenderers();
+-      for (ZoneRenderer zr : zrenderers) {
++      for (var zone : NativeContext.zones()) {
+         List<Token> tokenList =
+-            zr.getZone().getTokensFiltered(t -> t.getName().equalsIgnoreCase(name));
++            zone.getTokensFiltered(t -> t.getName().equalsIgnoreCase(name));
+         for (Token token : tokenList) {
+           // If we are not the GM and the token is not visible to players then we don't
+           // let them get functions from it.
+--- a/net/rptools/maptool/client/MapToolVariableResolver.java
++++ b/net/rptools/maptool/client/MapToolVariableResolver.java
+@@ -14,6 +14,7 @@
+  */
+ package net.rptools.maptool.client;
+ 
++import net.rptools.maptool.headless.NativePresentation;
+ import com.google.gson.JsonArray;
+ import com.google.gson.JsonElement;
+ import com.google.gson.JsonNull;
+@@ -280,6 +281,9 @@
+           && (tokenInContext.getGMName() == null || !MapTool.getPlayer().isGM())) {
+         DialogTitle = I18N.getText("lineParser.dialogTitle", tokenInContext.getName());
+       }
++      if (Boolean.getBoolean("maptool.stageOne")) {
++        throw NativePresentation.unsupported("undefined variable", java.util.List.of(name));
++      }
+       result =
+           JOptionPane.showInputDialog(
+               MapTool.getFrame(),
+--- a/net/rptools/maptool/client/ui/htmlframe/HTMLFrameFactory.java
++++ b/net/rptools/maptool/client/ui/htmlframe/HTMLFrameFactory.java
+@@ -14,6 +14,7 @@
+  */
+ package net.rptools.maptool.client.ui.htmlframe;
+ 
++import net.rptools.maptool.headless.NativePresentation;
+ import com.google.common.eventbus.Subscribe;
+ import net.rptools.maptool.client.AppConstants;
+ import net.rptools.maptool.client.MapTool;
+@@ -51,7 +52,7 @@
+   public static void show(
+       String name, FrameType frameType, boolean isHTML5, String properties, HTMLContent htmlContent)
+       throws ParserException {
+-    if (listener == null) {
++    if (!Boolean.getBoolean("maptool.stageOne") && listener == null) {
+       listener = new HTMLFrameFactory.Listener();
+     }
+     boolean input = false;
+@@ -157,6 +158,10 @@
+       }
+     }
+     if (tabTitle == null) tabTitle = title; // if tabTitle not set, make it same as title
++    if (Boolean.getBoolean("maptool.stageOne")) {
++      NativePresentation.html(name, frameType.name(), isHTML5, properties, title, htmlContent);
++      return;
++    }
+     if (frameType == FrameType.FRAME) {
+       HTMLFrame.showFrame(
+           name,

@@ -28,6 +28,23 @@ final class NativeSelection {
         return models.computeIfAbsent(current, SelectionModel::new);
     }
 
+    Zone currentZone() { return current; }
+
+    void switchTo(Zone zone) {
+        if (zone == null || campaign == null || campaign.getZone(zone.getId()) != zone)
+            throw new IllegalArgumentException("Unknown map");
+        if (current != zone) {
+            current = zone;
+            notifyChange();
+        }
+    }
+
+    SelectionModel selectionFor(Zone zone) {
+        if (zone == null || campaign == null || campaign.getZone(zone.getId()) != zone)
+            throw new IllegalArgumentException("No current map");
+        return models.computeIfAbsent(zone, SelectionModel::new);
+    }
+
     Map<String, Object> state() {
         return Map.of("mapId", current == null ? "" : current.getId().toString(),
                 "tokenIds", current == null ? List.of() : model().getSelectedTokenIds().stream()
@@ -84,11 +101,7 @@ final class NativeSelection {
         switch (operation) {
             case "get_current_map", "get_selected_tokens" -> { return state(); }
             case "set_current_map" -> {
-                var zone = resolve(parameters);
-                if (current != zone) {
-                    current = zone;
-                    notifyChange();
-                }
+                switchTo(resolve(parameters));
             }
             case "select_tokens" -> {
                 var zone = resolve(parameters);
