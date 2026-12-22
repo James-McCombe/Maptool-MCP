@@ -37,7 +37,9 @@ The natural development direction, subject to separate owner approval, is:
    through Increment 5. General execution in 7.2 remains open.
 3. Read-only MCP observation, selective creature inspection and bounded
    encounter activity polling (MVP 1A–1C, accepted). Independent spatial
-   inspection (MVP 1D, offline implementation awaiting live verification and desktop parity).
+   inspection (MVP 1D, offline implementation awaiting live verification and desktop parity),
+   then focused activity filtering, stored property comparisons and recent chat
+   (MVP 1E, offline implementation awaiting live GM verification).
 4. Macro execution and authoritative verification, following owner approval of the implementation approach.
 5. Additional focused queries and operations as requirements emerge.
 6. Capability discovery and registry.
@@ -316,8 +318,9 @@ process and connection boundaries are recorded in the architecture. See
 
 ## MCP Integration
 
-The accepted MVP 1A–1C read-only MCP server and offline MVP 1D spatial tools
-share one persistent native GM session. See [usage](../README.md#read-only-mcp-observer-mvp-1a).
+The accepted MVP 1A–1C read-only MCP server and offline MVP 1D spatial and
+MVP 1E focused history tools share one persistent native GM session. See
+[usage](../README.md#read-only-mcp-observer-mvp-1a).
 The list below includes both established capabilities and potential extensions.
 
 - [x] Campaign and map discovery.
@@ -327,6 +330,7 @@ The list below includes both established capabilities and potential extensions.
 - [ ] Initiative management.
 - [x] Focused spatial queries (offline implementation, pending live verification and desktop parity).
 - [x] Bounded encounter activity retrieval through cursor polling.
+- [x] Focused activity filters, observed raw property changes and recent GM chat retrieval (offline).
 - [x] Token macro discovery and inspection.
 - [ ] Approved execution using the shared persistent session.
 - [x] Encounter state inspection.
@@ -356,16 +360,18 @@ shared-login authorization remain design work requiring separate approval.
 
 ### Capability Discovery and Registry (Future proposal)
 
-Today an MCP client can list the eight read-only **tools** and their input
+Today an MCP client can list the read-only **tools** and their input
 schemas. As the catalog grows, an AI should be able to find a relevant tool
 by purpose and request its full contract only when needed. A **skill** would
 teach a workflow using available tools. Clients could load that guidance on
 demand and reuse it across turns.
 
 For example, an encounter monitoring skill could obtain a checkpoint from
-`get_encounter`, poll `get_recent_activity` and request selected properties
-with `get_token` only when a relevant token changes. A gap would prompt a
-fresh encounter read. This keeps repeated campaign snapshots and unrelated
+`get_encounter`, poll `get_recent_activity` using relevant filters, and request
+selected properties with `get_token` only when a relevant token changes or
+observed value details are incomplete. It could also poll recent chat using
+an independent cursor. An activity gap would prompt a fresh encounter read.
+This keeps repeated campaign snapshots and unrelated
 tool descriptions out of the orchestrator's context.
 
 Illustrative discovery operations include the following.
@@ -562,8 +568,9 @@ The objective is not to eliminate human involvement. It is to make GM responsibi
   mechanics in the generic protocol library.
 
 The native persistent session, selective read-only interactive and MCP queries,
-and bounded encounter activity polling are available. Additional projections,
-filtered notifications and game-system-specific summaries remain prospective.
+and bounded encounter activity polling are available. The offline 1E extensions
+add focused history filtering, property comparisons and recent chat. Additional
+projections, filtered push notifications and game-system-specific summaries remain prospective.
 Keep transient events and persistent mechanical state distinct.
 
 ## Deferred macro discovery and execution

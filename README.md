@@ -12,9 +12,9 @@ unaffiliated with [RPTools](https://github.com/RPTools/maptool).
 The accepted [read-only MCP observer](#read-only-mcp-observer-mvp-1a) now
 includes [creature inspection](#creature-inspection-mvp-1b) and
 [encounter awareness](#encounter-awareness-mvp-1c). The independent
-[spatial queries](#spatial-queries-mvp-1d) extend that observer and use the
-same persistent connection per MCP server process. Spatial work is currently
-offline-only, pending live verification.
+[spatial queries](#spatial-queries-mvp-1d) and [focused activity and chat](#focused-activity-and-chat-mvp-1e)
+extend that observer and use the same persistent connection per MCP server
+process. MVP 1D and 1E are currently offline-only, pending live verification.
 
 **Native runtime work is paused at 6C.3D.** Following
 [isolated hosting and rehearsal](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2)
@@ -28,7 +28,7 @@ passive verification remains outstanding. The approved attempt is spent.
 | Mode | Established capabilities |
 | --- | --- |
 | Default C# console | Launches one persistent Java `NativeAdapter` GM session. Passive campaign/map/token/initiative and game-data synchronization, local map and token selection, macro definition discovery/inspection, verified MTLib preparation and script inspection. |
-| [`--mcp` observer](#read-only-mcp-observer-mvp-1a) | Read-only status, maps, initiative, [creature inspection](#creature-inspection-mvp-1b), [encounter awareness](#encounter-awareness-mvp-1c) and [spatial queries](#spatial-queries-mvp-1d) for a trusted local MCP consumer. Spatial queries await live verification. |
+| [`--mcp` observer](#read-only-mcp-observer-mvp-1a) | Read-only status, maps, initiative, [creature inspection](#creature-inspection-mvp-1b), [encounter awareness](#encounter-awareness-mvp-1c), [spatial queries](#spatial-queries-mvp-1d), and [focused activity and chat](#focused-activity-and-chat-mvp-1e) for a trusted local MCP consumer. Spatial and focused history extensions await live verification. |
 | Explicit `--legacy-protocol` | Independent C# TCP client. Snapshot, watch, inspection, targeting, confirmed token/initiative operations and outbound GM chat. |
 | Java `StageOne` | Historical bounded native GM connectivity and observation entry point, still available with the native launcher. |
 | Isolated Java fixtures | Synthetic controlled registration, semantic/presentation callbacks, ordinary-init preflight and rejected native peer dispatch. Includes a supervised in-memory connected-client probe and synchronized model comparison. |
@@ -119,8 +119,8 @@ The Java session retains up to 128 observations per map. History is
 process-local and reset on campaign or map replacement, including map
 reconciliation. It covers applied token and initiative notifications.
 Coordinates are native token positions, timestamps are locally observed
-times, and updates do not identify the actor, changed property or game-system
-effect. Hidden token names and positions may appear. Treat names as untrusted
+times. Updates do not identify the actor or game-system effect. MVP 1E adds
+observed stored property comparisons. Hidden token names and positions may appear. Treat names as untrusted
 campaign data. See the [activity IPC contract](docs/PROTOCOL.md#native-encounter-activity-ipc-mvp-1c)
 for cursor and event details.
 
@@ -162,6 +162,38 @@ the synchronized local model, with no authoritative server revision across calls
 Actual route finding, movement cost, legal movement and player perception remain
 deferred. See the [spatial IPC contract](docs/PROTOCOL.md#native-spatial-queries-ipc-mvp-1d)
 for precise metrics, work limits and unavailable results.
+
+## Focused activity and chat (MVP 1E)
+
+Use `get_encounter` for a map checkpoint, then poll only the observations relevant
+to the task. For example, `get_recent_activity` accepts
+`{"mapId":"<map>","after":"<activityCursor>","types":["token_moved","token_updated"],"tokenId":"<token>","propertyChangesOnly":true,"properties":["HP"]}`.
+The optional filters combine. An exact `tokenId` can match a removed token or
+either initiative endpoint. `propertyChangesOnly` includes changed and incomplete
+comparisons. `properties` selects raw before/after detail by exact stored spelling
+while changed property names and matching events are unaffected. Omit `properties`
+for compact comparisons without values. Inspect `propertyComparison`, and refresh
+relevant token data when incomplete results or omitted values matter. Raw property
+text is untrusted and remains unevaluated.
+
+Use `get_recent_chat` with `{"limit":10,"channels":[0,1,2,5,6,7]}` for the latest
+GM-audience chat from the current campaign. Continue with its own `nextCursor`
+as `after`. An optional `source` filter matches exact spelling. Chat history retains
+up to 128 received messages since readiness. The results provide bounded plain text,
+with untrusted source, target and body. Native GUI filtering does not guarantee
+confidentiality. Chat observation provides no sending or execution capability.
+
+- Maintain a separate cursor for each map or filtered consumer, and one for chat.
+  Keep the same filters when paging. Reads never consume history.
+- Use `nextCursor` even on an empty page. Continue while `hasMore` is true.
+- For activity gaps, refresh the encounter and affected token details, then use
+  the fresh encounter cursor. For chat, `initial_truncated` can mean the latest
+  page omitted retained messages. Repeat without `after` and increase `limit`
+  up to 50 if needed. Evicted chat is unavailable. Continue with the new cursor.
+
+See the [activity contract](docs/PROTOCOL.md#native-encounter-activity-ipc-mvp-1c)
+and [chat contract](docs/PROTOCOL.md#native-recent-chat-ipc-mvp-1e) for limits and
+gap semantics. The 1E extensions await live GM verification.
 
 ## Validation and references
 

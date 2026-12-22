@@ -73,11 +73,13 @@ $vm = @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-DMAPTOOL_DATADI
 if ($Action -eq 'Test') {
     & $java @vm net.rptools.maptool.headless.StageOneTests
     if ($LASTEXITCODE -ne 0) { throw "Java unit tests failed with exit code $LASTEXITCODE" }
-    foreach ($scenario in @('unknown', 'malformed', 'selection', 'macros', 'creature', 'spatial', 'distances', 'obstruction', 'vision', 'game-data', 'activity')) {
+    foreach ($scenario in @('unknown', 'malformed', 'selection', 'macros', 'creature', 'spatial', 'distances', 'obstruction', 'vision', 'game-data', 'activity', 'activity-properties', 'chat', 'chat-observer')) {
         # Pinned MapTool's XStream footprint tables require these same two JVM
         # options as its stock desktop launcher when deserializing native sizes.
         $scenarioVm = if ($scenario -in @('spatial', 'distances', 'obstruction', 'vision')) {
             @('--add-opens=java.base/java.util=ALL-UNNAMED', '--add-opens=java.desktop/java.awt=ALL-UNNAMED') + $vm
+        } elseif ($scenario -eq 'chat-observer') {
+            @('-Dmaptool.mcpObserver=true') + $vm
         } else { $vm }
         & $java @scenarioVm net.rptools.maptool.headless.StageOneTests $scenario
         if ($LASTEXITCODE -ne 0) { throw "Java scenario failed: $scenario" }

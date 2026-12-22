@@ -15,9 +15,10 @@ The [offline expansion](#read-only-mvp-expansion) awaits separate review.
   Live observation verified two owner-performed token moves and an initiative
   turn advance in one session.
 
-The accepted MVP 1C stdio observer exposed eight read-only tools to a trusted
-GM consumer. Activity retention is bounded and process-local. Consumers poll
-with their own cursor and refresh their view after a reported gap. See the
+The local stdio observer now exposes 15 read-only tools to a trusted GM
+consumer. Activity and chat are bounded and process-local. Consumers poll
+with their own cursors and refresh current state after an activity gap.
+Missing chat cannot be recovered from a campaign snapshot. See the
 [observer usage](README.md#read-only-mcp-observer-mvp-1a),
 [encounter awareness](README.md#encounter-awareness-mvp-1c) and
 [validation history](CHANGELOG.md).
@@ -44,8 +45,7 @@ testing, new dependencies or external code adoption is authorized here.
 | 1D.1–3 | Offline checks passed for geometry, occupied cells, distance, area searches and segment contacts. |
 | 1D.4 | Native route and movement cost deferred pending the desktop view dependency below. |
 | 1D.5 | Offline checks passed for historical fog, lights and geometric sight. Full illuminated and player views deferred. |
-| 1E.1 | Separate actual stored property changes from update notifications. Bound previous and current values. |
-| 1E.2–3 | Retrieve received chat as untrusted data and filter activity without consuming another reader's history. |
+| 1E.1–3 | Offline checks passed for property comparisons, audience-filtered chat and independent filtered activity pages. |
 | 1F | Improve tool discovery, contracts and workflows using the existing MCP interface. |
 
 Reuse the [pinned native APIs](docs/REUSE-ASSESSMENT.md#native-capability-register)
@@ -70,8 +70,10 @@ observer session throughout. No observer writes or macro execution.
    stored property change and a turn advance. Compare selected before/after
    values with fresh token reads. Compare filtered and unfiltered pages
    from the same cursor and confirm a second reader retains its place.
-4. Compare harmless agreed test messages with both clients. Verify chat
-   audience filtering, then close the observer and check one departure,
+4. If approved, have the owner send harmless test text to the table, a
+   whisper to the observer and one addressed only to another client.
+   Check the GM and player displays and confirm the last whisper is absent
+   from the observer's history. Close the observer and check one departure,
    no reconnects and no unexpected campaign effects.
 
 ## Reuse-first development priorities

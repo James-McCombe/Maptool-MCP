@@ -1,5 +1,35 @@
 # Milestone history and validation
 
+## MVP 1E — Selective encounter awareness
+
+`get_recent_activity` distinguishes actual stored property changes from
+update notifications and uncertain comparisons. Callers can filter by
+event kind, token and property changes and request selected previous and
+current values. Independent cursors advance over irrelevant observations
+while preserving pending matches and explicit history gaps.
+
+An offline fixture reproduced the earlier nine-notification, two-change
+pattern using synthetic properties. The new scenario, existing activity,
+creature and default event scenarios all passed. All 17 focused MCP tests
+passed after review corrections to page progress, retained name limits and
+contradictory before/after values. Native property access copies the
+stored name set before the comparison cap applies.
+
+The separate `get_recent_chat` history retains 128 eligible GM messages per
+campaign. It filters before assigning sequence numbers and returns bounded,
+untrusted plain text through MCP. Review identified a cross-language mismatch
+for whitespace-only sources that could block paging. Both sides now reject
+ambiguous metadata while preserving accepted names for exact filtering.
+The observer suppresses unsolicited raw chat events. The interactive native
+console still receives them.
+
+Both targeted Java chat scenarios passed. The serialized Release build
+passed with zero warnings or errors. All 22 focused .NET cases and all 426
+.NET regression tests passed with no skips. All 61 top-level Java offline
+scenarios passed, including the new property and two chat scenarios.
+Independent review confirmed consistent metadata checks and history guards.
+Live verification awaits separate owner authorization.
+
 ## MVP 1D — Read-only spatial inspection
 
 Offline development on MapTool 1.18.9. The GM observer can inspect native
@@ -60,8 +90,8 @@ In a separate session, another owner advance produced nine token update
 notifications for the incoming creature. Comparing 66 stored properties
 before and after found two changes, actions from 0 to 3 and reactions from
 0 to 1. The owner also saw a turn announcement. The comparison used
-explicit token reads. The activity tool supplies neither property differences
-nor chat. Both sessions closed cleanly without observer mutations or macro
+explicit token reads. At MVP 1C the activity tool supplied neither property
+differences nor chat. Both sessions closed cleanly without observer mutations or macro
 execution.
 
 ## MVP 1B — Read-only creature inspection

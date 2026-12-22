@@ -51,8 +51,18 @@ public final class NativeAdapter {
         if (ready) event("heartbeat", Map.of("queued", true));
     }
 
-    public static void chat(net.rptools.maptool.server.proto.TextMessageDto message) {
-        if (ready) event("chat", Map.of("source", message.getSource(),
+    private static boolean chatAvailable(MapToolClient client) {
+        return ready && StageOne.stopping.getCount() != 0 && StageOne.failure.get() == null
+                && client.getConnection().isAlive() && client.getState() == MapToolClient.State.Connected
+                && client.getPlayer().isGM();
+    }
+
+    public static void chat(MapToolClient client, net.rptools.maptool.server.proto.TextMessageDto message) {
+        if (chatAvailable(client))
+            NativeChat.append(client.getCampaign(), client.getPlayer().getName(), message);
+        else
+            NativeChat.clear();
+        if (ready && !Boolean.getBoolean("maptool.mcpObserver")) event("chat", Map.of("source", message.getSource(),
                 "channel", message.getChannel(), "message", message.getMessage(),
                 "target", message.hasTarget() ? message.getTarget().getValue() : ""));
     }
@@ -100,6 +110,7 @@ public final class NativeAdapter {
                         StageOne.fail("Native GM readiness verification failed");
                         return;
                     }
+                    NativeChat.clear();
                     ready = true;
                     event("connection_established", status(client));
                     event("campaign_initialized", campaign(client));
@@ -127,6 +138,7 @@ public final class NativeAdapter {
                 NativeLibraryAssets.close();
                 NativeGameData.clear();
                 NativeActivity.clear();
+                NativeChat.clear();
             });
             try {
                 NativeLibraryAssets.awaitVerificationCleanup();
@@ -293,6 +305,13 @@ public final class NativeAdapter {
                 var zone = queryMap(campaign, parameters);
                 yield NativeActivity.recent(campaign, zone, parameters);
             }
+            case "get_recent_chat" -> {
+                if (!chatAvailable(client)) {
+                    NativeChat.clear();
+                    throw new IllegalStateException("GM chat history unavailable");
+                }
+                yield NativeChat.recent(client.getCampaign(), client.getPlayer().getName(), parameters);
+            }
             case "get_campaign_info" -> campaign(client);
             case "get_runtime_info" -> Map.of("mapToolVersion", MapTool.getVersion().toString(),
                     "adapterVersion", 1, "javaVersion", System.getProperty("java.version"));
@@ -373,7 +392,10 @@ public final class NativeAdapter {
                     "get_distance", "find_tokens_in_area", "check_movement_segment", "get_vision_context").contains(operation))
                 sendObserverStatus(response);
             else send(response);
-            if (operation.equals("shutdown")) StageOne.stopping.countDown();
+            if (operation.equals("shutdown")) {
+                NativeChat.clear();
+                StageOne.stopping.countDown();
+            }
         } catch (IllegalStateException error) {
             send(Map.of("id", id, "success", false,
                     "error", Map.of("code", "state_unavailable", "message", "Native campaign state unavailable")));

@@ -89,7 +89,8 @@ public final class NativeEvents {
         String type = prior == null ? "token_added" :
                 prior.getX() != token.getX() || prior.getY() != token.getY() ? "token_moved" : "token_updated";
         tokenEvent(type, zone, token.getId());
-        NativeActivity.token(campaign, zone, type, NativeActivity.TokenObservation.capture(token), before);
+        var properties = prior == null ? null : NativePropertyChanges.compare(prior, token);
+        NativeActivity.token(campaign, zone, type, NativeActivity.TokenObservation.capture(token), before, properties);
     }
 
     private static void removeTokens(Campaign campaign, Zone zone, List<GUID> ids) {
@@ -97,7 +98,7 @@ public final class NativeEvents {
         var removed = existing.stream().map(zone::getToken).map(NativeActivity.TokenObservation::capture).toList();
         zone.removeTokens(existing);
         existing.forEach(id -> tokenEvent("token_removed", zone, id));
-        removed.forEach(token -> NativeActivity.token(campaign, zone, "token_removed", token, null));
+        removed.forEach(token -> NativeActivity.token(campaign, zone, "token_removed", token, null, null));
     }
 
     // The protobuf oneof getters return defaults for a mismatched value type.
@@ -145,6 +146,7 @@ public final class NativeEvents {
                 var msg = message.getSetCampaignMsg();
                 if (!msg.hasCampaign()) throw new IllegalArgumentException();
                 if (refreshingMap != null) throw new IllegalStateException("Campaign replaced during reconciliation");
+                NativeChat.clear();
                 client.setCampaign(Campaign.fromDto(msg.getCampaign()));
                 NativeActivity.clear();
                 StageOne.campaignReceived();
@@ -171,7 +173,7 @@ public final class NativeEvents {
             }
             case MESSAGE_MSG -> {
                 if (!message.getMessageMsg().hasMessage()) throw new IllegalArgumentException();
-                NativeAdapter.chat(message.getMessageMsg().getMessage());
+                NativeAdapter.chat(client, message.getMessageMsg().getMessage());
             }
             case EXEC_LINK_MSG -> {
                 var msg = message.getExecLinkMsg();
@@ -444,10 +446,18 @@ public final class NativeEvents {
                     return;
                 }
                 var prior = NativeActivity.TokenObservation.capture(token);
+                boolean storedPropertyUpdate = switch (msg.getProperty()) {
+                    case setProperty, resetProperty -> true;
+                    default -> false;
+                };
+                String propertyName = storedPropertyUpdate ? msg.getValues(0).getStringValue() : null;
+                var beforeProperty = storedPropertyUpdate ? NativePropertyChanges.Single.capture(token, propertyName) : null;
                 token.updateProperty(z, Token.Update.valueOf(msg.getProperty().name()), msg.getValuesList());
+                var properties = beforeProperty == null ? NativePropertyChanges.unchanged()
+                        : beforeProperty.compare(NativePropertyChanges.Single.capture(token, propertyName));
                 String type = prior.x() != token.getX() || prior.y() != token.getY() ? "token_moved" : "token_updated";
                 tokenEvent(type, z, id);
-                NativeActivity.token(client.getCampaign(), z, type, NativeActivity.TokenObservation.capture(token), prior);
+                NativeActivity.token(client.getCampaign(), z, type, NativeActivity.TokenObservation.capture(token), prior, properties);
             }
             case UPDATE_INITIATIVE_MSG -> {
                 var msg = message.getUpdateInitiativeMsg();

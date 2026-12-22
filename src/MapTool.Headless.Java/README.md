@@ -54,7 +54,7 @@ $native = @{
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestHarness
 # Offline focused Increment 6B.2A exporter and restricted launcher tests
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestLauncher
-# Offline integrated suite, including spatial, distances, obstruction and vision scenarios
+# Offline integrated suite, including spatial, vision, activity and chat scenarios
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
 ```
 
@@ -180,7 +180,7 @@ native files and all adapter/test sources. Both launchers use
 `-Djava.awt.headless=true`, `-Dmaptool.stageOne=true`, an isolated
 `-DMAPTOOL_DATADIR=<session>` and `-DMAPTOOL_LOGDIR=<session>/logs`.
 Classpath order is generated classes, root pinned JAR, then installed app
-dependency JARs excluding `MapTool.jar`. The first eight integrated test
+dependency JARs excluding `MapTool.jar`. The initial integrated test
 processes share a generated test-session directory, while registration and
 semantic scenarios receive separate directories. This is isolated from the
 human GM's application home. The original source and JAR remain
@@ -223,6 +223,15 @@ The native adapter retains up to 128 observations per map, gathered on the
 EDT independently of queries. Its history and cursors are session-local.
 See [activity IPC](../../docs/PROTOCOL.md#native-encounter-activity-ipc-mvp-1c)
 for event fields, paging and reset behavior.
+[MVP 1E focused activity and chat](../../README.md#focused-activity-and-chat-mvp-1e)
+adds selective property comparisons and filters to the same activity history,
+and a separate campaign-scoped, 128-message received chat history for the GM.
+The integrated test runner includes `activity-properties`, `chat` and
+`chat-observer` scenarios. The MCP child receives `-Dmaptool.mcpObserver=true`,
+which suppresses unsolicited raw chat IPC events only in MCP mode. The ordinary
+console keeps its existing chat event stream. Recent chat uses explicit paging and
+returns bounded, sanitized plain text. See [recent chat IPC](../../docs/PROTOCOL.md#native-recent-chat-ipc-mvp-1e)
+for audiences, limits and recovery. Live GM verification remains pending.
 [MVP 1D spatial queries](../../README.md#spatial-queries-mvp-1d) use native
 grid and footprint geometry, distance and area measurements, bounded
 movement-segment topology contacts, and GM vision context through MCP. They have offline fixture

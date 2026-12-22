@@ -2,17 +2,15 @@
 package net.rptools.maptool.headless;
 
 import com.google.gson.JsonObject;
-import java.time.Instant;
 import java.util.*;
-import java.util.regex.Pattern;
 import net.rptools.maptool.model.*;
 
 /** Bounded observations of applied encounter events, owned by the native EDT. */
 final class NativeActivity {
     private static final int CAPACITY = 128;
     private static final int MAX_NAME_LENGTH = 256;
-    private static final Pattern CURSOR = Pattern.compile(
-            "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}):(0|[1-9][0-9]*)");
+    private static final Set<String> TYPES = Set.of(
+            "token_added", "token_removed", "token_moved", "token_updated", "initiative_updated");
     private static final Map<GUID, History> histories = new HashMap<>();
     private static Campaign campaign;
 
@@ -43,7 +41,7 @@ final class NativeActivity {
 
     static String cursor(Campaign campaign, Zone zone) {
         var history = history(campaign, zone);
-        return history.cursor(history.sequence);
+        return history.events.tip();
     }
 
     record TokenObservation(String tokenId, String name, int x, int y) {
@@ -52,7 +50,7 @@ final class NativeActivity {
         }
     }
 
-    static void token(Campaign campaign, Zone zone, String type, TokenObservation token, TokenObservation prior) {
+    static void token(Campaign campaign, Zone zone, String type, TokenObservation token, TokenObservation prior, NativePropertyChanges properties) {
         var fields = new LinkedHashMap<String, Object>();
         fields.put("tokenId", token.tokenId());
         fields.put("name", token.name());
@@ -62,7 +60,9 @@ final class NativeActivity {
             fields.put("fromX", prior.x());
             fields.put("fromY", prior.y());
         }
-        history(campaign, zone).append(type, fields);
+        if (properties != null) properties.addTo(fields);
+        fields.put("type", type);
+        history(campaign, zone).events.append(fields);
     }
 
     record InitiativeObservation(int round, int current, GUID tokenId) {
@@ -88,7 +88,8 @@ final class NativeActivity {
             var token = zone.getToken(current.tokenId());
             if (token != null) fields.put("name", compactName(token));
         }
-        history(campaign, zone).append("initiative_updated", fields);
+        fields.put("type", "initiative_updated");
+        history(campaign, zone).events.append(fields);
     }
 
     private static String compactName(Token token) {
@@ -108,30 +109,59 @@ final class NativeActivity {
             if (limit < 1 || limit > 50) throw new IllegalArgumentException("Invalid activity limit");
         }
 
-        var history = history(campaign, zone);
-        long tip = history.sequence;
-        long oldest = tip - history.events.size() + 1;
-        long first;
-        String gapReason = "none";
-        if (!parameters.has("after")) {
-            first = Math.max(oldest, tip - limit + 1);
-            if (first > 1) gapReason = "initial_truncated";
-        } else {
-            String after = NativeAdapter.requireString(parameters, "after");
-            if (after.length() > 200) throw new IllegalArgumentException("Invalid activity cursor");
-            var matcher = CURSOR.matcher(after);
-            if (!matcher.matches()) throw new IllegalArgumentException("Invalid activity cursor");
-            long sequence = Long.parseLong(matcher.group(2));
-            if (!history.scope.equals(UUID.fromString(matcher.group(1))))
-                return response(campaign, zone, history.cursor(tip), false, "cursor_reset", List.of());
-            if (sequence > tip) throw new IllegalArgumentException("Future activity cursor");
-            if (sequence < oldest - 1) gapReason = "history_expired";
-            first = Math.max(oldest, sequence + 1);
+        var types = strings(parameters, "types", TYPES.size(), 256);
+        if (types != null && !TYPES.containsAll(types))
+            throw new IllegalArgumentException("Invalid activity types");
+        var properties = strings(parameters, "properties", 16, 256);
+        String tokenId = parameters.has("tokenId") ? NativeAdapter.requireString(parameters, "tokenId") : null;
+        if (tokenId != null && tokenId.isBlank()) throw new IllegalArgumentException("Invalid tokenId");
+        boolean propertyChangesOnly = false;
+        if (parameters.has("propertyChangesOnly")) {
+            var value = parameters.get("propertyChangesOnly");
+            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean())
+                throw new IllegalArgumentException("Invalid propertyChangesOnly");
+            propertyChangesOnly = value.getAsBoolean();
         }
+        final boolean changesOnly = propertyChangesOnly;
+        String after = parameters.has("after") ? NativeAdapter.requireString(parameters, "after") : null;
 
-        var events = history.events.stream().skip(first - oldest).limit(limit).toList();
-        long last = events.isEmpty() ? tip : first + events.size() - 1;
-        return response(campaign, zone, history.cursor(last), last < tip, gapReason, events);
+        var page = history(campaign, zone).events.read(after, limit, event ->
+                (types == null || types.contains(event.get("type")))
+                        && (tokenId == null || tokenId.equals(event.get("tokenId")) || tokenId.equals(event.get("previousTokenId")))
+                        && (!changesOnly || event.containsKey("propertyComparison")
+                            && !"unchanged".equals(event.get("propertyComparison"))));
+        var events = page.events().stream().map(event -> project(event, properties)).toList();
+        return response(campaign, zone, page.nextCursor(), page.hasMore(), page.gapReason(), events);
+    }
+
+    private static Set<String> strings(JsonObject parameters, String key, int maxCount, int maxLength) {
+        if (!parameters.has(key)) return null;
+        var value = parameters.get(key);
+        if (!value.isJsonArray() || value.getAsJsonArray().size() == 0 || value.getAsJsonArray().size() > maxCount)
+            throw new IllegalArgumentException("Invalid " + key);
+        var result = new HashSet<String>();
+        for (var entry : value.getAsJsonArray()) {
+            if (!entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString())
+                throw new IllegalArgumentException("Invalid " + key);
+            String name = entry.getAsString();
+            if (name.length() > maxLength || name.isBlank() || !result.add(name))
+                throw new IllegalArgumentException("Invalid " + key);
+        }
+        return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> project(Map<String, Object> event, Set<String> properties) {
+        if (!event.containsKey("propertyChanges")) return event;
+        var result = new LinkedHashMap<>(event);
+        if (properties == null) {
+            result.remove("propertyChanges");
+        } else {
+            var changes = (List<Map<String, Object>>) event.get("propertyChanges");
+            result.put("propertyChanges", changes.stream()
+                    .filter(change -> properties.contains(change.get("name"))).toList());
+        }
+        return result;
     }
 
     private static Map<String, Object> response(Campaign campaign, Zone zone, String nextCursor,
@@ -143,24 +173,10 @@ final class NativeActivity {
 
     private static final class History {
         final Zone zone;
-        final UUID scope = UUID.randomUUID();
-        final Deque<Map<String, Object>> events = new ArrayDeque<>();
-        long sequence;
+        final NativeHistory events = new NativeHistory(CAPACITY);
 
         History(Zone zone) {
             this.zone = zone;
-        }
-
-        String cursor(long sequence) {
-            return scope + ":" + sequence;
-        }
-
-        void append(String type, Map<String, Object> fields) {
-            fields.put("type", type);
-            fields.put("sequence", ++sequence);
-            fields.put("observedAt", Instant.now().toString());
-            if (events.size() == CAPACITY) events.removeFirst();
-            events.addLast(Map.copyOf(fields));
         }
     }
 }

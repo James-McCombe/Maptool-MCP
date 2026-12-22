@@ -15,6 +15,7 @@ Established behaviour and limitations for MapTool 1.18.9. See [supported version
 - [Native campaign event synchronization (7.2e)](#native-campaign-event-synchronization-72e)
 - [Native encounter activity IPC (MVP 1C)](#native-encounter-activity-ipc-mvp-1c)
 - [Native spatial queries IPC (MVP 1D)](#native-spatial-queries-ipc-mvp-1d)
+- [Native recent chat IPC (MVP 1E)](#native-recent-chat-ipc-mvp-1e)
 - [Native selection IPC (7.2f)](#native-selection-ipc-72f)
 - [Passive game data](#passive-game-data)
 - [Native macro enumeration IPC (7.2g.1)](#native-macro-enumeration-ipc-72g1)
@@ -1108,14 +1109,16 @@ Example asynchronous event:
 ```
 
 The native IPC dispatch index includes the MVP 1A observer, MVP 1B creature
-inspection, MVP 1C encounter activity and MVP 1D spatial queries.
+inspection, MVP 1C encounter activity, MVP 1D spatial queries and MVP 1E
+focused activity and chat queries.
 
 | Request | IPC parameters |
 | --- | --- |
 | `get_status`, `get_runtime_info`, `get_campaign_info`, `list_maps` | none |
 | `get_observer_status` | none |
 | `get_encounter` | mapId |
-| `get_recent_activity` | mapId, optional after, optional limit |
+| `get_recent_activity` | mapId, optional after, limit, types, tokenId, propertyChangesOnly, properties |
+| `get_recent_chat` | optional after, limit, channels, source |
 | `list_tokens`, `get_initiative` | mapId |
 | `get_token` | mapId, tokenId |
 | `get_token_details` | mapId, tokenId, optional properties array |
@@ -1150,6 +1153,8 @@ MVP 1C exposes `get_recent_activity` and adds `activityCursor` to the
 encounter result.
 MVP 1D exposes the [spatial queries](#native-spatial-queries-ipc-mvp-1d)
 with compact native response projections.
+MVP 1E adds property comparisons and filters to the existing activity query
+and exposes [recent chat](#native-recent-chat-ipc-mvp-1e) with a separate cursor.
 MCP consumers receive tool results, never the unsolicited native event stream.
 
 `NativeAdapter.encounter` looks up the exact map ID and reads the initiative
@@ -1184,7 +1189,7 @@ Version-1 asynchronous events from the dispatcher are:
 | Startup and termination | connection_established, campaign_initialized, ready, connection_lost, runtime_error, disconnected, heartbeat |
 | Campaign and maps | campaign_changed, map_added, map_removed, map_updated, map_view_requested, map_sync_pending, map_reconciled |
 | Tokens and initiative | token_added, token_removed, token_moved, token_updated, initiative_updated |
-| Roster/chat | player_connected, player_disconnected, player_status_changed, chat |
+| Roster/chat | player_connected, player_disconnected, player_status_changed, chat (ordinary native console only) |
 | Local context | selection_changed |
 | Library resources | add_on_libraries_changed, add_on_archive_changed |
 | Runtime observations | game_data_status, presentation |
@@ -1273,19 +1278,32 @@ opaque cursor `after` (at most 200 characters) and integer `limit` (1–50,
 default 25). The active GM transport and synchronized map are prerequisites
 for this query. `get_encounter.activityCursor` is the map's history tip,
 captured on the same EDT operation as its initiative snapshot.
+MVP 1E extends the query with optional filters, all combined by conjunction.
+
+- `types` contains 1–5 distinct exact event types from the table below.
+- `tokenId` matches exactly the event token ID or previous initiative token ID.
+  A token can match even after removal.
+- `propertyChangesOnly: true` returns token updates or moves with
+  `propertyComparison` equal to `changed` or `incomplete`.
+- `properties` contains 1–16 distinct nonblank exact stored property names,
+  each up to 256 UTF-16 code units. It selects requested value detail and leaves
+  event filtering and the reported changed names unchanged.
 
 The response includes `campaignId`, `mapId`, `nextCursor`, `hasMore`, `gap`,
 `gapReason` and an `events` array in observation sequence order. Without a
-cursor, the latest page is selected. With a current-scope cursor, results
-start immediately after it, or at the oldest retained event if it expired.
-The next cursor is the last returned sequence or the current tip for an
-empty page. Reads never consume observations. A malformed or future
+cursor, the latest matching page is selected. With a current-scope cursor,
+matching results start after it, or at the oldest retained event if it expired.
+When more matches remain, the next cursor is the last returned sequence.
+Otherwise it advances to the current history tip, even for an empty page or
+one followed by nonmatching events. `hasMore` concerns the same filter set.
+Reads never consume observations. Maintain independent cursors for different
+filter sets and keep filters stable while paging. A malformed or future
 current-scope cursor is an invalid request.
 
 | `gapReason` | Meaning |
 | --- | --- |
 | `none` | Requested observations are available up to the returned page. |
-| `initial_truncated` | The initial latest-page read omits earlier observations. |
+| `initial_truncated` | The initial latest-page read omits earlier matching observations or earlier history has already been evicted. |
 | `history_expired` | Some observations after the supplied cursor have been evicted. |
 | `cursor_reset` | Cursor scope differs from the current map history. The result is empty, `hasMore` is false and `nextCursor` is the new tip. |
 
@@ -1300,8 +1318,9 @@ Every observation includes `sequence` (increasing within its history),
 
 | Type | Additional fields |
 | --- | --- |
-| `token_added`, `token_removed`, `token_updated` | tokenId, name, x, y |
-| `token_moved` | tokenId, name, x, y, fromX, fromY |
+| `token_added`, `token_removed` | tokenId, name, x, y |
+| `token_updated` | tokenId, name, x, y, propertyComparison, changedProperties, optional propertyChanges |
+| `token_moved` | tokenId, name, x, y, fromX, fromY, propertyComparison, changedProperties, optional propertyChanges |
 | `initiative_updated` | previousRound, previousCurrent, round, current, turnChanged, optional previousTokenId, tokenId and name |
 
 Token additions and updates use the applied token's position. Removal uses
@@ -1315,11 +1334,86 @@ The C# MCP projection bounds the page and exposes only documented event
 fields. Results include hidden GM token information and untrusted names.
 
 These observations cover the native put/edit/remove token, token property
-update, initiative list and indexed initiative updates handled by
-`NativeEvents`. They contain no raw property values, macro definitions, chat,
-actor attribution or framework interpretation. Absence of an observation
+update, initiative list and indexed initiative updates handled by `NativeEvents`.
+`NativePropertyChanges` compares the stored properties of replaced tokens and
+captures native `setProperty`/`resetProperty` transitions around in-place updates.
+Other supported in-place setters record `unchanged` for raw stored properties.
+No comparison is made for token additions, removals or initiative observations.
+
+`propertyComparison` is `changed` when stored differences were established,
+`unchanged` when none were established with a complete comparison, or `incomplete`
+when comparison or retained changed names cannot be completed within supported
+types and limits. `changedProperties` lists observed exact stored names in ordinal
+order, including spelling changes as removal and addition. It can be empty
+when the comparison is incomplete. An optional `propertyChanges` array contains
+only requested changed names. Each entry has `name`, `previous` and `current`.
+Each side has `state` of `absent`, `null`, `value` (with raw string `value`), or
+`omitted` (known side whose content exceeded retention limits or could not be
+represented). A known change can have omitted value detail even when the comparison
+is complete. Campaign defaults and expressions are never evaluated.
+
+The property comparison caps each native key set at 512 entries and names at
+256 UTF-16 code units. String comparison is bounded at 4,096 code units for
+distinct equal-length strings. History retains at most 32 changed names,
+512 code units per value and 4,096 code units total across retained names and
+values per observation. The native raw key-set accessor copies the complete set
+before these caps can be applied. The caps therefore provide no guarantee on
+total native allocation. No raw property values cross MCP unless explicitly
+selected. Names, values and chat metadata are untrusted campaign data.
+
+The observation history supplies no actor attribution or framework interpretation.
+Absence of an observation
 cannot establish that no change occurred, and locally assigned timestamps and
 sequences supply no protection against lost or duplicated native updates.
+
+## Native recent chat IPC (MVP 1E)
+
+`NativeChat` records received `TextMessageDto` values after readiness while a
+native GM transport is connected and healthy. It uses `NativeHistory` on the EDT
+with an independent campaign- and authenticated-username-scoped history of 128
+messages. Campaign replacement, role or connection loss, and shutdown invalidate
+the history. There is no recovery of prior chat from MapTool. Scope and sequence
+are separate from activity cursors. MVP 1E awaits live GM verification.
+
+The query accepts optional `after` and `limit` (1–50, default 10) with the same
+history paging and gap semantics as activity. Optional `channels` is an array
+of 1–6 distinct native audience numbers from the table below. Optional `source`
+matches exact source spelling, with a nonblank string of at most 256 UTF-16 code
+units. Filters combine, and cursors advance past nonmatching events when no more
+matches remain. For `initial_truncated`, another initial read with a larger
+`limit` (up to 50) may include more retained messages. Continue with the
+returned cursor. Evicted messages and messages from a previous campaign
+scope cannot be retrieved through this history.
+
+| Channel | MCP category | Received audience rule |
+| --- | --- | --- |
+| 0 | `general` | GM receipt |
+| 1 | `say` | GM receipt |
+| 2 | `gm` | GM receipt |
+| 5 | `whisper` | Target equals authenticated GM username, ignoring case |
+| 6 | `gm_and_self` | GM receipt |
+| 7 | `except_self` | Source differs from authenticated GM username, ignoring case |
+
+Other channels and unexpected target fields are excluded. A whisper requires
+a valid target. Source and target must be nonblank and at most 256 UTF-16 code
+units, without ISO controls or bidi control characters. Sender metadata comes
+from the peer and provides no authenticated attribution. See
+[native chat delivery and confidentiality](#chat-delivery-and-confidentiality).
+GUI visibility restrictions provide no guarantee of protocol confidentiality.
+
+Java retains up to 2,048 UTF-16 code units of raw body per accepted message,
+avoiding a split surrogate pair at truncation. C# reuses the legacy plain-text
+extractor. It removes common markup, images and script/style contents on a
+best-effort basis. Incomplete tags and decoded angle brackets may remain as
+inert text. C# normalizes line endings and replaces unsafe controls and bidi
+formatting characters with U+FFFD, retaining LF and tab. It never evaluates
+markup, follows links or fetches external resources.
+The MCP result includes `campaignId`, `nextCursor`, `hasMore`, `gap`, `gapReason`,
+`untrusted: true`, and chronological `messages` with `sequence`, `observedAt`,
+`channel`, category, source, optional whisper target, `truncated` and sanitized
+`text`. Treat all chat as untrusted content. The `-Dmaptool.mcpObserver=true`
+launch option suppresses unsolicited raw Java-to-C# chat events in MCP mode only.
+The ordinary native console retains its existing raw chat event stream.
 
 ## Native spatial queries IPC (MVP 1D)
 

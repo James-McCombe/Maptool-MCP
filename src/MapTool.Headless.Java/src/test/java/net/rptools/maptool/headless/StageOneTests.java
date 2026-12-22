@@ -46,7 +46,7 @@ public final class StageOneTests {
         var outbound = new java.util.concurrent.atomic.AtomicInteger();
         var client = new MapToolClient(player, connection) {
             @Override public net.rptools.maptool.server.ServerCommand getServerCommand() {
-                if (args.length == 0 || !List.of("game-data", "creature", "spatial", "distances", "obstruction", "vision").contains(args[0]))
+                if (args.length == 0 || !List.of("game-data", "creature", "spatial", "distances", "obstruction", "vision", "activity-properties", "chat", "chat-observer").contains(args[0]))
                     return super.getServerCommand();
                 return (net.rptools.maptool.server.ServerCommand) java.lang.reflect.Proxy.newProxyInstance(
                         net.rptools.maptool.server.ServerCommand.class.getClassLoader(),
@@ -116,6 +116,16 @@ public final class StageOneTests {
             rejects(() -> NativeAdapter.execute(client, "unknown", parameters));
             if (args.length == 0) eventTests(client);
             else if (args[0].equals("activity")) activityTests(client);
+            else if (args[0].equals("activity-properties")) {
+                NativeActivityTests.run(client);
+                check(outbound.get() == 0, "no outbound activity observation commands");
+                System.out.println("PASS native activity property changes, projection, filters and bounds");
+            }
+            else if (args[0].equals("chat") || args[0].equals("chat-observer")) {
+                NativeChatTests.run(client, args[0].equals("chat-observer"));
+                check(outbound.get() == 0, "no outbound chat observation commands");
+                System.out.println("PASS native chat audience, retention, cursors and routing");
+            }
             else if (args[0].equals("selection")) { selectionTests(client); System.out.println("PASS native selection"); }
             else if (args[0].equals("macros")) { macroTests(client); System.out.println("PASS native macro enumeration"); }
             else if (args[0].equals("creature")) {

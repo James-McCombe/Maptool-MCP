@@ -53,7 +53,10 @@ summaries, selected stored properties and token macro metadata, and
 [MVP 1C encounter awareness](../README.md#encounter-awareness-mvp-1c) for
 bounded activity polling. [MVP 1D spatial queries](../README.md#spatial-queries-mvp-1d)
 extend the same observer with offline-only geometry, distance, topology contacts
-and vision context. Live verification and desktop parity remain pending. Shared consumer transport, filtered event notifications,
+and vision context. [MVP 1E focused activity and chat](../README.md#focused-activity-and-chat-mvp-1e)
+adds stored property observations, activity filters and received chat paging.
+Live verification remains pending for 1D and 1E, and spatial desktop parity
+remains pending. Shared consumer transport, filtered event notifications,
 HTTP, progressive capability discovery and procedural AI skills remain future
 proposals.
 Java resolves each inspection target against the synchronized native model.
@@ -127,6 +130,19 @@ process-local and covers only supported observed events. It provides no
 native revision, detection of every missed upstream event, or durable audit
 record. Recovery uses current synchronized model queries. See the
 [activity IPC contract](PROTOCOL.md#native-encounter-activity-ipc-mvp-1c).
+
+MVP 1E extends the same bounded per-map history with selective raw property
+comparisons and combined event filters. Java observes native applied changes
+independently of AI activity and retains bounded before/after strings. Explicit
+property requests select values, and C# projects only those requested details.
+The native raw key-set copy occurs before caps apply. A separate bounded history
+of received chat shares the native EDT and common `NativeHistory` paging logic,
+with its own campaign and GM identity scope. C# returns sanitized text and
+untrusted peer metadata. The MCP JVM suppresses unsolicited raw chat IPC events.
+Independent filter and chat cursors leave histories intact for other readers.
+The [chat IPC contract](PROTOCOL.md#native-recent-chat-ipc-mvp-1e) describes
+audience restrictions and gaps. Neither observation history persists across
+process termination.
 
 MVP 1D performs focused geometric queries on the native EDT under the trusted
 GM session. Java uses pinned native grid, footprint, wall, mask and sight
