@@ -52,13 +52,14 @@ for status, map discovery and encounter inspection, plus
 summaries, selected stored properties and token macro metadata, and
 [MVP 1C encounter awareness](../README.md#encounter-awareness-mvp-1c) for
 bounded activity polling. [MVP 1D spatial queries](../README.md#spatial-queries-mvp-1d)
-extend the same observer with offline-only geometry, distance, topology contacts
+extend the same observer with geometry, distance, topology contacts
 and vision context. [MVP 1E focused activity and chat](../README.md#focused-activity-and-chat-mvp-1e)
 adds stored property observations, activity filters and received chat paging.
 [MVP 1F discovery](../README.md#discover-tools-and-guides-mvp-1f) adds SDK
 server instructions, concise tool titles and four optional static Markdown guides
-to the 15-tool interface. Live verification remains pending for 1D–1F and spatial
-desktop parity remains pending. Shared consumer transport, filtered event
+to the 15-tool interface. The owner accepted 1E and 1F after live observation.
+1D remains partially verified after the [corrective GM checks](../CHANGELOG.md).
+Desktop parity remains open. Shared consumer transport, filtered event
 notifications, HTTP, a progressive capability registry and procedural AI skills
 remain future proposals.
 Java resolves each inspection target against the synchronized native model.
@@ -137,6 +138,9 @@ MVP 1E extends the same bounded per-map history with selective raw property
 comparisons and combined event filters. Java observes native applied changes
 independently of AI activity and retains bounded before/after strings. Explicit
 property requests select values, and C# projects only those requested details.
+Comparison work and retained detail have separate budgets. Exact comparisons of
+large strings can use shared work without consuming the allowance for ordinary
+comparisons. Selective current-property queries use the raw stored values.
 The native raw key-set copy occurs before caps apply. A separate bounded history
 of received chat shares the native EDT and common `NativeHistory` paging logic,
 with its own campaign and GM identity scope. C# returns sanitized text and
@@ -150,7 +154,11 @@ MVP 1D performs focused geometric queries on the native EDT under the trusted
 GM session. Java uses pinned native grid, footprint, wall, mask and sight
 calculations on the synchronized model, and C# validates and projects results.
 Bounded work and explicit unavailable statuses limit expensive or ambiguous
-geometry. The native campaign catalogue getters can allocate before query caps
+geometry. A bounded retry may select complete relevant legacy mask contours
+for a segment or sweep. A sight retry requires a map without graph walls and
+considers the full vision bounds. Both use the existing native algorithms
+and preserve the original work limit if a full result cannot be established.
+The native campaign catalogue getters can allocate before query caps
 apply. Queries retain no independent spatial history or separate campaign model.
 Stored fog exposure and geometric sight are separate from current illumination,
 player visibility and creature perception. Actual movement costs and route

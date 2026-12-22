@@ -166,6 +166,9 @@
 
 ### Live Development Server Testing
 
+- Use the hosting GM client alone for routine live validation. At major milestone
+  releases, check both the hosting GM and a player client. Report player behavior
+  as verified only when directly observed.
 - Codex may perform read-only connectivity checks and campaign snapshot reads against the designated local development MapTool server when the owner requests them.
 - Use `MAPTOOL_GM_PASSWORD` when available. Never display, log or otherwise expose credential values. If it is unavailable, stop rather than requesting interactive password entry.
 - Request supported command-level approval when required; do not bypass sandbox restrictions.

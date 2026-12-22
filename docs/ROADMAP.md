@@ -37,10 +37,10 @@ The natural development direction, subject to separate owner approval, is:
    through Increment 5. General execution in 7.2 remains open.
 3. Read-only MCP observation, selective creature inspection and bounded
    encounter activity polling (MVP 1A–1C, accepted). Independent spatial
-   inspection (MVP 1D, offline implementation awaiting live verification and desktop parity),
+   inspection (MVP 1D, partially verified with desktop parity pending),
    then focused activity filtering, stored property comparisons and recent chat
-   (MVP 1E, offline implementation awaiting live GM verification), followed by
-   standard tool metadata and static guide resources (MVP 1F, offline implementation).
+   (MVP 1E, accepted), followed by
+   standard tool metadata and static guide resources (MVP 1F, accepted).
 4. Macro execution and authoritative verification, following owner approval of the implementation approach.
 5. Additional focused queries and operations as requirements emerge.
 6. Advanced capability discovery and registry beyond standard MCP listing and static guides.
@@ -112,8 +112,9 @@ requires separate approval.
 ## Spatial Awareness and Movement
 
 Deterministic spatial capabilities allow AI clients to understand the map without
-relying on screenshots. MVP 1D implements an offline subset. Remaining items are
-future capabilities requiring owner approval.
+relying on screenshots. The [corrective GM checks](../CHANGELOG.md) confirmed
+nearby line and footprint queries. A longer diagonal and geometric sight still
+reached work limits. Desktop parity and further work require owner approval.
 
 - [x] Grid size and geometric distance calculations (offline).
 - [x] Radius and proximity queries (offline).
@@ -144,7 +145,7 @@ sample. A segment result describes geometric obstruction under the current nativ
 policy. Movement legality, path costs, illumination and creature knowledge remain
 separate questions. Later authorized work could adapt native A* walkers and full
 visibility calculations with explicit view inputs and desktop parity evidence.
-See [spatial queries](../README.md#spatial-queries-mvp-1d) for the offline scope. The
+See [spatial queries](../README.md#spatial-queries-mvp-1d) for the current scope. The
 [BurguerJohn assessment](REUSE-BURGUER.md) provides movement and door regression
 references, including footprint sweep and topology preservation cases.
 This direction also provides native primitives for prospective map, token,
@@ -319,9 +320,9 @@ process and connection boundaries are recorded in the architecture. See
 
 ## MCP Integration
 
-The accepted MVP 1A–1C read-only MCP server and offline MVP 1D spatial and
-MVP 1E focused history tools share one persistent native GM session. MVP 1F
-adds local discovery metadata to the resulting 15 read-only tools. See
+The accepted read-only MCP server, partially verified MVP 1D spatial tools and
+accepted MVP 1E focused history tools share one persistent native GM session.
+MVP 1F adds local discovery metadata to the resulting 15 read-only tools. See
 [usage](../README.md#read-only-mcp-observer-mvp-1a).
 The list below includes both established capabilities and potential extensions.
 
@@ -330,7 +331,7 @@ The list below includes both established capabilities and potential extensions.
 - [ ] Token movement.
 - [ ] Token property modifications.
 - [ ] Initiative management.
-- [x] Focused spatial queries (offline implementation, pending live verification and desktop parity).
+- [x] Focused spatial queries (partial live verification, desktop parity pending).
 - [x] Bounded encounter activity retrieval through cursor polling.
 - [x] Focused activity filters, observed raw property changes and recent GM chat retrieval (offline).
 - [x] Standard MCP tool metadata, server instructions and optional static guide resources (offline).
@@ -575,7 +576,7 @@ The objective is not to eliminate human involvement. It is to make GM responsibi
   mechanics in the generic protocol library.
 
 The native persistent session, selective read-only interactive and MCP queries,
-and bounded encounter activity polling are available. The offline 1E extensions
+and bounded encounter activity polling are available. The accepted 1E extensions
 add focused history filtering, property comparisons and recent chat. Additional
 projections, filtered push notifications and game-system-specific summaries remain prospective.
 Keep transient events and persistent mechanical state distinct.

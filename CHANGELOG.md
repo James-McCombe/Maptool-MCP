@@ -1,5 +1,85 @@
 # Milestone history and validation
 
+## MVP 1D–1F — Owner observation and corrective validation
+
+One persistent read-only GM connection observed a disposable campaign.
+Footprint, distance and spatial-configuration checks matched the GM display.
+The movement and geometric sight probes reached work limits, leaving 1D partially
+verified. The owner accepted 1E and 1F after observing movement, initiative and
+vision configuration, stored-property transitions from zero to a nonzero value
+and from absent to null, public chat and targeted whispers. The owner reported
+no unexpected effects.
+
+The corrective checkpoint adds compact work-limit diagnostics (1D-R1), exact
+large stored-string comparisons within a shared work allowance (1E-R1), a
+bounded full-contour movement retry (1D-R2), and a shape-wide native sight retry
+on maps without graph walls (1D-R3). Activity retention and native solver limits
+remain in force. See the [activity contract](docs/PROTOCOL.md#native-encounter-activity-ipc-mvp-1c)
+and [spatial contract](docs/PROTOCOL.md#native-spatial-queries-ipc-mvp-1d).
+
+The Release build passed with zero warnings or errors. All 428 .NET tests
+passed with no skips. JDK 21.0.13 compiled the adapter and tests against
+the pinned JAR and existing 38-file overlay, with an unchecked-operation
+notice. The three focused Java scenarios passed, followed by all 20 passive
+regression scenarios. The 41 other top-level scenarios belong to execution
+and connected-harness suites and were excluded under the no-macro boundary.
+Independent review led to tests for lost holes, shared edges, transitive
+mask selection and uncertain comparisons. No blocking findings remain.
+
+An offline stdio exercise used the production MCP server, process bridge and
+native request handler with an inert transport. One JVM handled 33 calls
+across eight tools, including exact retrieval of a 327,695-byte JSON string.
+After a same-length edit changed the last character, activity retained the
+name and omitted both large values. The default token response was 884 bytes.
+The selected response was 656,366 bytes because MCP returned both structured
+content and text.
+With 1,640 distant rectangles and one local obstacle per test mask, the
+observer distinguished blocked and clear segments and returned both sight
+outcomes. Over-budget requests returned explicit limits and null answers.
+The fixture recorded no transport or server-command attempts and shut down cleanly.
+
+Warm synthetic timings on the JDK 21 model thread excluded fixture setup and
+IPC serialization. Each property case had 50 warmups and 150 measurements.
+Each geometry case had 10 warmups and 30 measurements. These are observations
+on one machine, without live traffic.
+
+| Operation | Median | p95 |
+| --- | ---: | ---: |
+| 1 MiB ASCII JSON, equal | 0.025 ms | 0.041 ms |
+| 1 MiB ASCII JSON, last-character change | 0.030 ms | 0.045 ms |
+| 512 keys, large Unicode value and a small change | 0.400 ms | 0.494 ms |
+| Dense movement line | 17.946 ms | 25.123 ms |
+| Dense movement sweep | 12.853 ms | 15.399 ms |
+| Sight with 1,359 distant contours | 7.211 ms | 9.940 ms |
+| Full-range dense sight, work limit | 15.368 ms | 19.655 ms |
+
+Dense movement included 2,628 distant map contours and 83 distant token
+masks. Full-range sight retained that geometry and stopped at the path limit.
+A separate case with 103 in-range rectangles reached 515 noding inputs
+against the limit of 512. Both returned unknown membership.
+
+Static inspection of a disposable archive found 1,005 map contours. Both
+double-precision and float-path reconstructions passed the contour checks.
+The sampled short movement envelopes excluded the map contours, while the
+full sight envelope retained all of them. These checks omit token transforms
+and the live solver.
+
+The owner accepted the offline checkpoint, property corrections and verified
+spatial improvements. The [remaining geometry limitations](BACKLOG.md#read-only-spatial-geometry-follow-up)
+are open. The first GM-only visit ended because the temporary validation
+helper assumed a one-cell token filled its cell. Its bounds were 37 × 37 pixels
+within a 50-pixel square. The owner approved one persistent replacement visit.
+
+The GM moved the token one square, reducing the distance from 35 to 30 units.
+Activity showed unchanged properties, then exactly one numeric edit from 1 to 2.
+Three selected strings over 4,096 UTF-16 units stayed equal. Filtered and
+unfiltered replay agreed without gaps or incomplete comparisons. Two round
+notifications (2 → −1 → 2) left the GM display and final turn unchanged.
+The adjacent line and sweep were clear. A longer diagonal and geometric sight
+remained unknown. Both reported the initial `WALL_VBL` union estimate of 49,632
+edge pairs against a limit of 32,768. Both visits ended cleanly, with no
+observer writes, macro execution or unexpected GM-visible effects.
+
 ## MVP 1F — Local tool and guide discovery
 
 The observer advertises 15 read-only tools through the SDK with categorized
@@ -33,8 +113,8 @@ server, process bridge and native request handler handled the requests.
 Checks covered spatial results, filtered property changes, independent
 cursor reads, admitted and excluded chat, static button inspection and
 shutdown. The fixture recorded zero attempts to open a connection or send
-commands. No live session or campaign files were involved. See the
-[consolidated GM checks](BACKLOG.md#consolidated-owner-validation-pending).
+commands. No live session or campaign files were involved in that fixture. See
+the [subsequent owner observation](#mvp-1d1f--owner-observation-and-corrective-validation).
 
 ## MVP 1E — Selective encounter awareness
 
@@ -64,7 +144,8 @@ passed with zero warnings or errors. All 22 focused .NET cases and all 426
 .NET regression tests passed with no skips. All 61 top-level Java offline
 scenarios passed, including the new property and two chat scenarios.
 Independent review confirmed consistent metadata checks and history guards.
-Live verification awaits separate owner authorization.
+Live verification was pending at that point. See the
+[subsequent owner observation](#mvp-1d1f--owner-observation-and-corrective-validation).
 
 ## MVP 1D — Read-only spatial inspection
 
@@ -98,8 +179,8 @@ The locked restore and Release build passed with zero build warnings or
 errors. All 16 focused MCP tests and all 424 .NET regression tests passed.
 The pinned Java build and four targeted spatial scenarios passed, followed
 by all 58 top-level offline scenarios. Independent review verified the
-topology fixes and sight limitations. No live observation was performed.
-See [pending owner validation](BACKLOG.md#consolidated-owner-validation-pending).
+topology fixes and sight limitations. No live observation was performed at that
+stage. See the [subsequent owner observation](#mvp-1d1f--owner-observation-and-corrective-validation).
 
 ## MVP 1C — Read-only encounter awareness
 

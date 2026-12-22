@@ -1228,8 +1228,8 @@ first valid native data tool call triggers the lazy Java startup, and subsequent
 calls share that session. Discovery and optional static guides remain available
 before startup and after native failure. These guides are authored examples and
 operation limitations, independent of campaign content. No dynamic registry,
-resource subscription or procedural skill infrastructure is supplied. MVP 1F has
-an offline implementation awaiting live GM client verification.
+resource subscription or procedural skill infrastructure is supplied. The owner
+accepted MVP 1F after live GM client verification.
 
 ## Native campaign event synchronization (7.2e)
 
@@ -1371,6 +1371,16 @@ captures native `setProperty`/`resetProperty` transitions around in-place update
 Other supported in-place setters record `unchanged` for raw stored properties.
 No comparison is made for token additions, removals or initiative observations.
 
+In the pinned [TokenDto schema](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/proto/data_transfer_objects.proto#L361),
+properties are a string map without a declared per-value length limit.
+[`Token.toDto`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java#L3220)
+encodes stored null as an empty string, which
+[`Token.fromDto`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java#L3081)
+restores as null. A missing key stays absent. The native
+[token editor](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/token/dialog/edit/EditTokenDialog.java#L2217-L2225)
+applies every configured field and can store null for defaults. An editor save
+can therefore produce several genuine absent-to-null changes alongside one edit.
+
 `propertyComparison` is `changed` when stored differences were established,
 `unchanged` when none were established with a complete comparison, or `incomplete`
 when comparison or retained changed names cannot be completed within supported
@@ -1384,13 +1394,20 @@ represented). A known change can have omitted value detail even when the compari
 is complete. Campaign defaults and expressions are never evaluated.
 
 The property comparison caps each native key set at 512 entries and names at
-256 UTF-16 code units. String comparison is bounded at 4,096 code units for
-distinct equal-length strings. History retains at most 32 changed names,
+256 UTF-16 code units. Distinct equal-length strings are compared exactly within
+a shared allowance of 2,097,152 UTF-16 code units per observation. Actual
+comparison lengths for ordinary strings (up to 4,096 code units each) are
+reserved before large comparisons. Reference equality and different lengths
+require no character comparison. If the remaining work cannot cover a pair,
+its comparison is incomplete and other known differences remain reportable.
+History retains at most 32 changed names,
 512 code units per value and 4,096 code units total across retained names and
 values per observation. The native raw key-set accessor copies the complete set
 before these caps can be applied. The caps therefore provide no guarantee on
 total native allocation. No raw property values cross MCP unless explicitly
-selected. Names, values and chat metadata are untrusted campaign data.
+selected. A selective `get_token` read can retrieve a longer current raw string
+under the existing request and transport limits, independently of activity
+retention. Names, values and chat metadata are untrusted campaign data.
 
 The observation history supplies no actor attribution or framework interpretation.
 Absence of an observation
@@ -1404,7 +1421,9 @@ native GM transport is connected and healthy. It uses `NativeHistory` on the EDT
 with an independent campaign- and authenticated-username-scoped history of 128
 messages. Campaign replacement, role or connection loss, and shutdown invalidate
 the history. There is no recovery of prior chat from MapTool. Scope and sequence
-are separate from activity cursors. MVP 1E awaits live GM verification.
+are separate from activity cursors. The owner accepted MVP 1E after live GM
+verification. See the [validation history](../CHANGELOG.md) for the separate
+property comparison checks.
 
 The query accepts optional `after` and `limit` (1–50, default 10) with the same
 history paging and gap semantics as activity. Optional `channels` is an array
@@ -1454,8 +1473,9 @@ Token identifiers resolve only in that map. Every result identifies the campaign
 and map. The tools do not fetch board or token images, change selection, evaluate
 macros or mutate campaign state. The GM perspective can disclose hidden tokens
 and geometry. Layer and visibility filters are data filters. Native spatial
-queries have offline evidence and await live verification. Separate queries have
-no shared server revision or authoritative freshness guarantee.
+queries have offline evidence and partial GM verification. A work limit leaves
+the corresponding result unknown. Separate queries have no shared server
+revision or authoritative freshness guarantee.
 
 ### Map geometry and footprint
 
@@ -1552,6 +1572,43 @@ budget of 32,768 potential cross-area edge pairs is charged before native union.
 collapsed geometry yields `invalid_geometry`. Missing policy, unsupported geometry
 and exhausted work can also make the result unavailable, with null `blocked`.
 
+On mask work exhaustion, `NativeMaskSelection` permits one bounded retry of
+the native mask-contact calculation. It selects complete linear contours whose
+precision-padded envelopes intersect the segment or sweep envelope, including
+transitive overlapping envelopes of the same topology type. This keeps enclosing
+contours, holes and touching boundaries together and preserves winding. The
+retry screens the contours of each source and transformed mask, including distant
+contours, and declines curved or precision-ambiguous geometry. Selection shares an extra
+16,384-path-segment allowance and 32,768-pair allowance for contour validation,
+envelope selection and reconstruction. Selected masks then receive one fresh
+ordinary path and union budget and use the original native intersection rules.
+Token and wall count limits remain in effect. Dense connected contours may still
+exceed those budgets. A failed retry preserves the initial work limit, with no
+partial contacts or blocked conclusion.
+
+The selector uses the installed JTS `STRtree` index. Pinned
+[`GeometryUtil.toJtsPolygons`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/lib/GeometryUtil.java#L140-L236)
+assigns holes to shells and reduces each island separately. For an input with
+only clockwise shells, existing horizontal seams can survive selection when
+both edges are stationary under both precision models. On the tested JDK 21,
+`AreaOp` can split a large area along these seams when flushing intermediate
+contours. Rebuilding a smaller `Area` can merge them again. For a topology
+type with one original input, the native union only copies that area. A
+selected subset therefore passes its complete paths to the same native
+polygon conversion and `MaskTopology.create` without renormalizing them.
+With multiple inputs, a changed ring count during reconstruction stops the
+retry. These checks do not certify the full union of discarded inputs or
+guarantee latency.
+
+When provided, segment `workLimit` describes the first exhausted budget, for
+example `{"reason":"map_path","topologyType":"MBL","limit":16384,"attempted":16385}`.
+`reason` can be `token_count`, `wall_count`, `map_path`, `token_path`,
+`transformed_path`, `union_pairs` or `union_path`. `topologyType` is the native
+mask type for mask work and null for count limits. `attempted` exceeds `limit`
+and records the observed overrun, which may be an intermediate count. The MCP
+projection accepts older status-only results and returns null detail when absent.
+Successful and other unavailable statuses have null `workLimit`.
+
 `NativeTopology` uses the native model's wall graph and transformed token masks,
 `GeometryUtil.union`, `MaskTopology.createFromLegacy`, and JTS intersections.
 Native shallow token clones keep scalar normalization of unknown token shapes
@@ -1601,10 +1658,27 @@ See also pinned [`FogUtil`](https://github.com/RPTools/maptool/blob/0016acbddd89
 [`NodedTopology`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/vbl/NodedTopology.java)
 and [`Campaign`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Campaign.java).
 The source token's own mask participates in sight topology. The native solver is
-bounded by path and union budgets, 4,096 tokens, 512 noding segments and a
-1,000,000-pixel vision geometry range. Native empty visibility is ambiguous because
+bounded by path and union budgets, 4,096 tokens, 512 noding inputs (wall count
+plus polygon point counts, including closing points) and a 1,000,000-pixel
+vision geometry range. Native empty visibility is ambiguous because
 the solver also returns empty on caught failure. The query reports
 `empty_or_indeterminate` and null membership for that case.
+
+On mask preparation or noding work exhaustion, a map without graph walls can
+receive one retry using the whole native vision shape's bounding envelope,
+including the origin. Selection uses the same validation and allowances described
+for movement, but closes over overlapping contours across all topology types.
+The source token's mask remains included. Native noding and visibility then run
+under the original limits with a fresh path and union budget. This preserves the
+shape-wide geometry required by the native solver. Vision extent, token and wall
+counts, and visibility-output exhaustion outside a retry remain unavailable.
+Maps with graph walls use the full topology preparation only. An empty visibility
+result or a failed retry preserves the original work-limit witness and null
+membership. `sightSample.workLimit` uses the segment diagnostic contract and also
+allows `vision_extent`, `vision_path`, `noding_points` and `visible_path`. Only
+`noding_points` of these four includes a topology type. For `vision_extent`,
+`attempted` rounds up to whole pixels and saturates at the signed 64-bit maximum.
+Historical fog and light limits retain their status-only contracts.
 
 The sample can be `available` with Boolean membership, or return null membership
 with `not_requested`, `vision_off`, `no_sight`, `missing_sight`, `unsupported_grid`,

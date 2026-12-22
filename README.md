@@ -15,8 +15,11 @@ includes [creature inspection](#creature-inspection-mvp-1b) and
 [spatial queries](#spatial-queries-mvp-1d) and [focused activity and chat](#focused-activity-and-chat-mvp-1e)
 extend that observer and use the same persistent connection per MCP server
 process. [MVP 1F discovery](#discover-tools-and-guides-mvp-1f) exposes the
-15 read-only tools and four optional static guides. MVP 1D–1F have offline
-implementations and await live GM verification.
+15 read-only tools and four optional static guides. The owner accepted MVP 1E
+and 1F after a read-only GM session. Subsequent GM checks confirmed property
+comparisons and nearby movement queries. MVP 1D remains partially verified.
+A longer diagonal and geometric sight reached work limits. See the
+[validation history](CHANGELOG.md) for live evidence and offline large-value tests.
 
 **Native runtime work is paused at 6C.3D.** Following
 [isolated hosting and rehearsal](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2)
@@ -30,7 +33,7 @@ passive verification remains outstanding. The approved attempt is spent.
 | Mode | Established capabilities |
 | --- | --- |
 | Default C# console | Launches one persistent Java `NativeAdapter` GM session. Passive campaign/map/token/initiative and game-data synchronization, local map and token selection, macro definition discovery/inspection, verified MTLib preparation and script inspection. |
-| [`--mcp` observer](#read-only-mcp-observer-mvp-1a) | Read-only status, maps, initiative, [creature inspection](#creature-inspection-mvp-1b), [encounter awareness](#encounter-awareness-mvp-1c), [spatial queries](#spatial-queries-mvp-1d), and [focused activity and chat](#focused-activity-and-chat-mvp-1e) for a trusted local MCP consumer. Spatial and focused history extensions await live verification. |
+| [`--mcp` observer](#read-only-mcp-observer-mvp-1a) | Read-only status, maps, initiative, [creature inspection](#creature-inspection-mvp-1b), [encounter awareness](#encounter-awareness-mvp-1c), [spatial queries](#spatial-queries-mvp-1d), and [focused activity and chat](#focused-activity-and-chat-mvp-1e) for a trusted local MCP consumer. |
 | Explicit `--legacy-protocol` | Independent C# TCP client. Snapshot, watch, inspection, targeting, confirmed token/initiative operations and outbound GM chat. |
 | Java `StageOne` | Historical bounded native GM connectivity and observation entry point, still available with the native launcher. |
 | Isolated Java fixtures | Synthetic controlled registration, semantic/presentation callbacks, ordinary-init preflight and rejected native peer dispatch. Includes a supervised in-memory connected-client probe and synchronized model comparison. |
@@ -162,6 +165,11 @@ explicitly supplied as `cellX` and `cellY`. Negative coordinates are allowed.
   Current illumination, player visibility and creature perception remain deferred.
 
 Check the returned `status` before using a distance, area or segment result.
+For unavailable movement or geometric sight results, `workLimit` identifies the
+exhausted budget when the native adapter supplies this detail. A bounded retry
+can exclude disjoint mask contours from movement checks or, on maps without
+graph walls, from the full geometric sight shape. Unavailable checks provide no
+blocking or sight-membership conclusion.
 The trusted GM view may disclose hidden tokens and topology. These queries use
 the synchronized local model, with no authoritative server revision across calls.
 Actual route finding, movement cost, legal movement and player perception remain
@@ -181,6 +189,11 @@ for compact comparisons without values. Inspect `propertyComparison`, and refres
 relevant token data when incomplete results or omitted values matter. Raw property
 text is untrusted and remains unevaluated.
 
+Large stored strings can be compared exactly within a shared observation
+budget. Retained activity value detail is still limited to 512 UTF-16 code units
+per value. For a current raw value that exceeds this retention limit, request its
+exact name with `get_token`. An explicit request can return a very large response.
+
 Use `get_recent_chat` with `{"limit":10,"channels":[0,1,2,5,6,7]}` for the latest
 GM-audience chat from the current campaign. Continue with its own `nextCursor`
 as `after`. An optional `source` filter matches exact spelling. Chat history retains
@@ -198,7 +211,9 @@ confidentiality. Chat observation provides no sending or execution capability.
 
 See the [activity contract](docs/PROTOCOL.md#native-encounter-activity-ipc-mvp-1c)
 and [chat contract](docs/PROTOCOL.md#native-recent-chat-ipc-mvp-1e) for limits and
-gap semantics. The 1E extensions await live GM verification.
+gap semantics. Live checks confirmed unchanged selected values over 4,096 UTF-16
+units and an exact small numeric change. Tests with values of 120 KB and above
+were conducted offline.
 
 ## Discover tools and guides (MVP 1F)
 

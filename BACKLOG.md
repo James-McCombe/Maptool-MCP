@@ -4,8 +4,9 @@ Scope, priority and implementation details remain subject to owner approval. Com
 
 ## Current checkpoint
 
-The owner has accepted the read-only MCP observer through MVP 1C.
-The [offline expansion](#read-only-mvp-expansion) awaits separate review.
+The owner accepted MVP 1A–1C, 1E and 1F, including the property corrections.
+Acceptance of MVP 1D covers the verified spatial improvements. The
+[remaining geometry checks](#read-only-spatial-geometry-follow-up) are open.
 
 - [x] MVP 1A — Status, map discovery and encounter inspection through one
   persistent native GM connection.
@@ -35,18 +36,17 @@ Historical Milestone 6 below concerns the legacy persistent C# client.
 
 ## Read-only MVP expansion
 
-The owner authorized MVP 1D–1F development and offline validation. Keep
-MapTool 1.18.9, the existing overlay, GM-only stdio session and passive
-runtime. No live observation, hosting, campaign access, compatibility
-testing, new dependencies or external code adoption is authorized here.
+Keep MapTool 1.18.9, the existing overlay, GM-only stdio session and passive
+runtime. This record grants no new implementation, live observation, hosting,
+campaign access, compatibility testing, dependency or external code approvals.
 
 | Increment | Scope and disposition |
 | --- | --- |
-| 1D.1–3 | Offline checks passed for geometry, occupied cells, distance, area searches and segment contacts. |
+| 1D.1–3 | Footprints, distance and nearby searches matched the GM display. The adjacent line and footprint sweep were clear. Dense topology still needs follow-up. |
 | 1D.4 | Native route and movement cost deferred pending the desktop view dependency below. |
-| 1D.5 | Offline checks passed for historical fog, lights and geometric sight. Full illuminated and player views deferred. |
-| 1E.1–3 | Offline checks passed for property comparisons, audience-filtered chat and independent filtered activity pages. |
-| 1F | Offline checks passed for SDK discovery, four optional guides and all 15 tools in one synthetic session. |
+| 1D.5 | Sight and fog settings matched the GM display. The geometric sight sample was indeterminate. Full illumination and player views remain deferred. |
+| 1E.1–3 | Accepted property comparisons, independent filtered activity pages and audience-filtered chat. Live checks covered a small edit alongside unchanged large values. The 120 KB and larger cases passed offline. |
+| 1F | Accepted SDK discovery, four optional guides and 15 read-only tools. |
 
 Reuse the [pinned native APIs](docs/REUSE-ASSESSMENT.md#native-capability-register)
 and the existing native event and query paths. This avoids a second geometry
@@ -54,27 +54,26 @@ engine or campaign cache. Fixture work concentrates on native edge cases,
 scope changes, incomplete information and safe MCP projections. Keep
 game-system decisions and procedural skill execution outside the observer.
 
-### Consolidated owner validation pending
+### Read-only spatial geometry follow-up
 
-Separate approval is required. Use a disposable map with known geometry,
-an encounter, a wall and a light or fog example. Keep one bounded GM
-observer session throughout. No observer writes or macro execution.
+The [GM validation](CHANGELOG.md#mvp-1d1f--owner-observation-and-corrective-validation)
+left a longer diagonal and a geometric sight sample unresolved. Both reported
+`work_limit` for `WALL_VBL` with `union_pairs` estimating 49,632 edge pairs
+against a 32,768 limit. This identifies the first exhausted budget. It does
+not explain the outcome of any subsequent retry.
 
-1. Check local discovery before connecting. Confirm one join, map identity,
-   encounter and initial cursors. Note the GM and player views separately.
-2. Compare the grid, a large token, a nearby search and a measured distance
-   with the GM display. Check a clear segment, a blocked segment and a
-   footprint that clips an obstacle. Compare stored sight, light and fog
-   with the GM settings without inferring the player's current view.
-3. With separate owner agreement on actions, observe a GM move, a known
-   stored property change and a turn advance. Compare selected before/after
-   values with fresh token reads. Compare filtered and unfiltered pages
-   from the same cursor and confirm a second reader retains its place.
-4. If approved, have the owner send harmless test text to the table, a
-   whisper to the observer and one addressed only to another client.
-   Check the GM and player displays and confirm the last whisper is absent
-   from the observer's history. Close the observer and check one departure,
-   no reconnects and no unexpected campaign effects.
+- [ ] Reproduce both cases offline with dense map and token masks. Determine
+  which contours the movement and full-sight queries retain and where work
+  stops. Preserve native wall, hole, boundary and movement-policy semantics.
+  Keep processing bounded and return unknown when a result is incomplete.
+- [ ] Compare clear and blocked segments, the longer diagonal and a clear
+  center line whose swept footprint clips an obstacle against the desktop.
+  Include a token spanning multiple cells. Verify geometric sight with known
+  obstructed and unobstructed points. Keep movement legality, illumination and
+  player perception separate from these geometric results.
+
+Any live follow-up needs separate approval and a bounded read-only session.
+Follow the [GM and player checks](AGENTS.md#live-development-server-testing).
 
 ## Reuse-first development priorities
 

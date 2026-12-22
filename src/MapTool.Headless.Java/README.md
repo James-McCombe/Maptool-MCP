@@ -231,7 +231,10 @@ The integrated test runner includes `activity-properties`, `chat` and
 which suppresses unsolicited raw chat IPC events only in MCP mode. The ordinary
 console keeps its existing chat event stream. Recent chat uses explicit paging and
 returns bounded, sanitized plain text. See [recent chat IPC](../../docs/PROTOCOL.md#native-recent-chat-ipc-mvp-1e)
-for audiences, limits and recovery. Live GM verification remains pending.
+for audiences, limits and recovery. The owner accepted this activity and chat
+interface after live observation. Large-string comparisons now share a bounded
+comparison-work allowance while preserving existing retention limits. See the
+[validation history](../../CHANGELOG.md) for GM checks and offline large-value tests.
 [MVP 1F tool discovery and guides](../../README.md#discover-tools-and-guides-mvp-1f)
 are implemented entirely in C#. Standard MCP initialization, `tools/list`,
 `resources/list` and `resources/read` require no Java adapter or GM credentials.
@@ -239,8 +242,11 @@ The first valid native data tool call starts a Java session using the existing
 prerequisites and launch configuration.
 [MVP 1D spatial queries](../../README.md#spatial-queries-mvp-1d) use native
 grid and footprint geometry, distance and area measurements, bounded
-movement-segment topology contacts, and GM vision context through MCP. They have offline fixture
-coverage and await live verification. The `--mcp` launcher and the integrated
+movement-segment topology contacts, and GM vision context through MCP. The
+adapter reports work limits and supports bounded whole-contour retries.
+GM checks confirmed nearby line and sweep results. A longer diagonal and
+geometric sight reached work limits. Desktop parity remains open.
+The `--mcp` launcher and the integrated
 `-Action Test` runner's `spatial`, `distances`, `obstruction` and `vision` JVM scenarios
 add the two stock desktop JVM options needed for XStream to deserialize the
 pinned native footprint table on JDK 21.
