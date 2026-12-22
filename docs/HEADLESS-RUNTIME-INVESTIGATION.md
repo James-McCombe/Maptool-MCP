@@ -7,15 +7,10 @@ and applies the [approved architecture](ARCHITECTURE.md#native-client-functional
 
 ## Current disposition
 
-The accepted implementation baseline is `a20b6b1`, covering the offline
-Increment 6B.1 harness after Increment 6A and the M1, H1 and M2 corrections.
-The owner has since authorized offline implementation and testing of the
-restricted probe launcher and exporter for Increment 6B.2A. The original
-investigation below is historical evidence. Its initial recommendation led
-to the bounded StageOne proof and then the accepted default C#/Java
-persistent architecture. The source overlay has grown to 38 native source
-files. The ordinary adapter remains passive and has no general initialization
-or macro execution IPC.
+Native execution work is paused at [6C.3D](#connected-pf2e-ordinary-initialization-6c3d).
+The ordinary adapter remains passive and has no general initialization
+or macro execution IPC. The [accepted read-only MCP checkpoint](../BACKLOG.md#current-checkpoint)
+uses the persistent C#/Java architecture independently of this investigation.
 
 | Scope | Disposition |
 | --- | --- |
@@ -38,10 +33,9 @@ or macro execution IPC.
 
 The owner accepted 6B.2B–C and the read-only 6C.1 PF2E inspection.
 The [6C.2 assignment](#isolated-native-host-and-rehearsal-boundary-6c2)
-limits ordinary initialization to isolated fixtures. The subsequent 6C.3D
-assignment covers one connected ordinary initialization of the pinned
-disposable PF2E fixture and a fresh passive observer. Gameplay and peer
-execution remain outside the authorized scope.
+limited ordinary initialization to isolated fixtures. The single approved
+6C.3D attempt ended with an uncertain outcome before fresh passive verification.
+The authorization is spent. Gameplay and peer execution remain outside scope.
 The earlier R1-R5 review requirements concern the synthetic registration
 implementation and are distinct from the legacy C# Milestone 6.4 F1-F9
 reliability audit. See the [validation history](../CHANGELOG.md).

@@ -2,15 +2,17 @@
 
 ## Product definition
 
-MapTool MCP is a headless MapTool client designed for AI-assisted interaction
-and control. MapTool remains authoritative for campaign state and execution.
+MapTool MCP gives AI clients a persistent connection to MapTool. It works
+independently of the game system, with or without an installed framework.
+Using it requires no Robo-GM, procedural skill or rules provider.
+MapTool remains authoritative for campaign state and execution.
 The C# application provides an interactive console and an opt-in, read-only
 MCP interface over local standard input and output.
 
 The client implements operations and maintains operational state. Interfaces
 expose client capabilities to AI applications and other consumers. AI
-consumers choose and request operations, retrieve focused information,
-interpret results and make decisions.
+consumers choose and request supported, authorized operations, retrieve focused
+information, interpret results and make decisions.
 
 Established decisions and design rationale. Mandatory development constraints remain in [AGENTS.md](../AGENTS.md). See [PROTOCOL.md](PROTOCOL.md) for native behaviour and [ROADMAP.md](ROADMAP.md) for future proposals.
 
@@ -34,7 +36,7 @@ verified operations are preserved in explicit legacy mode, requiring no JAR.
 The stock server and original JAR remain unmodified, and the pinned source overlay preserves
 desktop paths. Each session owns process-local campaign state.
 
-The headless MapTool client maintains authenticated persistent connections,
+The headless MapTool client maintains an authenticated persistent connection,
 monitors incoming events, caches the working campaign and token state, performs
 authoritative refresh and reconciliation, and exposes native operations and
 focused procedural queries. It can retrieve detailed native objects and
@@ -43,11 +45,15 @@ operational state needed for efficient interaction. It is not a duplicate
 database of every native object.
 
 The underlying client functionality stays independent of MCP transport.
-The C# application exposes the [MVP 1A observer](../README.md#read-only-mcp-observer-mvp-1a)
+The C# application currently exposes eight read-only MCP tools through the
+[MVP 1A observer](../README.md#read-only-mcp-observer-mvp-1a)
 for status, map discovery and encounter inspection, plus
 [MVP 1B creature inspection](../README.md#creature-inspection-mvp-1b) for token
-summaries, selected stored properties and token macro metadata. HTTP, a
-capability registry and procedural AI skills remain future proposals.
+summaries, selected stored properties and token macro metadata, and
+[MVP 1C encounter awareness](../README.md#encounter-awareness-mvp-1c) for
+bounded activity polling. Shared consumer transport, filtered event notifications,
+HTTP, progressive capability discovery and procedural AI skills remain future
+proposals.
 Java resolves each inspection target against the synchronized native model.
 C# checks returned identities and explicitly projects the creature responses,
 including property values and native macro definitions only on request.
@@ -57,8 +63,8 @@ no macro execution context or authority to perform campaign mutations.
 AI applications should use focused queries and documented interfaces to
 retrieve the information needed for a decision. They do not need to understand
 protobuf messages, native protocol details or complete campaign JSON. The
-client maintains the working campaign state. Future consumer interfaces
-would expose its capabilities for AI applications to use.
+client maintains the working campaign state continuously while connected,
+including when no AI consumer is requesting information.
 
 The native protocol library and client remain independent of MCP and
 game-system-specific functionality. MapTool remains authoritative for
@@ -70,8 +76,10 @@ those mechanics in a new rules engine.
 
 Framework integrations own ruleset-specific discovery, initialization and
 execution requirements within the generic client's authorization boundaries.
-The proposed Robo-GM would consume client capabilities for game decisions,
-specialized agent coordination and persistent campaign knowledge. The
+A future independent event orchestrator could subscribe to relevant awareness
+signals and schedule AI work. The proposed external Robo-GM would consume
+client capabilities for game decisions, specialized agent coordination and
+persistent campaign knowledge. The
 [development orchestrator](DEVELOPMENT.md) coordinates repository work only.
 
 ## Campaign state and information retrieval
@@ -118,6 +126,27 @@ native revision, detection of every missed upstream event, or durable audit
 record. Recovery uses current synchronized model queries. See the
 [activity IPC contract](PROTOCOL.md#native-encounter-activity-ipc-mvp-1c).
 
+### Event awareness and information delivery
+
+The delivery principle is **push awareness, pull detail**. Keep native state
+maintenance independent of how or when consumers receive information. Future
+delivery interfaces should allow consumers to receive targeted, compact event
+notifications and request relevant detail, including complete native objects
+where supported and authorized. Consumers can use the awareness signals to
+decide when further state is useful. Current MCP encounter awareness uses
+bounded client polling as described above.
+
+Future shared-session interfaces should allow multiple consumers to access the
+same native connection and synchronized state, each with independent filters
+and observation progress. Slow or inactive consumers must be able to recognize
+gaps and resynchronize from current authoritative state. Apply authorization
+and visibility controls to both events and queries before exposing information
+to consumers with differing privileges. Subscriptions, access to a tool's
+description and receipt of events confer no execution or mutation authority.
+Per-consumer visibility enforcement and shared notification delivery remain
+future work. Existing MCP processes serve trusted GM consumers through local
+stdio and retain their own native observer sessions.
+
 ## Native mechanics and integration boundaries
 
 - Do not treat conversation history as authoritative mechanical campaign state
@@ -135,6 +164,16 @@ record. Recovery uses current synchronized model queries. See the
 - Use AI for judgement, tactics, narrative and interpretation.
 
 Use existing framework operations where supported. Keep rules providers, procedural skills, campaign memory and AI orchestration independently accessible. See the [framework-first roadmap](ROADMAP.md#framework-first-mechanical-execution) for prospective workflows.
+
+Future progressive tool discovery describes available operations, their
+contracts, permissions and limitations. Procedural AI skills teach consumers
+how to use available tools together in workflows. An optional external rules
+provider interprets game-system mechanics and options using its own rules
+references and any authorized data obtained through MapTool MCP or other
+sources. These independently usable capabilities also support future Robo-GM
+and event-driven orchestration without moving rules interpretation or gameplay
+decisions into the generic native client. Neither discovery nor workflow guidance
+grants authority for the operations described.
 
 ### Native Client Functionality Preservation
 
@@ -389,7 +428,8 @@ are operator-controlled records and provide no independent authentication.
 The owner must authorize and review each phase, and OS-level disconnection
 must be checked before proceeding. See
 [Increment 6B.2A](HEADLESS-RUNTIME-INVESTIGATION.md#restricted-live-probe-launcher-increment-6b2a).
-Campaign preparation and observation (6B.2B) and the single ordinary probe
-run and fresh post-observer (6B.2C) require separate authorization. No live
-verification is authorized by 6B.2A. Real framework execution, peer
-execution, shared mutations and Increment 6C remain unapproved.
+At the 6B.2A checkpoint, authorization excluded live verification, real
+framework execution, peer execution, shared mutations and Increment 6C.
+The owner separately authorized and accepted 6B.2B and 6B.2C. See the
+[current runtime disposition](HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition)
+for the later isolated work and the pause at 6C.3D.

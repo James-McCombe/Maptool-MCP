@@ -4,20 +4,60 @@ Scope, priority and implementation details remain subject to owner approval. Com
 
 ## Current checkpoint
 
-Implementation baseline `cfeb11d5ad31267ae393a43f86ada8c6d9ac6939` on main,
-through native runtime Increment 5. The planned independent pre-PF2E readiness
-review is on hold pending owner direction. Increment 6 is unapproved.
-The next decision is whether to resume that review. Neither review nor real
-framework execution is authorized by this backlog. Historical Milestone 6
-below describes the legacy persistent C# client, a different milestone from
-the proposed native runtime Increment 6.
+Checkpoint as of 2026-12-21. The owner has accepted the read-only MCP
+observer through MVP 1C.
 
-The default native adapter supports passive synchronization, selection,
-macro discovery and verified MTLib preparation. Synthetic-only registration
-and semantic/presentation adapters have passed the offline validation.
-The native execution gate remains closed in ordinary operation. See
-[checkpoint evidence](CHANGELOG.md#native-runtime-increment-5--semantic-and-presentation-adapters)
+- [x] MVP 1A — Status, map discovery and encounter inspection through one
+  persistent native GM connection.
+- [x] MVP 1B — Token discovery, focused property inspection and static token
+  macro discovery and inspection.
+- [x] MVP 1C — Read-only encounter awareness through bounded cursor polling.
+  Live observation verified two owner-performed token moves and an initiative
+  turn advance in one session.
+
+The current local stdio observer exposes eight read-only tools to a trusted
+GM consumer. Activity retention is bounded and process-local. Consumers poll
+with their own cursor and refresh their view after a reported gap. See the
+[observer usage](README.md#read-only-mcp-observer-mvp-1a),
+[encounter awareness](README.md#encounter-awareness-mvp-1c) and
+[validation history](CHANGELOG.md).
+
+The separate native runtime execution work remains paused at Increment 6C.3D.
+Isolated passive observation and offline ordinary initialization passed. The
+single authorized connected initialization stopped at the first outbound
+update with an uncertain outcome and no fresh observer verification. Its
+authorization is spent. Further execution work requires a separate owner
+decision. The ordinary native execution gate remains closed. See
+[6C.3 validation history](CHANGELOG.md#native-runtime-increment-6c3--isolated-pf2e-validation-paused)
 and [the detailed runtime record](docs/HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition).
+Historical Milestone 6 below concerns the legacy persistent C# client.
+
+## MCP forward compatibility
+
+These considerations describe future direction and carry no implementation
+authorization or change to milestone priorities.
+
+- Keep one persistent connection responsive to native events and authorized
+  tool requests. Support vanilla MapTool and campaigns using different
+  frameworks without requiring a particular ruleset.
+- **Push awareness, pull detail.** Explore compact, filtered notifications of
+  relevant changes, with focused queries for further detail and complete
+  native objects where supported and necessary. Keep campaign state and event
+  processing independent of model activity and bound the information entering
+  AI context.
+- Explore progressive discovery of available tools and their contracts,
+  including inputs, results, permissions and limits. Procedural skills should
+  guide how consumers combine available tools for specific workflows.
+- Explore independently tracked consumers sharing the same MapTool connection,
+  including separate event filters, checkpoints and visibility
+  boundaries. Distinguish retained observations from current authoritative
+  state and provide explicit gap, reconnection and recovery behavior. The
+  current trusted-GM stdio observer provides cursor polling, with future push
+  delivery, consumer subscriptions and player-level filtering still deferred.
+- Keep Robo-GM orchestration and agents, game-system rules providers and
+  campaign memory independently accessible as separate future projects. See
+  [MCP integration](docs/ROADMAP.md#mcp-integration) and
+  [campaign memory](docs/ROADMAP.md#adventure-and-campaign-knowledge).
 
 ## Milestone 6 — Persistent interactive headless client
 
@@ -61,7 +101,11 @@ Milestone 6.4c completed F7 receive-loop fairness and F9 integration verificatio
 The existing channel-2 GUI visibility evidence applies to final integration
 verification. See [validation history](CHANGELOG.md#milestone-64c--receive-loop-fairness-and-final-integration-verification).
 
-The client now authenticates once and accepts interactive commands while continuously watching incoming events. The shared persistent session supports explicitly identified maps/tokens, inspection, movement, refresh, initiative and clean disconnect; one-shot commands remain available. Eventual MCP reuse remains deferred.
+The legacy C# client authenticates once and accepts interactive commands while
+watching incoming events. Its persistent session supports explicitly identified
+maps and tokens, inspection, movement, refresh, initiative and clean disconnect.
+One-shot commands remain available. The read-only MCP observer uses the native
+Java session separately.
 
 Established operation requirements and completed milestone validation:
 
@@ -157,7 +201,7 @@ See [initiative operations](docs/PROTOCOL.md#initiative-operations) for the esta
 - [ ] Prioritize essential persistent changes; classify transient and unsupported events without requiring exhaustive incremental coverage before useful gameplay.
 - [ ] Preserve chat and relevant transient events that cannot be recovered from a snapshot. Avoid automatic retries of mutations with uncertain outcomes.
 
-The persistent bidirectional session and distinction between movement previews and committed positions are implemented. Selective MCP retrieval remains future work; see [MCP integration](docs/ROADMAP.md#mcp-integration).
+The persistent bidirectional session and distinction between movement previews and committed positions are implemented. MVP 1A–1C provide initial selective, read-only MCP retrieval and activity polling. Broader retrieval and awareness remain future work. See [MCP integration](docs/ROADMAP.md#mcp-integration).
 
 ## Milestone 7 — Native macro capabilities
 
@@ -194,7 +238,8 @@ The persistent bidirectional session and distinction between movement previews a
 - [x] Increment 4: controlled registration, native callback completion and failure lifecycle on synthetic socket-free fixtures.
 - [x] Increment 5: semantic and presentation adapters on synthetic fixtures.
 - [ ] Resolve real framework-registered functions, invocation context and actual shared effects under separate authorization. The synthetic fixture registry tests do not establish compatibility with real PF2E initialization.
-- [ ] Independent pre-PF2E review (on hold). Conditional Increment 6 remains unapproved. See the [runtime specification](docs/HEADLESS-RUNTIME-INVESTIGATION.md#incremental-implementation-specification-proposed).
+- [x] Subsequent Increment 6A–6C.3C controlled synthetic and isolated PF2E preparation, passive observation and offline ordinary initialization. The earlier [runtime specification](docs/HEADLESS-RUNTIME-INVESTIGATION.md#incremental-implementation-specification-proposed) is historical. See the [validation history](CHANGELOG.md) for the individual approvals and results.
+- [ ] Increment 6C.3D connected PF2E ordinary initialization verification remains paused after the single authorized attempt returned an uncertain outcome. See [current disposition](docs/HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition).
 - [ ] Implement and test an authorized harmless macro in an independent native GM execution context, verifying token selection, native output and independence from the human GM's selection. Test macro creation/modification requires owner authorization.
 - [ ] General execution API, real-execution authorization, result handling and further live validation remain pending an approved implementation design. The passive console and synthetic initialization gate are implemented. See [Phase A](docs/PROTOCOL.md#native-macro-execution-investigation).
 

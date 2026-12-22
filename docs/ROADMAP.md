@@ -4,14 +4,18 @@ Future directions and exploratory ideas require separate owner approval before i
 
 ## Project Vision
 
-Develop a customized, headless MapTool client with extensible features exposed
-through an API, designed to enable AI-assisted interaction and control of
-MapTool. The client should conceptually behave like a normal MapTool client
-without a graphical interface. MapTool remains authoritative for campaign state
-and execution. The console is the current product interface. MCP and other
-interfaces are future integrations.
+MapTool MCP gives AI clients access to MapTool across game systems, from
+vanilla campaigns to campaigns using community frameworks. It
+maintains a persistent headless native client session that responds to incoming
+events and exposes authorized, AI-requested tools. MapTool remains authoritative
+for campaign state and execution. The console and read-only MCP observer are
+available today.
 
-The long-term objective is to allow a human GM to participate as a player while an AI GM manages encounters, NPCs, narrative and game mechanics under human supervision.
+Robo-GM is a separate prospective product with the long-term objective of
+allowing a human GM to participate as a player while an AI GM manages
+encounters, NPCs, narrative and game mechanics under human supervision.
+Event orchestration, specialized agents, encounter generation and campaign
+memory are also independent future projects that may consume MapTool MCP.
 
 ### Progressive AI Delegation
 
@@ -31,14 +35,18 @@ The natural development direction, subject to separate owner approval, is:
 2. Native runtime, local selection and button inspection through 7.2g.2,
    followed by archive discovery, passive services and synthetic execution
    through Increment 5. General execution in 7.2 remains open.
-3. Macro execution and authoritative verification, following owner approval of the implementation approach.
-4. Additional focused queries and operations as requirements emerge.
-5. Capability discovery and registry.
-6. Reusable AI skills and specialized integrations.
+3. Read-only MCP observation, selective creature inspection and bounded
+   encounter activity polling (MVP 1A–1C, accepted).
+4. Macro execution and authoritative verification, following owner approval of the implementation approach.
+5. Additional focused queries and operations as requirements emerge.
+6. Capability discovery and registry.
+7. Reusable AI skills and specialized integrations.
 
-These are roadmap priorities. See the [current hold](../BACKLOG.md#current-checkpoint)
-for the owner decision before any further review or implementation. The
-validated fixture path does not establish real-framework readiness.
+See the [read-only MCP observer](../README.md#read-only-mcp-observer-mvp-1a)
+for the current interface and the [runtime investigation](HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition)
+for unresolved native execution requirements. The validated fixture path
+does not establish real-framework readiness. Further development requires
+owner approval.
 
 The headless client implements operations and maintains the working campaign
 state needed for efficient interaction. Interfaces expose these capabilities.
@@ -47,10 +55,9 @@ objects can be retrieved on demand when supported. Consumers need not receive
 or retain the full campaign state. Diagnostic logging remains independent from
 information returned through AI interfaces.
 
-The client remains independent of MCP transport as practical. MCP is a
-planned AI integration interface. Other applications may eventually use the same client
-functionality. This direction does not require a new API abstraction. Robo-GM
-is an eventual AI consumer, not the headless client itself.
+The client remains independent of MCP transport as practical. Other
+applications may eventually use the same client functionality. This direction
+does not require a new API abstraction.
 
 ## Integration direction
 
@@ -58,11 +65,10 @@ is an eventual AI consumer, not the headless client itself.
    with focused compatibility and synchronization work when authorized.
 2. Add client capabilities as small, explicitly verified milestones with
    authoritative server-state checks for mutations.
-3. Explore HTTP and MCP interfaces to expose carefully scoped reusable C#
-   application capabilities over the client runtime.
-4. Explore agent roles such as assistant GM, autonomous GM and AI-controlled
-   player characters, plus optional adapters for external rules and campaign
-   memory services.
+3. Extend the read-only MCP interface incrementally and explore HTTP as a
+   separate interface when requirements emerge.
+4. Explore independent agent, rules and campaign memory integrations that
+   consume MapTool MCP capabilities where useful.
 
 ### MapTool and framework compatibility
 
@@ -264,55 +270,62 @@ establishes independent programmatic map, selection and macro context as the
 direction for supported GM operations. The implemented Java child provides an independent selection model, native
 interpreter services and controlled synthetic execution. Real framework effects,
 invocation and interactive or combat workflows remain prospective. The accepted
-process and connection boundaries are recorded in the architecture, while the
-[backlog](../BACKLOG.md#current-checkpoint) defines the present hold. See [native headless execution context](PROTOCOL.md#native-headless-execution-context-investigation).
+process and connection boundaries are recorded in the architecture. See
+[native headless execution context](PROTOCOL.md#native-headless-execution-context-investigation).
 
 ## MCP Integration
 
-Expose reusable MapTool capabilities through an MCP server.
+The accepted read-only MCP server exposes eight tools through one persistent
+native GM session. See [usage](../README.md#read-only-mcp-observer-mvp-1a).
+The list below includes both established capabilities and potential extensions.
 
-- [ ] Campaign and map discovery.
-- [ ] Token discovery and inspection.
+- [x] Campaign and map discovery.
+- [x] Token discovery and selective inspection.
 - [ ] Token movement.
 - [ ] Token property modifications.
 - [ ] Initiative management.
 - [ ] Spatial queries.
-- [ ] Campaign event retrieval.
-- [ ] Token macro discovery and approved execution using the shared persistent session.
-- [ ] Encounter state inspection.
+- [x] Bounded encounter activity retrieval through cursor polling.
+- [x] Token macro discovery and inspection.
+- [ ] Approved execution using the shared persistent session.
+- [x] Encounter state inspection.
 - [ ] Clear mutation results and authoritative verification.
 - [ ] Appropriate authorization and safety controls.
 
-The prospective MCP server would expose focused reusable C# application
-capabilities, with the same internal runtime and authority boundaries. The
-independent protocol library continues serving its legacy clients. No new
-API abstraction has been authorized.
+The MCP server exposes focused native capabilities through the existing C#
+application, preserving runtime and authority boundaries. The independent
+protocol library continues serving its legacy clients. The current observer
+requires an authorized trusted GM consumer and exposes no player-level
+filtering or mutation tools.
 
 Keep operations predictable and composable, with stable identifiers, compact
 structured outputs and optional detail, and explicit success, failure or
 uncertain outcomes. Prefer game-system-independent primitives where practical.
 
+Future event awareness should follow **push awareness, pull detail**. Explore
+filtered notifications that convey relevant changes and prompt an authorized
+consumer to request focused details on demand. Routine combat observations
+should remain compact across many turns. The existing bounded cursor polling
+provides a starting point. A consumer refreshes its current view when its
+cursor reports a gap. Native state synchronization continues independently
+of consumer observations. Future support for multiple authorized consumers
+sharing one login should preserve independent observation progress, recovery
+and information visibility. Notification delivery, consumer isolation and
+shared-login authorization remain design work requiring separate approval.
+
 ### Capability Discovery and Registry (Future proposal)
 
-This proposal requires separate owner approval before implementation. The
-client implements capabilities, the API exposes them, capability discovery
-describes operations and their contracts, and AI skills teach models how to
-combine available capabilities. Prefer progressive discovery over loading the
-entire registry into every AI context. Skills should reference real available
-capabilities rather than restate their implementation. The
-proposed MapTool MCP builds on the connected, headless MapTool client, which
-maintains the operational campaign state needed for efficient interaction.
-Through its authenticated connection it can retrieve detailed native objects
-and framework information on demand, subject to supported protocol semantics
-and authorization. Focused procedural queries and operations should answer
-routine questions without requiring AI consumers to retrieve complete token
-or campaign JSON objects.
+Today an MCP client can list the eight read-only **tools** and their input
+schemas. As the catalog grows, an AI should be able to find a relevant tool
+by purpose and request its full contract only when needed. A **skill** would
+teach a workflow using available tools. Clients could load that guidance on
+demand and reuse it across turns.
 
-AI consumers could discover available MCP capabilities progressively. Each
-capability description could provide its purpose, arguments, results,
-permissions and limitations. A registry could support selective retrieval of
-individual descriptions and contracts without loading the entire registry
-into the AI context.
+For example, an encounter monitoring skill could obtain a checkpoint from
+`get_encounter`, poll `get_recent_activity` and request selected properties
+with `get_token` only when a relevant token changes. A gap would prompt a
+fresh encounter read. This keeps repeated campaign snapshots and unrelated
+tool descriptions out of the orchestrator's context.
 
 Illustrative discovery operations include the following.
 
@@ -323,13 +336,16 @@ Illustrative discovery operations include the following.
 
 Future AI skills could reference the registry and explain how to combine
 capabilities into reusable workflows. The proposal assigns responsibilities
-as follows.
+as follows, including capabilities that remain deferred.
 
 - **MapTool MCP** handles native MapTool connectivity, campaign state and cache,
   focused information retrieval, protocol operations, mutation verification,
   and framework and add-on discovery.
-- **Specialized MCPs** handle domain-specific interpretation where appropriate,
-  PF2E or other ruleset integration, and NPC and campaign memory integration.
+- **Specialized MCPs** handle domain-specific interpretation where appropriate.
+  A future independent Rules MCP could consult its own reference sources and
+  optionally retrieve authorized, scoped MapTool information to interpret a
+  situation. An independent NPC or campaign memory MCP could serve its own
+  domain and consumers.
 - **AI skills** provide guidance on which capabilities to discover, when and
   how to use them, and workflows and orchestration patterns.
 
@@ -414,15 +430,16 @@ Treat AI conversation as a reasoning workspace rather than the authoritative
 campaign database. Reconstruct relevant working context with focused queries
 and persisted active objectives. Keep these conceptual boundaries:
 
-- MapTool MCP: active environment, tokens, mechanical state, initiative,
-  macros and active token-associated plans.
+- MapTool MCP exposes the active environment, tokens, mechanical state,
+  initiative, macros and any plan data represented in native campaign state.
 - Future NPC MCP: persistent identities, personalities, relationships,
   knowledge and individual histories.
 - Future campaign memory: narrative events, factions, locations, quests and
   longer-term world state.
 - Future game-system integration: rules and interpretation not already handled
   by existing frameworks.
-- Robo-GM: reasoning, decisions, orchestration and human-supervised gameplay.
+- Robo-GM coordinates human-supervised gameplay, reasons about the situation
+  and decides how to act on plans.
 
 Active tokens may represent persistent NPCs while they are in play, but need
 not become the permanent repository for all NPC history. Defer cross-system
@@ -487,7 +504,7 @@ The objective is not to eliminate human involvement. It is to make GM responsibi
 
 ## Selective information retrieval and synchronization
 
-- [ ] Incrementally add selective information retrieval and response
+- [ ] Continue adding selective information retrieval and response
   projections as concrete MCP requirements emerge. Offer compact awareness
   summaries, targeted queries and complete native details on explicit request.
   Perform deterministic filtering, searching, extraction and aggregation in
@@ -503,7 +520,10 @@ The objective is not to eliminate human involvement. It is to make GM responsibi
   interpreting framework properties without duplicating existing framework
   mechanics in the generic protocol library.
 
-The native persistent session and read-only interactive queries are available. Future MCP response projections and game-system-specific summaries remain deferred. Keep transient events and persistent mechanical state distinct.
+The native persistent session, selective read-only interactive and MCP queries,
+and bounded encounter activity polling are available. Additional projections,
+filtered notifications and game-system-specific summaries remain prospective.
+Keep transient events and persistent mechanical state distinct.
 
 ## Deferred macro discovery and execution
 

@@ -4,6 +4,11 @@ The development orchestrator coordinates repository work under
 [AGENTS.md](../AGENTS.md). This role has no authority over gameplay. Future
 Robo-GM orchestration belongs to a separate consumer of the headless client.
 
+When reviewing a proposed MCP capability, identify the native information or
+operation, the smallest useful result and how a caller can request more.
+Check that the tool works independently of a particular ruleset or AI
+workflow. Keep guidance for combining tools in separate procedural skills.
+
 ## Assign and review work
 
 The primary orchestrator leads architectural reasoning and significant technical

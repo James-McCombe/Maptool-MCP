@@ -2,6 +2,17 @@
 
 ## Project architecture
 
+- Keep MapTool MCP independently useful with vanilla MapTool and with any
+  game system or framework. The persistent client handles native events and
+  authorized tool requests. Rules interpretation, campaign memory and Robo-GM
+  orchestration belong to separate integrations and future projects.
+- Follow **push awareness, pull detail** when designing event delivery.
+  Keep routine observations compact and filterable. Let consumers request
+  details within their permissions. Preserve the ability to share one native
+  connection without one consumer draining another's history.
+- Describe callable operations as MCP tools with discoverable contracts.
+  Keep procedural skills separate so AI clients can learn a workflow on
+  demand without loading every tool description or the campaign dataset.
 - The headless MapTool client maintains its working representation of native
   campaign state independently of AI activity, conversation history, model
   selection and information requests. Incoming events update the cache, and

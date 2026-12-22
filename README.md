@@ -9,8 +9,14 @@ unaffiliated with [RPTools](https://github.com/RPTools/maptool).
 
 ## Start here
 
-**Accepted baseline** `fee2abb` includes [isolated hosting and rehearsal](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2)
-and the reviewed PF2E startup fog-history correction. In the current 6C.3 work,
+The accepted [read-only MCP observer](#read-only-mcp-observer-mvp-1a) now
+includes [creature inspection](#creature-inspection-mvp-1b) and
+[encounter awareness](#encounter-awareness-mvp-1c). Its eight tools share
+one persistent connection per MCP server process.
+
+**Native runtime work is paused at 6C.3D.** Following
+[isolated hosting and rehearsal](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2)
+and the reviewed PF2E startup fog-history correction,
 the [passive PF2E observer](docs/HEADLESS-RUNTIME-INVESTIGATION.md#isolated-pf2e-passive-observer-6c3ab)
 and [offline ordinary initialization](docs/HEADLESS-RUNTIME-INVESTIGATION.md#offline-pf2e-ordinary-initialization-6c3c)
 passed. [Connected ordinary initialization](docs/HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d)
