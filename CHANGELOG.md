@@ -1,5 +1,31 @@
 # Milestone history and validation
 
+## MVP 1B — Read-only creature inspection
+
+The [observer](README.md#creature-inspection-mvp-1b) can list tokens on a map,
+read a token's position and selected stored properties, list its macro
+buttons and inspect an individual definition. Property values and macro
+source require explicit requests. Inspection leaves selection unchanged
+and reports static hints without establishing callable availability.
+
+Review prompted two safeguards. The MCP server checks the target identifiers
+returned by Java before exposing token details or source. Static hint
+extraction handles long qualified function names without recursive matching
+of each component.
+
+The locked Release build passed with zero warnings and errors. All 19
+targeted .NET tests passed. The native build and four offline Java scenarios
+passed (creature, macros, default event synchronization and selection).
+A separate stdio check exercised all seven tools against a synthetic child
+and verified clean shutdown.
+
+In the accepted read-only live check on a disposable PF2E campaign, the
+observer matched the active initiative entry to its token, discovered 41
+stored properties, read 31 values and inspected 32 button definitions.
+Repeated reads agreed. The owner confirmed the sampled statistics, seven
+action labels, button count and normal GM and player clients. The observer
+exited and its TCP connection closed. No macro ran or campaign data changed.
+
 ## MVP 1A — Read-only MCP observer
 
 The [local stdio server](README.md#read-only-mcp-observer-mvp-1a) exposes
@@ -16,7 +42,11 @@ The full offline Java suite passed. A subsequent Java rebuild and in-memory
 observer scenario passed with an additional connected-status assertion.
 A separate process test of the compiled DLL and a synthetic Java child
 verified MCP discovery, all three tools, current participant lookup and
-shutdown on input closure. Live encounter validation remains outstanding.
+shutdown on input closure. In subsequent read-only live validation on a
+disposable PF2E campaign, two matching encounter reads agreed with the
+owner's GM panel on the round, active participant, order, values and holds.
+The owner confirmed normal GM and player clients after disconnection.
+The observer exited, its TCP connection closed and the owner accepted 1A.
 
 ## Native runtime increment 6C.3 — Isolated PF2E validation paused
 

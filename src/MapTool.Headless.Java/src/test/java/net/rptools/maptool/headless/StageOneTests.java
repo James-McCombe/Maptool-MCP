@@ -4,7 +4,9 @@ package net.rptools.maptool.headless;
 import java.awt.EventQueue;
 import java.awt.GraphicsEnvironment;
 import java.awt.Window;
+import java.util.List;
 import java.util.Map;
+import com.google.gson.*;
 import net.rptools.clientserver.ConnectionFactory;
 import net.rptools.maptool.client.ClientMessageHandler;
 import net.rptools.maptool.client.MapTool;
@@ -44,7 +46,8 @@ public final class StageOneTests {
         var outbound = new java.util.concurrent.atomic.AtomicInteger();
         var client = new MapToolClient(player, connection) {
             @Override public net.rptools.maptool.server.ServerCommand getServerCommand() {
-                if (args.length == 0 || !args[0].equals("game-data")) return super.getServerCommand();
+                if (args.length == 0 || !List.of("game-data", "creature").contains(args[0]))
+                    return super.getServerCommand();
                 return (net.rptools.maptool.server.ServerCommand) java.lang.reflect.Proxy.newProxyInstance(
                         net.rptools.maptool.server.ServerCommand.class.getClassLoader(),
                         new Class<?>[] {net.rptools.maptool.server.ServerCommand.class},
@@ -114,6 +117,11 @@ public final class StageOneTests {
             if (args.length == 0) eventTests(client);
             else if (args[0].equals("selection")) { selectionTests(client); System.out.println("PASS native selection"); }
             else if (args[0].equals("macros")) { macroTests(client); System.out.println("PASS native macro enumeration"); }
+            else if (args[0].equals("creature")) {
+                creatureTests(client);
+                check(outbound.get() == 0, "no outbound creature inspection commands");
+                System.out.println("PASS native creature inspection");
+            }
             else if (args[0].equals("game-data")) {
                 gameDataTests(client);
                 check(outbound.get() == 0, "no outbound game data commands");
@@ -265,6 +273,11 @@ public final class StageOneTests {
             check(inspected.getAsJsonObject("requirements").get("ownerSelected").getAsBoolean(), "selected owner");
             check(inspected.getAsJsonObject("sourceHints").getAsJsonArray("callNames").asList().stream()
                     .anyMatch(v -> v.getAsString().equals("ca.fixture.attack")), "qualified call candidate");
+            String longName = "fixture" + ".part".repeat(10000);
+            var longHints = gson.toJsonTree(NativeMacros.sourceHints(longName + "(0) [ca.fixture.attack(0)]"))
+                    .getAsJsonObject().getAsJsonArray("callNames");
+            check(longHints.size() == 2 && longHints.get(0).getAsString().equals("ca.fixture.attack")
+                    && longHints.get(1).getAsString().equals(longName), "stack-safe qualified lexical candidates");
             inspect.addProperty("id", "stale-id");
             rejects(() -> NativeAdapter.execute(client, "inspect_macro", inspect));
             inspect.addProperty("id", "fixture-id");
@@ -331,6 +344,184 @@ public final class StageOneTests {
     private static com.google.gson.JsonArray addOnReferences(MapToolClient client) {
         return new com.google.gson.Gson().toJsonTree(NativeAdapter.execute(client, "list_add_on_libraries",
                 new com.google.gson.JsonObject())).getAsJsonObject().getAsJsonArray("libraries");
+    }
+
+    private static void creatureTests(MapToolClient client) throws Exception {
+        var initial = net.rptools.maptool.model.library.proto.AddOnLibraryListDto.newBuilder()
+                .addLibraries(net.rptools.maptool.model.library.proto.AddOnLibraryListDto.AddOnLibraryEntryDto.newBuilder()
+                        .setDetails(net.rptools.maptool.model.library.proto.AddOnLibraryDto.newBuilder()
+                                .setNamespace("fixture.addon").setVersion("1.2"))
+                        .setMd5Hash("00000000000000000000000000000001")).build();
+        NativeAddOns.receiveHandshake(initial);
+        EventQueue.invokeAndWait(() -> {
+            var campaign = new Campaign();
+            var inherited = new TokenProperty("Inherited");
+            inherited.setDefaultValue("default value");
+            var campaignProperties = campaign.getCampaignProperties();
+            campaignProperties.setDefaultTokenPropertyType("Fixture");
+            campaignProperties.setTokenTypeMap(Map.of("Fixture", List.of(inherited)));
+            campaign.replaceCampaignProperties(campaignProperties);
+            var zone = new Zone();
+            zone.setName("Fixture");
+            zone.setGrid(new SquareGrid());
+            zone.setBackgroundPaint(new DrawableColorPaint(0));
+            var target = new Token();
+            target.setName("Duplicate label");
+            target.setPropertyType("Fixture");
+            target.setX(100);
+            target.setY(200);
+            target.setVisible(false);
+            target.setLayer(Zone.Layer.GM);
+            target.setProperty("RawExpression", "[h: setProperty('marker', 'ran')]");
+            target.setProperty("HP", "17");
+            target.setProperty("Empty", null);
+            target.setProperty("Unrequested", "secret property");
+            var button = MacroButtonPropertiesDto.newBuilder().setMacroId("identity-1")
+                    .setIndex(2).setGroup("Actions").setLabel("Attack")
+                    .setCommand("[h: fixture.addon.attack(macro.args)] [h: setProperty('marker', 'ran')]")
+                    .setToolTip("Hidden definition tooltip").setAutoExecute(true).setApplyToTokens(true).build();
+            target.getMacroPropertiesMap(false).put(7, MacroButtonProperties.fromDto(button));
+            target.getMacroPropertiesMap(false).put(8, MacroButtonProperties.fromDto(button.toBuilder().setMacroId("").build()));
+            zone.putToken(target);
+            var sibling = new Token();
+            sibling.setName("Duplicate label");
+            sibling.setProperty("HP", "999");
+            sibling.getMacroPropertiesMap(false).put(9, MacroButtonProperties.fromDto(button));
+            zone.putToken(sibling);
+            campaign.putZone(zone);
+            client.setCampaign(campaign);
+            client.getPlayer().setRole(net.rptools.maptool.model.player.Player.Role.GM);
+            var mapQuery = new JsonObject();
+            mapQuery.addProperty("mapId", zone.getId().toString());
+            NativeAdapter.execute(client, "set_current_map", mapQuery);
+            var selectionQuery = mapQuery.deepCopy();
+            selectionQuery.add("tokenIds", JsonParser.parseString("[\"" + sibling.getId() + "\"]"));
+            NativeAdapter.execute(client, "select_tokens", selectionQuery);
+            var baselineSelection = NativeAdapter.selection.state();
+            var baseline = campaign.toDto();
+            var query = mapQuery.deepCopy();
+            query.addProperty("tokenId", target.getId().toString());
+            var gson = new Gson();
+            var tokens = gson.toJsonTree(NativeAdapter.execute(client, "list_tokens", mapQuery)).getAsJsonArray();
+            check(tokens.size() == 2 && !tokens.toString().contains("secret property"), "focused map tokens");
+            var details = gson.toJsonTree(NativeAdapter.execute(client, "get_token_details", query)).getAsJsonObject();
+            check(details.get("campaignId").getAsString().equals(campaign.getId().toString())
+                    && details.get("mapId").getAsString().equals(zone.getId().toString())
+                    && details.get("tokenId").getAsString().equals(target.getId().toString()), "exact token identity");
+            check(details.get("x").getAsInt() == 100 && details.get("y").getAsInt() == 200
+                    && !details.get("visible").getAsBoolean() && details.get("layer").getAsString().equals("GM"),
+                    "token coordinates/layer/visibility");
+            check(details.getAsJsonArray("propertyNames").equals(JsonParser.parseString(
+                    "[\"Empty\",\"HP\",\"RawExpression\",\"Unrequested\"]")), "exact stored names only");
+            check(details.getAsJsonObject("properties").isEmpty() && details.getAsJsonArray("missingProperties").isEmpty(),
+                    "no values by default");
+            query.add("properties", JsonParser.parseString(
+                    "[\"RawExpression\",\"HP\",\"Empty\",\"hp\",\"Inherited\",\"Missing\"]"));
+            details = gson.toJsonTree(NativeAdapter.execute(client, "get_token_details", query)).getAsJsonObject();
+            var properties = details.getAsJsonObject("properties");
+            check(properties.size() == 3 && properties.get("RawExpression").getAsString().equals(target.getProperty("RawExpression"))
+                    && properties.get("HP").getAsString().equals("17") && properties.get("Empty").getAsString().isEmpty(),
+                    "requested raw strings only");
+            check(details.getAsJsonArray("missingProperties").equals(JsonParser.parseString(
+                    "[\"hp\",\"Inherited\",\"Missing\"]")), "missing exact key and inherited default");
+            check(target.getPropertyDefault("Inherited").equals("default value"), "fixture default");
+            check(!details.toString().contains("secret property"), "unrequested property suppressed");
+            var max = new JsonArray();
+            for (int i = 0; i < 32; i++) max.add("Unknown" + i);
+            query.add("properties", max);
+            details = gson.toJsonTree(NativeAdapter.execute(client, "get_token_details", query)).getAsJsonObject();
+            check(details.getAsJsonArray("missingProperties").size() == 32, "property limit accepted");
+            max.add("Unknown32");
+            rejects(() -> NativeAdapter.execute(client, "get_token_details", query));
+            for (String invalid : List.of("[\"HP\",\"HP\"]", "[\" \"]", "[4]", "null", "{}")) {
+                query.add("properties", JsonParser.parseString(invalid));
+                rejects(() -> NativeAdapter.execute(client, "get_token_details", query));
+            }
+            query.remove("properties");
+            var macros = gson.toJsonTree(NativeAdapter.execute(client, "list_token_macros", query))
+                    .getAsJsonObject().getAsJsonArray("macros");
+            check(macros.size() == 2, "target macros only");
+            var identity = macros.get(0).getAsJsonObject();
+            check(identity.get("index").getAsInt() == 7 && identity.get("buttonIndex").getAsInt() == 2
+                    && identity.get("id").getAsString().equals("identity-1")
+                    && identity.get("autoExecute").getAsBoolean() && identity.get("applyToTokens").getAsBoolean(),
+                    "native lookup index, ID and button flags");
+            check(macros.get(1).getAsJsonObject().get("id").getAsString().isEmpty(), "empty native ID in list");
+            check(!macros.toString().contains("command") && !macros.toString().contains("Hidden definition tooltip")
+                    && !identity.has("selected") && !identity.has("tokenOwners"), "focused summaries only");
+            query.addProperty("index", 7);
+            query.addProperty("id", "identity-1");
+            var inspected = gson.toJsonTree(NativeAdapter.execute(client, "inspect_token_macro", query)).getAsJsonObject();
+            check(inspected.getAsJsonObject("identity").equals(identity), "same macro identity");
+            check(!inspected.has("definition") && !inspected.toString().contains(button.getCommand()), "source absent");
+            var hints = inspected.getAsJsonObject("sourceHints");
+            check(hints.get("analysis").getAsString().equals("lexical candidates")
+                    && !hints.get("dependenciesResolved").getAsBoolean()
+                    && hints.getAsJsonArray("callNames").asList().stream()
+                        .anyMatch(v -> v.getAsString().equals("fixture.addon.attack")), "lexical hints only");
+            check(inspected.getAsJsonArray("advertisedLibraries").equals(JsonParser.parseString(
+                    "[{\"namespace\":\"fixture.addon\",\"version\":\"1.2\"}]")), "passive identities only");
+            query.addProperty("includeSource", false);
+            check(!gson.toJsonTree(NativeAdapter.execute(client, "inspect_token_macro", query))
+                    .getAsJsonObject().has("definition"), "explicit false suppresses source");
+            query.addProperty("includeSource", true);
+            inspected = gson.toJsonTree(NativeAdapter.execute(client, "inspect_token_macro", query)).getAsJsonObject();
+            check(inspected.getAsJsonObject("definition").get("command").getAsString().equals(button.getCommand())
+                    && inspected.getAsJsonObject("definition").get("toolTip").getAsString().equals("Hidden definition tooltip"),
+                    "complete definition available explicitly");
+            query.addProperty("includeSource", "true");
+            rejects(() -> NativeAdapter.execute(client, "inspect_token_macro", query));
+            query.remove("includeSource");
+            query.addProperty("id", "stale");
+            rejects(() -> NativeAdapter.execute(client, "inspect_token_macro", query));
+            query.addProperty("id", "identity-1");
+            query.addProperty("index", 2);
+            rejects(() -> NativeAdapter.execute(client, "inspect_token_macro", query));
+            query.addProperty("index", 8);
+            query.addProperty("id", "");
+            check(gson.toJsonTree(NativeAdapter.execute(client, "inspect_token_macro", query))
+                    .getAsJsonObject().getAsJsonObject("identity").get("id").getAsString().isEmpty(), "empty native ID valid");
+            query.remove("id");
+            rejects(() -> NativeAdapter.execute(client, "inspect_token_macro", query));
+            query.addProperty("id", "");
+            query.addProperty("tokenId", new GUID().toString());
+            for (String operation : List.of("get_token_details", "list_token_macros", "inspect_token_macro"))
+                rejects(() -> NativeAdapter.execute(client, operation, query));
+            query.addProperty("tokenId", target.getId().toString());
+            query.addProperty("mapId", new GUID().toString());
+            for (String operation : List.of("list_tokens", "get_token_details", "list_token_macros", "inspect_token_macro"))
+                rejects(() -> NativeAdapter.execute(client, operation, query));
+            query.addProperty("mapId", zone.getId().toString());
+            client.getPlayer().setRole(net.rptools.maptool.model.player.Player.Role.PLAYER);
+            for (String operation : List.of("list_tokens", "get_token_details", "list_token_macros", "inspect_token_macro")) {
+                try {
+                    NativeAdapter.execute(client, operation, query);
+                    throw new AssertionError("Non-GM creature query accepted");
+                } catch (IllegalStateException expected) {}
+            }
+            client.getPlayer().setRole(net.rptools.maptool.model.player.Player.Role.GM);
+            check(baseline.equals(campaign.toDto()) && baselineSelection.equals(NativeAdapter.selection.state())
+                    && target.getProperty("marker") == null, "campaign, selection and execution preserved");
+            // The adapter's public IPC additionally enforces a live transport. Direct
+            // execute() above allows deterministic validation on this disconnected fixture.
+            try {
+                var output = new java.io.StringWriter();
+                var protocol = NativeAdapter.class.getDeclaredField("protocol");
+                protocol.setAccessible(true);
+                protocol.set(null, new java.io.PrintWriter(output));
+                var respond = NativeAdapter.class.getDeclaredMethod("respond", MapToolClient.class, String.class);
+                respond.setAccessible(true);
+                for (String operation : List.of("list_tokens", "get_token_details", "list_token_macros", "inspect_token_macro")) {
+                    respond.invoke(null, client, gson.toJson(Map.of("id", operation, "operation", operation, "parameters", query)));
+                }
+                check(output.toString().lines().map(line -> JsonParser.parseString(line).getAsJsonObject())
+                        .filter(response -> !response.get("success").getAsBoolean()
+                                && response.getAsJsonObject("error").get("code").getAsString().equals("state_unavailable"))
+                        .count() == 4, "IPC rejects disconnected creature queries");
+            } catch (ReflectiveOperationException error) {
+                throw new AssertionError(error);
+            }
+        });
     }
 
     private static void selectionTests(MapToolClient client) throws Exception {
@@ -495,6 +686,13 @@ public final class StageOneTests {
                 NativeAdapter.execute(client, "list_maps", new com.google.gson.JsonObject());
                 throw new AssertionError("Queries during reconciliation must fail");
             } catch (IllegalStateException expected) {}
+            params.addProperty("tokenId", tokenId);
+            for (String operation : List.of("list_tokens", "get_token_details", "list_token_macros", "inspect_token_macro")) {
+                try {
+                    NativeAdapter.execute(client, operation, params);
+                    throw new AssertionError("Creature query during reconciliation must fail");
+                } catch (IllegalStateException expected) {}
+            }
         });
         fixture.putToken(token);
         receive(handler, Message.newBuilder().setPutZoneMsg(PutZoneMsg.newBuilder().setZone(fixture.toDto())));

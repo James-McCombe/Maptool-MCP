@@ -11,6 +11,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import net.rptools.clientserver.ConnectionFactory;
 import net.rptools.maptool.client.*;
+import net.rptools.maptool.model.*;
 import net.rptools.maptool.model.player.LocalPlayer;
 
 /** One native session with a line-delimited JSON control channel. */
@@ -185,6 +186,48 @@ public final class NativeAdapter {
                 "mapName", zone.getName(), "round", list.getRound(), "current", current, "entries", entries);
     }
 
+    static String requireString(JsonObject parameters, String key) {
+        var value = parameters.get(key);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString())
+            throw new IllegalArgumentException("Invalid " + key);
+        return value.getAsString();
+    }
+
+    private static Zone queryMap(Campaign campaign, JsonObject parameters) {
+        String mapId = requireString(parameters, "mapId");
+        var zone = campaign.getZone(GUID.valueOf(mapId));
+        if (zone == null || !zone.getId().toString().equals(mapId))
+            throw new IllegalArgumentException("Unknown map");
+        return zone;
+    }
+
+    private static Map<String, Object> tokenDetails(Token token, JsonObject parameters) {
+        var requested = new LinkedHashSet<String>();
+        if (parameters.has("properties")) {
+            var values = parameters.get("properties");
+            if (!values.isJsonArray() || values.getAsJsonArray().size() > 32)
+                throw new IllegalArgumentException("Invalid property names");
+            for (var value : values.getAsJsonArray()) {
+                if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()
+                        || value.getAsString().isBlank() || !requested.add(value.getAsString()))
+                    throw new IllegalArgumentException("Invalid or duplicate property name");
+            }
+        }
+        // The native token map is case-insensitive. Use the stored spellings to support
+        // exact name lookup, then use the same raw string conversion as Token.toDto().
+        var names = new HashSet<>(token.getPropertyNamesRaw());
+        var properties = new LinkedHashMap<String, String>();
+        var missing = new ArrayList<String>();
+        for (String name : requested) {
+            if (names.contains(name)) properties.put(name, Objects.toString(token.getProperty(name), ""));
+            else missing.add(name);
+        }
+        return Map.of("name", token.getName(), "x", token.getX(), "y", token.getY(),
+                "visible", token.isVisible(), "layer", token.getLayer().name(),
+                "propertyNames", names.stream().sorted().toList(),
+                "properties", properties, "missingProperties", missing);
+    }
+
     static Object execute(MapToolClient client, String operation, JsonObject parameters) {
         if (StageOne.failure.get() != null) throw new IllegalStateException("Native session invalid");
         if (NativeEvents.synchronizing() && !Set.of("get_status", "get_observer_status", "get_runtime_info", "shutdown").contains(operation))
@@ -228,13 +271,30 @@ public final class NativeAdapter {
                             "hasFog", z.hasFog(), "vision", z.getVisionType().name(),
                             "gridSize", z.getGrid().getSize())).toList();
             case "list_tokens" -> {
-                String mapId = parameters.get("mapId").getAsString();
-                var zone = client.getCampaign().getZones().stream()
-                        .filter(z -> z.getId().toString().equals(mapId)).findFirst()
-                        .orElseThrow(() -> new IllegalArgumentException("Unknown map"));
+                if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
+                var zone = queryMap(client.getCampaign(), parameters);
                 yield zone.getAllTokens().stream().map(t -> Map.of("id", t.getId().toString(),
                         "name", t.getName(), "x", t.getX(), "y", t.getY(),
                         "visible", t.isVisible(), "layer", t.getLayer().name())).toList();
+            }
+            case "get_token_details", "list_token_macros", "inspect_token_macro" -> {
+                if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
+                var campaign = client.getCampaign();
+                var zone = queryMap(campaign, parameters);
+                String tokenId = requireString(parameters, "tokenId");
+                var token = zone.getToken(GUID.valueOf(tokenId));
+                if (token == null || !token.getId().toString().equals(tokenId))
+                    throw new IllegalArgumentException("Unknown token");
+                var result = new LinkedHashMap<String, Object>();
+                result.put("campaignId", campaign.getId().toString());
+                result.put("mapId", zone.getId().toString());
+                result.put("tokenId", tokenId);
+                switch (operation) {
+                    case "get_token_details" -> result.putAll(tokenDetails(token, parameters));
+                    case "list_token_macros" -> result.put("macros", NativeMacros.listToken(token));
+                    case "inspect_token_macro" -> result.putAll(NativeMacros.inspectToken(token, parameters));
+                }
+                yield result;
             }
             case "get_token" -> {
                 var zone = client.getCampaign().getZone(net.rptools.maptool.model.GUID.valueOf(parameters.get("mapId").getAsString()));
@@ -268,7 +328,9 @@ public final class NativeAdapter {
             if (id.isBlank()) throw new IllegalArgumentException();
             var parameters = request.getAsJsonObject("parameters");
             if (parameters == null) throw new IllegalArgumentException();
-            if (Set.of("get_encounter", "list_maps").contains(operation) && !client.getConnection().isAlive())
+            if (Set.of("get_encounter", "list_maps", "list_tokens", "get_token_details",
+                    "list_token_macros", "inspect_token_macro").contains(operation)
+                    && !client.getConnection().isAlive())
                 throw new IllegalStateException("Native transport unavailable");
             Object result = execute(client, operation, parameters);
             var response = Map.of("id", id, "success", true, "result", result);

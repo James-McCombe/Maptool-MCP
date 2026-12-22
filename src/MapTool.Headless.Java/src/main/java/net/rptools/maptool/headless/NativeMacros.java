@@ -8,19 +8,17 @@ import com.google.protobuf.util.JsonFormat;
 import java.util.*;
 import java.util.regex.Pattern;
 import net.rptools.maptool.model.*;
+import net.rptools.maptool.server.proto.MacroButtonPropertiesDto;
 
 /** Inventory of synchronized native macro buttons, with client-local context. */
 final class NativeMacros {
-    private static final Pattern CALL = Pattern.compile("(?<![\\w.])([A-Za-z_][\\w]*(?:\\.[A-Za-z_][\\w]*)*)\\s*\\(");
+    private static final Pattern CALL = Pattern.compile("(?<![\\w.])([A-Za-z_][\\w]*(?:\\.[A-Za-z_][\\w]*)*+)\\s*\\(");
     private static final Pattern LOCATION = Pattern.compile("(?i)@(?:campaign|gm|global|token|this|lib:[\\w.-]+)\\b|lib://[\\w.-]+");
 
     static Object inspect(Campaign campaign, Map<String, Object> context, JsonObject parameters) {
-        String category = string(parameters, "category");
-        String id = string(parameters, "id");
-        var value = parameters.get("index");
-        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber())
-            throw new IllegalArgumentException("Invalid index");
-        int index = value.getAsBigDecimal().intValueExact();
+        String category = NativeAdapter.requireString(parameters, "category");
+        String id = NativeAdapter.requireString(parameters, "id");
+        int index = index(parameters);
         Token token = null;
         String mapId = "", tokenId = "", tokenName = "";
         MacroButtonProperties macro;
@@ -30,21 +28,19 @@ final class NativeMacros {
             var buttons = category.equals("campaign") ? campaign.getMacroButtonPropertiesArray()
                     : campaign.getGmMacroButtonPropertiesArray();
             var matches = buttons.stream().filter(b -> b.getIndex() == index
-                    && b.toDto().getMacroId().equals(id)).toList();
+                    && b.getMacroUUID().equals(id)).toList();
             if (matches.size() != 1) throw new IllegalArgumentException("Missing or ambiguous macro");
             macro = matches.getFirst();
         } else if (category.equals("token") || category.equals("library")) {
-            mapId = string(parameters, "mapId");
-            tokenId = string(parameters, "tokenId");
+            mapId = NativeAdapter.requireString(parameters, "mapId");
+            tokenId = NativeAdapter.requireString(parameters, "tokenId");
             var zone = campaign.getZone(GUID.valueOf(mapId));
             if (zone == null) throw new IllegalArgumentException("Unknown map");
             token = zone.getToken(GUID.valueOf(tokenId));
             if (token == null || category.equals("library") != isLibrary(token.getName()))
                 throw new IllegalArgumentException("Unknown token or category");
             tokenName = Objects.toString(token.getName(), "");
-            macro = token.getMacroPropertiesMap(false).get(index);
-            if (macro == null || !macro.toDto().getMacroId().equals(id))
-                throw new IllegalArgumentException("Unknown macro identity");
+            macro = findTokenMacro(token, index, id);
         } else throw new IllegalArgumentException("Unknown category");
 
         var dto = macro.toDto();
@@ -68,20 +64,56 @@ final class NativeMacros {
             requirements.put("tokenOwners", token.getOwners().stream().sorted().toList());
             requirements.put("ownedByAll", token.isOwnedByAll());
         }
+        return Map.of("identity", identity, "definition", definition(dto), "context", context,
+                "requirements", requirements, "sourceHints", sourceHints(dto.getCommand()));
+    }
+
+    private static int index(JsonObject parameters) {
+        var value = parameters.get("index");
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber())
+            throw new IllegalArgumentException("Invalid index");
+        return value.getAsBigDecimal().intValueExact();
+    }
+
+    private static MacroButtonProperties findTokenMacro(Token token, int index, String id) {
+        var macro = token.getMacroPropertiesMap(false).get(index);
+        if (macro == null || !macro.getMacroUUID().equals(id))
+            throw new IllegalArgumentException("Unknown macro identity");
+        return macro;
+    }
+
+    private static Object definition(MacroButtonPropertiesDto dto) {
         try {
-            var definition = JsonParser.parseString(JsonFormat.printer().alwaysPrintFieldsWithNoPresence().print(dto));
-            return Map.of("identity", identity, "definition", definition, "context", context,
-                    "requirements", requirements, "sourceHints", sourceHints(dto.getCommand()));
+            return JsonParser.parseString(JsonFormat.printer().alwaysPrintFieldsWithNoPresence().print(dto));
         } catch (InvalidProtocolBufferException error) {
             throw new IllegalStateException("Native definition unavailable");
         }
     }
 
-    private static String string(JsonObject parameters, String key) {
-        var value = parameters.get(key);
-        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString())
-            throw new IllegalArgumentException("Invalid " + key);
-        return value.getAsString();
+    static List<Map<String, Object>> listToken(Token token) {
+        return token.getMacroPropertiesMap(false).entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .map(entry -> buttonSummary(entry.getKey(), entry.getValue().toDto())).toList();
+    }
+
+    static Map<String, Object> inspectToken(Token token, JsonObject parameters) {
+        int index = index(parameters);
+        String id = NativeAdapter.requireString(parameters, "id");
+        boolean includeSource = false;
+        if (parameters.has("includeSource")) {
+            var value = parameters.get("includeSource");
+            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean())
+                throw new IllegalArgumentException("Invalid includeSource");
+            includeSource = value.getAsBoolean();
+        }
+        var macro = findTokenMacro(token, index, id);
+        var dto = macro.toDto();
+        var result = new LinkedHashMap<String, Object>();
+        result.put("identity", buttonSummary(index, dto));
+        result.put("sourceHints", sourceHints(dto.getCommand()));
+        result.put("advertisedLibraries", NativeAddOns.advertisedIdentities());
+        if (includeSource) result.put("definition", definition(dto));
+        return result;
     }
 
     private static boolean isLibrary(String name) {
@@ -138,13 +170,18 @@ final class NativeMacros {
 
     private static Map<String, Object> summary(String category, String mapId, String tokenId,
             String tokenName, boolean selected, int index, MacroButtonProperties macro) {
-        var dto = macro.toDto();
         var result = new LinkedHashMap<String, Object>();
         result.put("category", category);
         result.put("mapId", mapId);
         result.put("tokenId", tokenId);
         result.put("tokenName", tokenName);
         result.put("selected", selected);
+        result.putAll(buttonSummary(index, macro.toDto()));
+        return result;
+    }
+
+    private static Map<String, Object> buttonSummary(int index, MacroButtonPropertiesDto dto) {
+        var result = new LinkedHashMap<String, Object>();
         result.put("index", index);
         result.put("buttonIndex", dto.getIndex());
         result.put("id", dto.getMacroId());

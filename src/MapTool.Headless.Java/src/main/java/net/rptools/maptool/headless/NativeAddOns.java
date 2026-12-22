@@ -73,6 +73,12 @@ public final class NativeAddOns {
                 "registration", "not initialized", "scriptAvailability", "asset retrieval required");
     }
 
+    static List<Map<String, String>> advertisedIdentities() {
+        return references.values().stream()
+                .map(reference -> Map.of("namespace", reference.namespace(), "version", reference.version()))
+                .toList();
+    }
+
     private static void changed() {
         originalOnlyReference = null;
         if (MapTool.getClient() instanceof NativeConnectedFixtureClient)

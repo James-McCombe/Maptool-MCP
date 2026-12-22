@@ -1105,7 +1105,8 @@ Example asynchronous event:
 {"event":"heartbeat","version":1,"data":{"queued":true}}
 ```
 
-The native IPC dispatch index includes the MVP 1A observer queries.
+The native IPC dispatch index includes the MVP 1A observer and MVP 1B creature
+inspection queries.
 
 | Request | IPC parameters |
 | --- | --- |
@@ -1114,6 +1115,9 @@ The native IPC dispatch index includes the MVP 1A observer queries.
 | `get_encounter` | mapId |
 | `list_tokens`, `get_initiative` | mapId |
 | `get_token` | mapId, tokenId |
+| `get_token_details` | mapId, tokenId, optional properties array |
+| `list_token_macros` | mapId, tokenId |
+| `inspect_token_macro` | mapId, tokenId, index, id, optional includeSource |
 | `get_current_map`, `get_selected_tokens`, `clear_selection` | none |
 | `set_current_map` | mapId |
 | `select_tokens` | mapId, tokenIds array |
@@ -1124,11 +1128,15 @@ The native IPC dispatch index includes the MVP 1A observer queries.
 | `inspect_add_on_script` | namespace, assetKey, path |
 | `shutdown` | none |
 
-The [MCP observer](../README.md#read-only-mcp-observer-mvp-1a) exposes only
-three tools. Its `get_status` uses the internal `get_observer_status` query
+The [MVP 1A MCP observer](../README.md#read-only-mcp-observer-mvp-1a)
+provides three tools. Its `get_status` uses the internal `get_observer_status` query
 to capture connection health and campaign identity together. Java returns
 a null campaign during reconciliation or transport loss. The other two tools
 use `list_maps` and `get_encounter`. Both reject reads during reconciliation.
+[MVP 1B creature inspection](../README.md#creature-inspection-mvp-1b) adds
+`list_tokens`, `get_token`, `list_token_macros` and `inspect_token_macro`.
+The MCP `get_token` calls the internal `get_token_details` query. The existing
+console `get_token` continues to call IPC `get_token` for all stored properties.
 MCP consumers receive tool results, never the unsolicited native event stream.
 
 `NativeAdapter.encounter` looks up the exact map ID and reads the initiative
@@ -1204,6 +1212,23 @@ token coordinates, name, visibility, layer and raw stored properties.
 entries. `get_status.synchronizing` is true while reconciliation is pending.
 Campaign-dependent queries then return `state_unavailable`. Native message
 data and IPC query results can contain GM-only campaign information.
+
+MVP 1B `list_tokens` and the three token-specific inspection queries require
+an active GM session. `NativeAdapter` checks exact map and token IDs against
+the synchronized model on the EDT and rejects unavailable state. Token-specific
+responses include campaignId, mapId and tokenId. The MCP projection exposes
+only the documented response fields.
+
+`get_token_details` returns basic token metadata, sorted `propertyNames`,
+`properties` for up to 32 distinct requested names, and `missingProperties`
+for requested names absent from storage. The pinned native model
+[`Token`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java)
+provides `getPropertyNamesRaw()` and `getProperty(name)`. Although the native
+property map is case-insensitive, this query matches exact stored spellings,
+then uses string conversion as in `Token.toDto()` (null becomes the empty
+string). It neither resolves token-type defaults nor evaluates expressions.
+With no names requested, `properties` is empty. Stored property values are
+untrusted campaign data and may contain expressions or sensitive GM text.
 
 The native GetZone request produces a PutZone response containing the entire
 map. A missing token update or unresolvable indexed initiative update triggers
@@ -1307,6 +1332,13 @@ network `Token.fromDto` constructs modern macro properties directly.
 The existing native campaign and token update events refresh these same
 collections. The query sends no protocol messages and uses no parser calls.
 
+MVP 1B `list_token_macros` restricts inventory to one explicit map/token
+identity. Entries use the same native index, buttonIndex, ID and button
+metadata, sorted by lookup index. Their owning token is identified by the
+outer response. Duplicate labels and empty native IDs remain supported.
+The result omits raw command text, and current selection has no bearing on
+the inventory.
+
 Framework macros can be ordinary panel/token buttons, library-token macros,
 add-on scripts or dynamically registered functions. `LibraryTokenManager`
 finds `Lib:` names across maps and `LibraryToken.getMTScriptMacroInfo` resolves
@@ -1369,6 +1401,15 @@ performed or actual invocation context established.
 candidates and whether the command mentions `macro.args`. This simple scan
 does not parse MTScript or JavaScript, and can include comments, quoted text,
 or miss computed names. The result explicitly marks dependencies unresolved.
+MVP 1B `inspect_token_macro` uses the token macro map's lookup index and
+`MacroButtonProperties.getMacroUUID()` to verify the supplied ID, returning
+button metadata and the same lexical `sourceHints`. It also returns
+`advertisedLibraries` using the currently advertised namespace and version
+pairs, with no asset retrieval or relationship inferred between the macro and
+those libraries. `includeSource` defaults to false. When explicitly true,
+the result also includes the full native `definition` with raw command text.
+These values are untrusted GM data. Inspection neither initializes libraries
+nor invokes the interpreter, and does not authorize macro execution.
 See the pinned [MacroButton.java](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/macrobuttons/buttons/MacroButton.java)
 and the native model and parser sources above.
 

@@ -54,7 +54,7 @@ $native = @{
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestHarness
 # Offline focused Increment 6B.2A exporter and restricted launcher tests
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestLauncher
-# Offline integrated suite (52 top-level processes)
+# Offline integrated suite (53 top-level processes)
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
 ```
 
@@ -62,6 +62,8 @@ The offline tests use native model, transport and socket-free registration
 fixtures, including a simulated connection lifecycle. They require no live
 campaign. Each action recompiles the overlay and adapter. A nonzero javac
 exit stops that invocation before any JVM test runs.
+The integrated suite includes the `StageOneTests creature` scenario for
+token property and macro inspection queries.
 The 12 registration lifecycle scenarios include `timeout-return` (timeout
 during an MTScript callback), `timeout-finish` (native completion queued
 ahead of timeout invalidation), the bounded child-process timeout case
@@ -209,6 +211,12 @@ Use a returned map ID with `list_tokens <mapId>` or `get_initiative <mapId>`,
 then `get_token <mapId> <tokenId>` for a specific token. Results and events
 print as JSON. The adapter stays connected between requests. Enter
 `shutdown` to close the session.
+The console `get_token` retains its full stored properties response.
+[MVP 1B creature inspection](../../README.md#creature-inspection-mvp-1b)
+uses the narrower internal `get_token_details` IPC through MCP, alongside
+token inventory and token-scoped macro queries. Property values and macro
+definitions are returned there only on explicit request. These inspection
+queries perform no expression evaluation or macro execution.
 The console waits up to two minutes for native readiness, uses 30-second
 request deadlines and a ten-second shutdown request deadline.
 Use `get_current_map`, `set_current_map <mapId>`, `get_selected_tokens`,

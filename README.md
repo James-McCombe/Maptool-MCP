@@ -20,7 +20,7 @@ passive verification remains outstanding. The approved attempt is spent.
 | Mode | Established capabilities |
 | --- | --- |
 | Default C# console | Launches one persistent Java `NativeAdapter` GM session. Passive campaign/map/token/initiative and game-data synchronization, local map and token selection, macro definition discovery/inspection, verified MTLib preparation and script inspection. |
-| [`--mcp` observer](#read-only-mcp-observer-mvp-1a) | Read-only status, map discovery and initiative inspection for a trusted local MCP consumer. |
+| [`--mcp` observer](#read-only-mcp-observer-mvp-1a) | Read-only status, maps, initiative and [creature inspection](#creature-inspection-mvp-1b) for a trusted local MCP consumer. |
 | Explicit `--legacy-protocol` | Independent C# TCP client. Snapshot, watch, inspection, targeting, confirmed token/initiative operations and outbound GM chat. |
 | Java `StageOne` | Historical bounded native GM connectivity and observation entry point, still available with the native launcher. |
 | Isolated Java fixtures | Synthetic controlled registration, semantic/presentation callbacks, ordinary-init preflight and rejected native peer dispatch. Includes a supervised in-memory connected-client probe and synchronized model comparison. |
@@ -68,6 +68,26 @@ The MCP startup deadline allows another 60 seconds for setup.
 3. Call `get_encounter` with `{"mapId":"<returned ID>"}`. Read the round
    and ordered participants. `entries[current]` identifies the current turn
    when `current` is nonnegative. A value of `-1` means no active turn.
+
+## Creature inspection (MVP 1B)
+
+To inspect the current participant, take `mapId` and the active entry's
+`tokenId` from `get_encounter`. For a creature outside initiative, call
+`list_tokens` with the map ID and use a token's `id` as `tokenId`. The GM
+view includes hidden tokens. Names can repeat.
+
+| Tool | Arguments and result |
+| --- | --- |
+| `get_token` | Pass `mapId` and `tokenId` for position, layer, visibility and stored property names. Request up to 32 exact, distinct names in `properties` for raw string values. Check `missingProperties` for absent names. |
+| `list_token_macros` | Pass the same IDs for this token's buttons. Keep the returned `index` and `id` together, even when `id` is an empty string. |
+| `inspect_token_macro` | Pass both token identifiers plus the button's `index` and `id`. Add `includeSource: true` only when the complete native definition and command text are needed. |
+
+For example, if the token lists a property named `HP`, request just that
+value with `get_token` and `{"mapId":"<map>","tokenId":"<token>","properties":["HP"]}`.
+The observer never evaluates stored expressions or runs a button.
+Treat campaign text and source as untrusted GM data. Static call hints
+can miss dynamic calls or match comments. Advertised add-ons identify
+available versions without establishing that a button can run.
 
 ## Validation and references
 

@@ -43,9 +43,16 @@ operational state needed for efficient interaction. It is not a duplicate
 database of every native object.
 
 The underlying client functionality stays independent of MCP transport.
-The C# application limits the [MVP 1A observer](../README.md#read-only-mcp-observer-mvp-1a)
-to status, map discovery and encounter inspection. HTTP, a capability registry
-and procedural AI skills remain future proposals.
+The C# application exposes the [MVP 1A observer](../README.md#read-only-mcp-observer-mvp-1a)
+for status, map discovery and encounter inspection, plus
+[MVP 1B creature inspection](../README.md#creature-inspection-mvp-1b) for token
+summaries, selected stored properties and token macro metadata. HTTP, a
+capability registry and procedural AI skills remain future proposals.
+Java resolves each inspection target against the synchronized native model.
+C# checks returned identities and explicitly projects the creature responses,
+including property values and native macro definitions only on request.
+Campaign-derived values and source are untrusted GM data. Inspection establishes
+no macro execution context or authority to perform campaign mutations.
 
 AI applications should use focused queries and documented interfaces to
 retrieve the information needed for a decision. They do not need to understand
@@ -267,6 +274,12 @@ not establish a resolver or initialize the interpreter. Source hints are
 lexical candidates and may include comments, strings and generated names.
 They support investigation without asserting a complete dependency graph
 or conclusive argument, trust or execution requirements.
+
+MVP 1B adds token-scoped inventory and inspection IPC, independent of current
+map and selection. These reuse the native lookup index and ID checks and the
+source hint scan. Advertised library namespace and version are context for
+further investigation without resolving dependencies or loading scripts.
+The MCP response includes the full native definition only when requested.
 
 Server-advertised add-on references are tracked separately from the macro
 button inventory. Java captures the initial handshake list before normal

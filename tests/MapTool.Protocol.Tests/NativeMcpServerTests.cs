@@ -52,6 +52,12 @@ public class NativeMcpServerTests
 
     private static Dictionary<string, object?> MapArgument(string mapId) => new() { ["mapId"] = mapId };
 
+    private static Dictionary<string, object?> TokenArguments(string mapId = "map-fixture", string tokenId = "token-a") =>
+        new() { ["mapId"] = mapId, ["tokenId"] = tokenId };
+
+    private static Dictionary<string, object?> MacroArguments() =>
+        new() { ["mapId"] = "map-fixture", ["tokenId"] = "token-a", ["index"] = -1, ["id"] = "" };
+
     private static JsonElement Success(CallToolResult result)
     {
         Assert.IsFalse(result.IsError == true);
@@ -87,7 +93,8 @@ public class NativeMcpServerTests
         }, async (client, token) =>
         {
             var tools = await client.ListToolsAsync(cancellationToken: token);
-            CollectionAssert.AreEquivalent(new[] { "get_status", "list_maps", "get_encounter" },
+            CollectionAssert.AreEquivalent(new[] { "get_status", "list_maps", "get_encounter", "list_tokens", "get_token",
+                "list_token_macros", "inspect_token_macro" },
                 tools.Select(tool => tool.Name).ToArray());
             foreach (var tool in tools)
             {
@@ -97,6 +104,19 @@ public class NativeMcpServerTests
             var schema = tools.Single(tool => tool.Name == "get_encounter").JsonSchema;
             Assert.AreEqual("mapId", schema.GetProperty("required")[0].GetString());
             Assert.AreEqual("string", schema.GetProperty("properties").GetProperty("mapId").GetProperty("type").GetString());
+            var detailsSchema = tools.Single(tool => tool.Name == "get_token").JsonSchema;
+            CollectionAssert.AreEquivalent(new[] { "mapId", "tokenId" },
+                detailsSchema.GetProperty("required").EnumerateArray().Select(item => item.GetString()).ToArray());
+            var propertiesSchema = detailsSchema.GetProperty("properties").GetProperty("properties");
+            Assert.AreEqual(32, propertiesSchema.GetProperty("maxItems").GetInt32());
+            Assert.IsTrue(propertiesSchema.GetProperty("uniqueItems").GetBoolean());
+            var inspectSchema = tools.Single(tool => tool.Name == "inspect_token_macro").JsonSchema;
+            CollectionAssert.AreEquivalent(new[] { "mapId", "tokenId", "index", "id" },
+                inspectSchema.GetProperty("required").EnumerateArray().Select(item => item.GetString()).ToArray());
+            var indexSchema = inspectSchema.GetProperty("properties").GetProperty("index");
+            Assert.AreEqual(int.MinValue, indexSchema.GetProperty("minimum").GetInt32());
+            Assert.AreEqual(int.MaxValue, indexSchema.GetProperty("maximum").GetInt32());
+            Assert.IsFalse(inspectSchema.GetProperty("properties").GetProperty("includeSource").GetProperty("default").GetBoolean());
 
             Error(await client.CallToolAsync("get_status", new Dictionary<string, object?> { ["operation"] = "shutdown" }, cancellationToken: token));
             Error(await client.CallToolAsync("list_maps", MapArgument("fixture"), cancellationToken: token));
@@ -112,6 +132,38 @@ public class NativeMcpServerTests
             {
                 Assert.DoesNotContain(PrivateMarker, error.Message);
             }
+            Error(await client.CallToolAsync("list_tokens", cancellationToken: token));
+            Error(await client.CallToolAsync("list_tokens", TokenArguments(), cancellationToken: token));
+            Error(await client.CallToolAsync("list_tokens", new Dictionary<string, object?> { ["MapId"] = "map-fixture" }, cancellationToken: token));
+            Error(await client.CallToolAsync("get_token", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_token", TokenArguments(tokenId: " "), cancellationToken: token));
+            Error(await client.CallToolAsync("list_token_macros", TokenArguments(mapId: " "), cancellationToken: token));
+            Error(await client.CallToolAsync("list_token_macros", new Dictionary<string, object?>(TokenArguments()) { ["includeSource"] = true }, cancellationToken: token));
+            foreach (var invalid in new object?[] { "HP", null, new[] { "" }, new[] { " " }, new[] { "HP", "HP" }, new[] { 1 }, Enumerable.Range(1, 33).Select(i => "property-" + i).ToArray() })
+            {
+                var args = TokenArguments();
+                args["properties"] = invalid;
+                Error(await client.CallToolAsync("get_token", args, cancellationToken: token));
+            }
+            foreach (var invalid in new object?[] { null, "1", 1.5, 2147483648L, -2147483649L })
+            {
+                var args = MacroArguments();
+                args["index"] = invalid;
+                Error(await client.CallToolAsync("inspect_token_macro", args, cancellationToken: token));
+            }
+            var missingIdentity = MacroArguments();
+            missingIdentity.Remove("id");
+            Error(await client.CallToolAsync("inspect_token_macro", missingIdentity, cancellationToken: token));
+            var wrongBoolean = MacroArguments();
+            wrongBoolean["includeSource"] = "true";
+            Error(await client.CallToolAsync("inspect_token_macro", wrongBoolean, cancellationToken: token));
+            var wrongId = MacroArguments();
+            wrongId["id"] = null;
+            Error(await client.CallToolAsync("inspect_token_macro", wrongId, cancellationToken: token));
+            var arbitraryOperation = MacroArguments();
+            arbitraryOperation["operation"] = "execute_macro";
+            Error(await client.CallToolAsync("inspect_token_macro", arbitraryOperation, cancellationToken: token));
+
             Assert.AreEqual(0, Volatile.Read(ref starts));
         });
     }
@@ -195,6 +247,132 @@ public class NativeMcpServerTests
     }
 
     [TestMethod]
+    public async Task CreatureInspectionUsesExplicitIdsAndReturnsOnlyRequestedReadOnlyDetail()
+    {
+        var operations = new ConcurrentQueue<string>();
+        await RunSessionAsync(() => new NativeAdapterProcess(Fixture("""
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            while ($line = [Console]::ReadLine()) {
+              $r = $line | ConvertFrom-Json
+              [Console]::WriteLine((@{event='observed';data=@{operation=$r.operation};version=1} | ConvertTo-Json -Compress))
+              $response = @{id=$r.id;success=$true;result=@{}}
+              switch ($r.operation) {
+                'get_observer_status' {
+                  $response.result = '{"connected":true,"role":"GM","state":"Connected","synchronizing":false,"passiveRuntimeReady":true,"executionReady":false,"gameDataStatus":"ready","campaign":{"id":"campaign-fixture","name":"Campaign","mapCount":1,"landingMapId":"other-map"}}' | ConvertFrom-Json
+                }
+                'list_tokens' {
+                  if ($r.parameters.mapId -ceq 'map-fixture') {
+                    $response.result = @(@{id='token-a';name='Same Name';x=15;y=-10;visible=$false;layer='GM';private='fixture-private-diagnostic'}, @{id='token-b';name='Same Name';x=50;y=60;visible=$true;layer='TOKEN'})
+                  } elseif ($r.parameters.mapId -ceq 'empty-map') {
+                    $response.result = @()
+                  } else {
+                    $response = @{id=$r.id;success=$false;error=@{code='invalid_request';message='fixture-private-diagnostic'}}
+                  }
+                }
+                'get_token_details' {
+                  if ($r.parameters.mapId -cne 'map-fixture' -or ($r.parameters.tokenId -cne 'token-a' -and $r.parameters.tokenId -cne 'wrong-return')) {
+                    $response = @{id=$r.id;success=$false;error=@{code='invalid_request';message='fixture-private-diagnostic'}}
+                  } else {
+                    if ($null -eq $r.parameters.properties -or ($r.parameters.properties.Count -ne 0 -and (($r.parameters.properties -join ',') -cne 'HP,Missing'))) { exit 1 }
+                    $response.result = '{"campaignId":"campaign-fixture","mapId":"map-fixture","tokenId":"token-a","name":"Same Name","x":15,"y":-10,"visible":false,"layer":"GM","propertyNames":["HP","Note"],"properties":{},"missingProperties":[],"private":"fixture-private-diagnostic"}' | ConvertFrom-Json
+                    if ($r.parameters.properties.Count -gt 0) {
+                      $response.result.properties = @{HP='[1+2]';Note='fixture-private-diagnostic'}
+                      $response.result.missingProperties = @('Missing')
+                    }
+                    if ($r.parameters.tokenId -ceq 'wrong-return') {
+                      $response.result.properties.HP = 'fixture-private-diagnostic'
+                    }
+                  }
+                }
+                'list_token_macros' {
+                  if ($r.parameters.mapId -cne 'map-fixture' -or $r.parameters.tokenId -cne 'token-a') { exit 1 }
+                  $response.result = '{"campaignId":"campaign-fixture","mapId":"map-fixture","tokenId":"token-a","macros":[{"index":-1,"id":"","label":"Attack","group":"Actions","autoExecute":true,"applyToTokens":true,"command":"fixture-private-diagnostic"},{"index":2,"id":"button-b","label":"Attack","group":"Actions","autoExecute":false,"applyToTokens":false,"private":"fixture-private-diagnostic"}]}' | ConvertFrom-Json
+                }
+                'inspect_token_macro' {
+                  if ($r.parameters.mapId -cne 'map-fixture' -or $r.parameters.tokenId -cne 'token-a' -or ($r.parameters.index -ne -1 -and $r.parameters.index -ne 1) -or $null -eq $r.parameters.id -or $r.parameters.id -cne '' -or $r.parameters.includeSource -isnot [bool]) {
+                    $response = @{id=$r.id;success=$false;error=@{code='invalid_request';message='fixture-private-diagnostic'}}
+                  } else {
+                    $response.result = '{"campaignId":"campaign-fixture","mapId":"map-fixture","tokenId":"token-a","identity":{"index":-1,"id":"","label":"Attack","group":"Actions","autoExecute":true,"applyToTokens":true,"private":"fixture-private-diagnostic"},"sourceHints":{"callNames":["macro"],"mentionsMacroArgs":true,"dependenciesResolved":false,"private":"fixture-private-diagnostic"},"advertisedLibraries":[{"namespace":"fixture.library","version":"1.0","private":"fixture-private-diagnostic"}],"definition":{"command":"[macro.args]"},"private":"fixture-private-diagnostic"}' | ConvertFrom-Json
+                    if (-not $r.parameters.includeSource -or $r.parameters.index -eq 1) {
+                      $response.result.definition.command = 'fixture-private-diagnostic'
+                    }
+                  }
+                }
+                'shutdown' {}
+                default { exit 1 }
+              }
+              [Console]::WriteLine(($response | ConvertTo-Json -Compress -Depth 9))
+              if ($r.operation -eq 'shutdown') { break }
+            }
+            """), message =>
+        {
+            if (message.GetProperty("event").GetString() == "observed")
+                operations.Enqueue(message.GetProperty("data").GetProperty("operation").GetString()!);
+        }), async (client, token) =>
+        {
+            await AwaitConnectedAsync(client, token);
+            var listing = Success(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
+            Assert.AreEqual("map-fixture", listing.GetProperty("mapId").GetString());
+            var tokens = listing.GetProperty("tokens");
+            Assert.AreEqual(2, tokens.GetArrayLength());
+            Assert.AreEqual("token-a", tokens[0].GetProperty("id").GetString());
+            Assert.AreEqual("token-b", tokens[1].GetProperty("id").GetString());
+            Assert.IsFalse(tokens[0].GetProperty("visible").GetBoolean());
+            Assert.AreEqual(-10, tokens[0].GetProperty("y").GetInt32());
+            var empty = Success(await client.CallToolAsync("list_tokens", MapArgument("empty-map"), cancellationToken: token));
+            Assert.AreEqual(0, empty.GetProperty("tokens").GetArrayLength());
+            Error(await client.CallToolAsync("list_tokens", MapArgument("missing-map"), cancellationToken: token));
+
+            var brief = Success(await client.CallToolAsync("get_token", TokenArguments(), cancellationToken: token));
+            Assert.AreEqual("token-a", brief.GetProperty("tokenId").GetString());
+            Assert.AreEqual(0, brief.GetProperty("properties").EnumerateObject().Count());
+            Assert.AreEqual(2, brief.GetProperty("propertyNames").GetArrayLength());
+
+            var requested = TokenArguments();
+            requested["properties"] = new[] { "HP", "Missing" };
+            var details = Success(await client.CallToolAsync("get_token", requested, cancellationToken: token));
+            Assert.AreEqual("campaign-fixture", details.GetProperty("campaignId").GetString());
+            Assert.AreEqual("map-fixture", details.GetProperty("mapId").GetString());
+            Assert.AreEqual("token-a", details.GetProperty("tokenId").GetString());
+            Assert.AreEqual("[1+2]", details.GetProperty("properties").GetProperty("HP").GetString());
+            Assert.AreEqual(1, details.GetProperty("properties").EnumerateObject().Count());
+            Assert.AreEqual("Missing", details.GetProperty("missingProperties")[0].GetString());
+            Error(await client.CallToolAsync("get_token", TokenArguments(tokenId: "Same Name"), cancellationToken: token));
+            requested["tokenId"] = "wrong-return";
+            Error(await client.CallToolAsync("get_token", requested, cancellationToken: token));
+
+            var macros = Success(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token)).GetProperty("macros");
+            Assert.AreEqual(2, macros.GetArrayLength());
+            Assert.AreEqual(-1, macros[0].GetProperty("index").GetInt32());
+            Assert.AreEqual("", macros[0].GetProperty("id").GetString());
+            Assert.AreEqual("button-b", macros[1].GetProperty("id").GetString());
+            Assert.IsTrue(macros[0].GetProperty("autoExecute").GetBoolean());
+            Assert.IsFalse(macros[0].TryGetProperty("command", out _));
+
+            var inspection = Success(await client.CallToolAsync("inspect_token_macro", MacroArguments(), cancellationToken: token));
+            Assert.IsFalse(inspection.TryGetProperty("definition", out _));
+            Assert.AreEqual(-1, inspection.GetProperty("identity").GetProperty("index").GetInt32());
+            Assert.IsTrue(inspection.GetProperty("sourceHints").GetProperty("mentionsMacroArgs").GetBoolean());
+            Assert.IsFalse(inspection.GetProperty("sourceHints").GetProperty("dependenciesResolved").GetBoolean());
+            Assert.AreEqual("fixture.library", inspection.GetProperty("advertisedLibraries")[0].GetProperty("namespace").GetString());
+
+            var withSource = MacroArguments();
+            withSource["includeSource"] = true;
+            inspection = Success(await client.CallToolAsync("inspect_token_macro", withSource, cancellationToken: token));
+            Assert.AreEqual("[macro.args]", inspection.GetProperty("definition").GetProperty("command").GetString());
+            withSource["index"] = 1;
+            Error(await client.CallToolAsync("inspect_token_macro", withSource, cancellationToken: token));
+
+            var stale = MacroArguments();
+            stale["id"] = "button-b";
+            Error(await client.CallToolAsync("inspect_token_macro", stale, cancellationToken: token));
+        });
+        CollectionAssert.AreEqual(new[] { "get_observer_status", "list_tokens", "list_tokens", "list_tokens",
+            "get_token_details", "get_token_details", "get_token_details", "get_token_details", "list_token_macros",
+            "inspect_token_macro", "inspect_token_macro", "inspect_token_macro", "inspect_token_macro", "shutdown" }, operations.ToArray());
+    }
+
+    [TestMethod]
     public async Task UnavailableStartupIsSanitizedAndCannotReturnCampaignData()
     {
         await RunSessionAsync(() => throw new InvalidOperationException(PrivateMarker), async (client, token) =>
@@ -205,6 +383,10 @@ public class NativeMcpServerTests
             Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
             Error(await client.CallToolAsync("list_maps", cancellationToken: token));
             Error(await client.CallToolAsync("get_encounter", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_token", TokenArguments(), cancellationToken: token));
+            Error(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token));
+            Error(await client.CallToolAsync("inspect_token_macro", MacroArguments(), cancellationToken: token));
         });
     }
 
@@ -224,6 +406,10 @@ public class NativeMcpServerTests
             Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
             Error(await client.CallToolAsync("list_maps", cancellationToken: token));
             Error(await client.CallToolAsync("get_encounter", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_token", TokenArguments(), cancellationToken: token));
+            Error(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token));
+            Error(await client.CallToolAsync("inspect_token_macro", MacroArguments(), cancellationToken: token));
         });
     }
 
@@ -280,6 +466,10 @@ public class NativeMcpServerTests
             Assert.AreEqual("Disconnected", status.GetProperty("state").GetString());
             Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
             Error(await client.CallToolAsync("get_encounter", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_token", TokenArguments(), cancellationToken: token));
+            Error(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token));
+            Error(await client.CallToolAsync("inspect_token_macro", MacroArguments(), cancellationToken: token));
             Assert.AreEqual(1, Volatile.Read(ref starts));
         });
     }
@@ -308,6 +498,10 @@ public class NativeMcpServerTests
             Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
             Error(await client.CallToolAsync("list_maps", cancellationToken: token));
             Error(await client.CallToolAsync("get_encounter", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_token", TokenArguments(), cancellationToken: token));
+            Error(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token));
+            Error(await client.CallToolAsync("inspect_token_macro", MacroArguments(), cancellationToken: token));
         });
     }
 }
