@@ -14,6 +14,7 @@ Established behaviour and limitations for MapTool 1.18.9. See [supported version
 - [Persistent native adapter IPC (7.2d)](#persistent-native-adapter-ipc-72d)
 - [Native campaign event synchronization (7.2e)](#native-campaign-event-synchronization-72e)
 - [Native encounter activity IPC (MVP 1C)](#native-encounter-activity-ipc-mvp-1c)
+- [Native spatial queries IPC (MVP 1D)](#native-spatial-queries-ipc-mvp-1d)
 - [Native selection IPC (7.2f)](#native-selection-ipc-72f)
 - [Passive game data](#passive-game-data)
 - [Native macro enumeration IPC (7.2g.1)](#native-macro-enumeration-ipc-72g1)
@@ -174,7 +175,7 @@ updates are rejected before any field is changed. Unknown operations retain
 their numeric identifier. Other unsupported message types continue to produce
 the general cache warning.
 
-Deferred operations include footprint, mask topology, image and portrait
+Deferred legacy C# cache operations include footprint, mask topology, image and portrait
 assets, layout, Z-order, flips, labels, GM and speech names, notes, opacity,
 halo colour, and attached light source changes. Full map/token
 replacements and authoritative inspection can refresh these stored attributes.
@@ -1107,7 +1108,7 @@ Example asynchronous event:
 ```
 
 The native IPC dispatch index includes the MVP 1A observer, MVP 1B creature
-inspection and MVP 1C encounter activity queries.
+inspection, MVP 1C encounter activity and MVP 1D spatial queries.
 
 | Request | IPC parameters |
 | --- | --- |
@@ -1118,6 +1119,12 @@ inspection and MVP 1C encounter activity queries.
 | `list_tokens`, `get_initiative` | mapId |
 | `get_token` | mapId, tokenId |
 | `get_token_details` | mapId, tokenId, optional properties array |
+| `get_map_geometry` | mapId |
+| `get_token_footprint` | mapId, tokenId |
+| `get_distance` | mapId, from, to, optional metric |
+| `find_tokens_in_area` | mapId, origin and radius with optional metric, or rectangle, optional layer, visible, limit, includeDetails |
+| `check_movement_segment` | mapId, from, to, optional mode |
+| `get_vision_context` | mapId, optional tokenId, optional point |
 | `list_token_macros` | mapId, tokenId |
 | `inspect_token_macro` | mapId, tokenId, index, id, optional includeSource |
 | `get_current_map`, `get_selected_tokens`, `clear_selection` | none |
@@ -1141,6 +1148,8 @@ The MCP `get_token` calls the internal `get_token_details` query. The existing
 console `get_token` continues to call IPC `get_token` for all stored properties.
 MVP 1C exposes `get_recent_activity` and adds `activityCursor` to the
 encounter result.
+MVP 1D exposes the [spatial queries](#native-spatial-queries-ipc-mvp-1d)
+with compact native response projections.
 MCP consumers receive tool results, never the unsolicited native event stream.
 
 `NativeAdapter.encounter` looks up the exact map ID and reads the initiative
@@ -1311,6 +1320,183 @@ update, initiative list and indexed initiative updates handled by
 actor attribution or framework interpretation. Absence of an observation
 cannot establish that no change occurred, and locally assigned timestamps and
 sequences supply no protection against lost or duplicated native updates.
+
+## Native spatial queries IPC (MVP 1D)
+
+The native Java adapter reads the synchronized local GM model on the EDT for
+each query. It requires a connected transport and a reconciled, exact map ID.
+Token identifiers resolve only in that map. Every result identifies the campaign
+and map. The tools do not fetch board or token images, change selection, evaluate
+macros or mutate campaign state. The GM perspective can disclose hidden tokens
+and geometry. Layer and visibility filters are data filters. Native spatial
+queries have offline evidence and await live verification. Separate queries have
+no shared server revision or authoritative freshness guarantee.
+
+### Map geometry and footprint
+
+`get_map_geometry` returns `coordinateSpace: zone_pixels`, native grid type,
+size, offsets, units per cell, cell dimensions and occupied-cell support. The board
+position and image presence describe stored metadata. `mapDimensions.status` is
+`unbounded`, with stored width and height retained for reference. Cell dimensions
+are nullable for gridless geometry, and unavailable scale is nullable.
+
+`get_token_footprint` returns the stored token position and dimensions, snap-to-grid
+and snap-to-scale flags, native footprint name and scale when available, and zone-pixel
+`footprintBounds` plus its status. `occupiedCells` returns its own status, total
+count, bounds in zone pixels, truncation flag and up to 256 cells ordered by grid
+X then Y. The cells themselves are grid coordinates. Occupied-cell support covers
+square, horizontal hex and vertical hex grids with valid geometry and both snap
+flags. Freely positioned or freely sized tokens report `unsnapped`. Gridless tokens
+report `gridless` for occupied cells but may have valid bounds. Isometric and
+unrecognized grids report `unsupported_grid`. Invalid native dimensions or
+coordinate arithmetic produce `invalid_geometry` when geometry cannot be established.
+Unavailable bounds and counts are null, with an empty cell list when occupancy
+is unavailable.
+
+`NativeSpatial` uses the pinned native `Token.getFootprint`,
+[`Token.getOccupiedCells`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java),
+[`TokenFootprint.getOccupiedCells`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/TokenFootprint.java)
+and [`Grid`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Grid.java)
+conversion and cell bounds. It checks geometry and arithmetic before using native
+calculations.
+
+### Distance and area searches
+
+All endpoints have exactly one of the shapes `{"tokenId":"<token>"}`,
+`{"x":100,"y":200}` or `{"cellX":2,"cellY":4}`. Coordinates are integers from
+−1,000,000 through +1,000,000. Zone-pixel points convert to native cells for the
+`grid` metric. Explicit cell endpoints convert to cell centers for geometric metrics.
+
+`get_distance` returns both endpoint identities, `metric`, `status`, `gridType`,
+`gridMetric`, `unitsPerCell`, `cells` and `distance`. The supported metrics are
+
+- `grid` (default) measures the minimum native `Grid.cellDistance` over the occupied
+  cell pairs, multiplied by units per cell. Square grids use the current server
+  movement metric. Hex grids use their native metric. The `cells` value is available
+  only for this measurement. Unsnapped and gridless token occupancy is unavailable.
+- `center` measures Euclidean separation between points or footprint-bound centers.
+- `bounds` measures the minimum Euclidean gap between points or the token footprint
+  rectangles, including zero for touching or overlapping bounds.
+
+Geometric distances convert pixels using pixels / grid size × units per cell.
+The calculations yield geometric separation, with no terrain, fog or path search.
+Unavailable measurements have a null `distance`. Additional statuses include
+`missing_policy`, `invalid_scale` and `work_limit`.
+
+`find_tokens_in_area` accepts either `origin` and finite nonnegative `radius` in
+map units, with optional metric, or a `rectangle` with integer `x`, `y`, `width`
+and `height` in zone pixels. Rectangle dimensions range from 1 through 1,000,000.
+Rectangle queries match token footprint bounds including boundary contact. Radius
+queries include exact-radius matches, exclude the origin token and sort by distance
+then ID. Rectangles sort by ID and return null distance. Both accept an optional
+native layer (`TOKEN`, `GM`, `OBJECT`, `BACKGROUND`) and Boolean `visible` filter.
+The `limit` defaults to 20 and ranges from 1 to 50. Results contain ID, name
+(at most 256 Unicode code points) and distance. `includeDetails: true` adds stored
+position, layer and visibility. Results distinguish total `matched`, candidates with
+unavailable geometry and `truncated`. At most 4,096 candidate tokens and 262,144
+cell-pair evaluations are allowed per query. Work-limit exhaustion yields an
+unavailable result without partial matches.
+
+### Movement segment contacts
+
+`check_movement_segment` accepts the same endpoint forms and an optional `mode`.
+`line` (default) connects endpoint centers or points. `sweep` requires a token
+source and builds the convex hull of its footprint bounding rectangle translated
+from source center to destination center. The conservative rectangle may overstate
+contacts for irregular or rotated footprints. Zero-length segments check the point
+or stationary source rectangle. Both modes include boundary contacts and exclude
+source-token mask topology, identified by `excludedTokenId`. The segment does not
+establish token collision, terrain cost, movement permissions, fog or perception.
+
+An available result includes the resolved `start`, `end`, `geometryBounds`,
+`vblBlocksMovement` and Boolean `blocked`. Contact with MBL or a wall whose native
+movement modifier is `ForceBoth` sets `blocked`. Other mask types block only when
+the current server policy enables VBL movement blocking. Disabled wall contacts and
+nonblocking mask contacts remain visible. Mask results identify the contacted type
+and blocking status. Wall results identify endpoint IDs and coordinates, native
+direction, and movement, sight, light and aura modifiers. Terrain hints contain
+token ID and native `ADD`, `MULTIPLY`, `BLOCK` or `FREE` operation, with value only
+for numeric modifiers. The hints concern intersection with bounding rectangles.
+They do not resolve terrain immunity or apply movement rules.
+
+Wall contacts and terrain hints report totals and truncation with up to 64 entries
+each. Blocking wall contacts are ordered before nonblocking contacts, then by
+endpoint IDs. The query checks at most 4,096 tokens, 4,096 walls and 16,384 native mask path
+segments, including transformation, flattening and union preflight. A separate
+budget of 32,768 potential cross-area edge pairs is charged before native union. Invalid or
+collapsed geometry yields `invalid_geometry`. Missing policy, unsupported geometry
+and exhausted work can also make the result unavailable, with null `blocked`.
+
+`NativeTopology` uses the native model's wall graph and transformed token masks,
+`GeometryUtil.union`, `MaskTopology.createFromLegacy`, and JTS intersections.
+Native shallow token clones keep scalar normalization of unknown token shapes
+detached from the synchronized token during topology and terrain inspection.
+The pinned [`MovementBlockingTopology`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/vbl/MovementBlockingTopology.java#L49-L92)
+and [`AbstractAStarWalker`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/walker/astar/AbstractAStarWalker.java#L218-L239)
+establish native movement wall and mask selection. The segment query uses a direct
+GM geometry check. Desktop movement parity remains unverified.
+
+### Vision context and geometric point samples
+
+`get_vision_context` accepts `mapId`, optional `tokenId` and optional `point`
+with integer zone-pixel `x` and `y` in the same coordinate range as distance
+queries. With only the map ID, it returns vision mode (`OFF`, `DAY`, `NIGHT`),
+vision range, units per cell, fog presence, lighting style and the individual fog
+and view policy flags (nullable when policy is absent).
+
+`globalFog` summarizes the stored global exposure area. A token ID adds stored
+visibility flags, layer, sight configuration, `historicalFog`, `attachedLights`
+and `sightSample`. The native sight resolver uses the campaign default for a null
+sight name, with an unresolved non-null name yielding null sight metadata. Token
+historical fog uses the existing exposed-area entry without creating history.
+When a point is supplied, each available fog result has `containsPoint` based on
+native area membership. Without a point it reports `empty` with null membership.
+Missing history reports `missing_history`. Invalid geometry and over-budget paths
+report `invalid_geometry` and `work_limit` with null membership and null `empty`.
+These fields describe stored exposure history independently of current sight.
+
+`attachedLights` lists up to 32 references, with total count, truncation and
+status. Resolved entries contain the native name, type, maximum range, darkness
+presence, scale-with-token and ignores-VBL flags. A missing definition reports
+`missing_reference`, invalid component geometry reports `invalid_geometry`, and
+oversized component lists report `work_limit`. Lookup follows native token-local
+definitions first, then the campaign catalogue. Caps include 64 components per
+light, 256 categories, 4,096 definitions, and 256 Unicode code points for names.
+The native campaign sight and lighting accessors can still make a full catalogue
+copy before these caps apply. The limits therefore provide no guarantee on total
+allocation.
+
+With both token and point supplied, `sightSample` measures direct geometric sight
+membership within the native sight shape under current masks and walls. Native
+`FogUtil.calculateVisionCenter`, `SightType.getVisionShape`, `NodedTopology.prepare`
+and `FogUtil.calculateVisibility` follow the topology-only path of pinned
+[`ZoneView.getTokenVisibleArea`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/ZoneView.java).
+See also pinned [`FogUtil`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/FogUtil.java),
+[`SightType`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/SightType.java),
+[`NodedTopology`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/vbl/NodedTopology.java)
+and [`Campaign`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Campaign.java).
+The source token's own mask participates in sight topology. The native solver is
+bounded by path and union budgets, 4,096 tokens, 512 noding segments and a
+1,000,000-pixel vision geometry range. Native empty visibility is ambiguous because
+the solver also returns empty on caught failure. The query reports
+`empty_or_indeterminate` and null membership for that case.
+
+The sample can be `available` with Boolean membership, or return null membership
+with `not_requested`, `vision_off`, `no_sight`, `missing_sight`, `unsupported_grid`,
+`unsupported_shape` (native `GRID` sight), `invalid_scale`, `invalid_geometry`,
+`work_limit` or `empty_or_indeterminate`. `center` is returned when resolved.
+Current illumination, lighting and darkness composition, player-view permissions,
+individual fog composition, perception and desktop parity remain deferred.
+
+### Deferred route and movement cost
+
+`AbstractAStarWalker` in the pinned runtime dereferences the desktop frame at line
+218 before checking the renderer. It also depends on renderer view, server policy,
+fog and desktop debug-label removal. A route calculation requires explicit view
+inputs, bounded work, cancellation and desktop parity. A geometric distance or a
+segment with no topology contact cannot establish actual movement cost or route
+legality. See the [reuse assessment](REUSE-ASSESSMENT.md#native-capability-register)
+for the native A* adaptation decision.
 
 ## Native selection IPC (7.2f)
 

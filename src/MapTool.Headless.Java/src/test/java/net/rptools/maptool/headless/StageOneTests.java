@@ -46,7 +46,7 @@ public final class StageOneTests {
         var outbound = new java.util.concurrent.atomic.AtomicInteger();
         var client = new MapToolClient(player, connection) {
             @Override public net.rptools.maptool.server.ServerCommand getServerCommand() {
-                if (args.length == 0 || !List.of("game-data", "creature").contains(args[0]))
+                if (args.length == 0 || !List.of("game-data", "creature", "spatial", "distances", "obstruction", "vision").contains(args[0]))
                     return super.getServerCommand();
                 return (net.rptools.maptool.server.ServerCommand) java.lang.reflect.Proxy.newProxyInstance(
                         net.rptools.maptool.server.ServerCommand.class.getClassLoader(),
@@ -122,6 +122,26 @@ public final class StageOneTests {
                 creatureTests(client);
                 check(outbound.get() == 0, "no outbound creature inspection commands");
                 System.out.println("PASS native creature inspection");
+            }
+            else if (args[0].equals("spatial")) {
+                NativeSpatialTests.run(client);
+                check(outbound.get() == 0, "no outbound spatial inspection commands");
+                System.out.println("PASS native spatial inspection");
+            }
+            else if (args[0].equals("distances")) {
+                NativeDistancesTests.run(client);
+                check(outbound.get() == 0, "no outbound distance or area inspection commands");
+                System.out.println("PASS native distance and area inspection");
+            }
+            else if (args[0].equals("obstruction")) {
+                NativeObstructionTests.run(client);
+                check(outbound.get() == 0, "no outbound obstruction inspection commands");
+                System.out.println("PASS native segment obstruction inspection");
+            }
+            else if (args[0].equals("vision")) {
+                NativeVisionTests.run(client);
+                check(outbound.get() == 0, "no outbound vision inspection commands");
+                System.out.println("PASS native vision and historical fog inspection");
             }
             else if (args[0].equals("game-data")) {
                 gameDataTests(client);

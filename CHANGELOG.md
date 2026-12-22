@@ -1,5 +1,40 @@
 # Milestone history and validation
 
+## MVP 1D — Read-only spatial inspection
+
+Offline development on MapTool 1.18.9. The GM observer can inspect native
+zone coordinates, grid metadata, footprint bounds and occupied cells. It can
+measure closest-cell, centre and bounds distances and search a radius or
+rectangle. Map dimensions are stored metadata on an unbounded canvas.
+The MCP JVM and spatial fixtures use two of MapTool's standard module
+openings for the bundled footprint tables on Java 21. The native overlay
+is unchanged.
+
+Synthetic checks covered square, hexagonal, gridless, free-size and
+unsupported grids, offsets, native movement metrics, filters, limits,
+missing policy, invalid scale and preservation. Review led to checking
+the map token count before copying candidates and rejecting out-of-radius
+or self matches at the MCP boundary.
+
+Segment checks report mask and wall contacts under the current movement
+policy, plus terrain hints. Review found that crossing mask strips could
+expand during union and that native rendering could normalize an unknown
+token shape. The implementation now budgets potential intersections before
+union and transforms a detached token. Both cases have regression fixtures.
+
+Vision inspection separates stored fog, attached light metadata and a
+geometric sight sample. An empty native visibility result can indicate a
+solver failure and remains indeterminate. Native A* route cost needs the
+desktop renderer. The complete illuminated view depends on native view
+state, ownership and listener lifetime. Both remain deferred.
+
+The locked restore and Release build passed with zero build warnings or
+errors. All 16 focused MCP tests and all 424 .NET regression tests passed.
+The pinned Java build and four targeted spatial scenarios passed, followed
+by all 58 top-level offline scenarios. Independent review verified the
+topology fixes and sight limitations. No live observation was performed.
+See [pending owner validation](BACKLOG.md#consolidated-owner-validation-pending).
+
 ## MVP 1C — Read-only encounter awareness
 
 The [MCP observer](README.md#encounter-awareness-mvp-1c) now returns an

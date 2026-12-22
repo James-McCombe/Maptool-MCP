@@ -54,7 +54,7 @@ $native = @{
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestHarness
 # Offline focused Increment 6B.2A exporter and restricted launcher tests
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestLauncher
-# Offline integrated suite (54 top-level processes)
+# Offline integrated suite, including spatial, distances, obstruction and vision scenarios
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
 ```
 
@@ -223,6 +223,24 @@ The native adapter retains up to 128 observations per map, gathered on the
 EDT independently of queries. Its history and cursors are session-local.
 See [activity IPC](../../docs/PROTOCOL.md#native-encounter-activity-ipc-mvp-1c)
 for event fields, paging and reset behavior.
+[MVP 1D spatial queries](../../README.md#spatial-queries-mvp-1d) use native
+grid and footprint geometry, distance and area measurements, bounded
+movement-segment topology contacts, and GM vision context through MCP. They have offline fixture
+coverage and await live verification. The `--mcp` launcher and the integrated
+`-Action Test` runner's `spatial`, `distances`, `obstruction` and `vision` JVM scenarios
+add the two stock desktop JVM options needed for XStream to deserialize the
+pinned native footprint table on JDK 21.
+
+```text
+--add-opens=java.base/java.util=ALL-UNNAMED
+--add-opens=java.desktop/java.awt=ALL-UNNAMED
+```
+
+The options are scoped to those launches. The ordinary console, StageOne and
+other test scenarios retain their existing JVM flags. See the
+[spatial IPC contract](../../docs/PROTOCOL.md#native-spatial-queries-ipc-mvp-1d)
+for status values, bounds and limitations. Native A* routes and actual movement
+cost remain deferred.
 The console waits up to two minutes for native readiness, uses 30-second
 request deadlines and a ten-second shutdown request deadline.
 Use `get_current_map`, `set_current_map <mapId>`, `get_selected_tokens`,

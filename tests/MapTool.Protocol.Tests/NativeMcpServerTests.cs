@@ -12,7 +12,7 @@ using ModelContextProtocol.Protocol;
 namespace MapTool.Protocol.Tests;
 
 [TestClass]
-public class NativeMcpServerTests
+public partial class NativeMcpServerTests
 {
     private const string PrivateMarker = "fixture-private-diagnostic";
 
@@ -94,7 +94,8 @@ public class NativeMcpServerTests
         {
             var tools = await client.ListToolsAsync(cancellationToken: token);
             CollectionAssert.AreEquivalent(new[] { "get_status", "list_maps", "get_encounter", "list_tokens", "get_token",
-                "list_token_macros", "inspect_token_macro", "get_recent_activity" },
+                "list_token_macros", "inspect_token_macro", "get_recent_activity", "get_map_geometry", "get_token_footprint",
+                "get_distance", "find_tokens_in_area", "check_movement_segment", "get_vision_context" },
                 tools.Select(tool => tool.Name).ToArray());
             foreach (var tool in tools)
             {
@@ -104,6 +105,31 @@ public class NativeMcpServerTests
             var schema = tools.Single(tool => tool.Name == "get_encounter").JsonSchema;
             Assert.AreEqual("mapId", schema.GetProperty("required")[0].GetString());
             Assert.AreEqual("string", schema.GetProperty("properties").GetProperty("mapId").GetProperty("type").GetString());
+            var geometrySchema = tools.Single(tool => tool.Name == "get_map_geometry").JsonSchema;
+            var footprintSchema = tools.Single(tool => tool.Name == "get_token_footprint").JsonSchema;
+            Assert.AreEqual("mapId", geometrySchema.GetProperty("required")[0].GetString());
+            CollectionAssert.AreEquivalent(new[] { "mapId", "tokenId" },
+                footprintSchema.GetProperty("required").EnumerateArray().Select(item => item.GetString()).ToArray());
+            foreach (var toolSchema in new[] { geometrySchema, footprintSchema })
+                foreach (var argument in toolSchema.GetProperty("properties").EnumerateObject())
+                    Assert.AreEqual("string", argument.Value.GetProperty("type").GetString());
+            Error(await client.CallToolAsync("get_map_geometry", cancellationToken: token));
+            Error(await client.CallToolAsync("get_map_geometry", MapArgument(" "), cancellationToken: token));
+            Error(await client.CallToolAsync("get_map_geometry", TokenArguments(), cancellationToken: token));
+            Error(await client.CallToolAsync("get_token_footprint", MapArgument("map-fixture"), cancellationToken: token));
+            foreach (var invalid in new object?[] { "", " ", null, 1, true })
+            {
+                Error(await client.CallToolAsync("get_map_geometry", new Dictionary<string, object?> { ["mapId"] = invalid }, cancellationToken: token));
+                foreach (var field in new[] { "mapId", "tokenId" })
+                {
+                    var args = TokenArguments();
+                    args[field] = invalid;
+                    Error(await client.CallToolAsync("get_token_footprint", args, cancellationToken: token));
+                }
+            }
+            var footprintExtra = TokenArguments();
+            footprintExtra["operation"] = "shutdown";
+            Error(await client.CallToolAsync("get_token_footprint", footprintExtra, cancellationToken: token));
             var detailsSchema = tools.Single(tool => tool.Name == "get_token").JsonSchema;
             CollectionAssert.AreEquivalent(new[] { "mapId", "tokenId" },
                 detailsSchema.GetProperty("required").EnumerateArray().Select(item => item.GetString()).ToArray());
@@ -471,6 +497,8 @@ public class NativeMcpServerTests
             Error(await client.CallToolAsync("get_encounter", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("get_recent_activity", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_map_geometry", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_token_footprint", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("get_token", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("inspect_token_macro", MacroArguments(), cancellationToken: token));
@@ -495,6 +523,8 @@ public class NativeMcpServerTests
             Error(await client.CallToolAsync("get_encounter", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("get_recent_activity", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_map_geometry", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_token_footprint", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("get_token", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("inspect_token_macro", MacroArguments(), cancellationToken: token));
@@ -556,6 +586,8 @@ public class NativeMcpServerTests
             Error(await client.CallToolAsync("get_encounter", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("get_recent_activity", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_map_geometry", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_token_footprint", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("get_token", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("inspect_token_macro", MacroArguments(), cancellationToken: token));
@@ -589,6 +621,8 @@ public class NativeMcpServerTests
             Error(await client.CallToolAsync("get_encounter", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("get_recent_activity", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_map_geometry", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_token_footprint", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("get_token", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("inspect_token_macro", MacroArguments(), cancellationToken: token));

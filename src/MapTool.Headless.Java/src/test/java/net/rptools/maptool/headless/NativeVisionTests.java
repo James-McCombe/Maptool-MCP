@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package net.rptools.maptool.headless;
+
+import com.google.gson.*;
+import com.google.protobuf.StringValue;
+import java.awt.EventQueue;
+import java.awt.Rectangle;
+import java.awt.geom.Area;
+import java.awt.geom.Path2D;
+import java.awt.geom.Point2D;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import net.rptools.maptool.client.MapToolClient;
+import net.rptools.maptool.model.*;
+import net.rptools.maptool.model.player.Player;
+import net.rptools.maptool.server.ServerPolicy;
+import static net.rptools.maptool.headless.NativeSpatialTests.*;
+
+final class NativeVisionTests {
+    private static final Gson GSON = new GsonBuilder().serializeNulls().create();
+
+    static void run(MapToolClient client) throws Exception {
+        EventQueue.invokeAndWait(() -> {
+            var campaign = new Campaign();
+            var properties = campaign.getCampaignProperties();
+            var glow = lightSource("Fixture glow", LightSource.Type.NORMAL, false, false,
+                    List.of(light(15, 100), light(25, -50)));
+            var localAura = lightSource("Fixture aura", LightSource.Type.AURA, true, true, List.of(light(7, 80)));
+            var invalidLight = lightSource("Invalid radius", LightSource.Type.NORMAL, false, false, List.of(light(Double.NaN, 100)));
+            var tooManyComponents = lightSource("Wide light", LightSource.Type.NORMAL, false, true,
+                    Collections.nCopies(65, light(1, 50)));
+            var missingId = new GUID();
+            var catalog = new CategorizedLights();
+            for (var source : List.of(glow, invalidLight, tooManyComponents)) catalog.addToCategory("Fixture", source);
+            properties.setLightSources(catalog);
+            var personal = LightSource.createPersonal(false, false, List.of(light(5, 80)));
+            var types = new Sights();
+            types.add(new SightType("Fixture Circle", 10, 1, ShapeType.CIRCLE, 0, 0, 0, false, personal));
+            types.add(new SightType("Fixture Grid", 10, 1, ShapeType.GRID, 0, 0, 0, true, null));
+            types.add(new SightType("Invalid range", Float.NaN, 1, ShapeType.CIRCLE, 0, 0, 0, false, null));
+            types.add(new SightType("Large range", 100_000, 1, ShapeType.CIRCLE, 0, 0, 0, false, null));
+            types.add(new SightType("Zero range", 0, 1, ShapeType.CIRCLE, 0, 0, 0, false, null));
+            properties.setSightTypes(types);
+            campaign.replaceCampaignProperties(CampaignProperties.fromDto(properties.toDto().toBuilder()
+                    .setDefaultSightType(StringValue.of("Fixture Circle")).build()));
+
+            var square = zone(campaign, new SquareGrid());
+            square.setVisionType(Zone.VisionType.NIGHT);
+            square.setLightingStyle(Zone.LightingStyle.ENVIRONMENTAL);
+            square.setTokenVisionDistance(30);
+            square.setHasFog(true);
+            square.getExposedArea().add(area(85, 0, 60, 50));
+            var viewer = sightToken(square, "Fixture Circle");
+            viewer.setLayer(Zone.Layer.GM);
+            viewer.setVisible(false);
+            viewer.setVisibleOnlyToOwner(true);
+            viewer.setIsAlwaysVisible(true);
+            viewer.setExposedAreaGUID(new GUID());
+            square.setExposedAreaMetaData(viewer.getExposedAreaGUID(), new ExposedAreaMetaData(area(-50, 0, 40, 40)));
+            viewer.addUniqueLightSource(localAura);
+            for (GUID id : List.of(glow.getId(), localAura.getId(), missingId, invalidLight.getId(), tooManyComponents.getId()))
+                viewer.addLightSource(id);
+            square.getWalls().string(new Point2D.Double(80, -200), builder -> builder.push(new Point2D.Double(80, 200)));
+
+            var noHistory = sightToken(square, "Fixture Circle");
+            noHistory.setExposedAreaGUID(new GUID());
+            var emptyHistory = sightToken(square, "Fixture Circle");
+            emptyHistory.setExposedAreaGUID(new GUID());
+            square.setExposedAreaMetaData(emptyHistory.getExposedAreaGUID(), new ExposedAreaMetaData(new Area()));
+            var defaultSight = sightToken(square, null);
+            var noSight = sightToken(square, "Fixture Circle");
+            noSight.setHasSight(false);
+            var missingSight = sightToken(square, "Unknown sight");
+            var gridSight = sightToken(square, "Fixture Grid");
+            var invalidSight = sightToken(square, "Invalid range");
+            var largeSight = sightToken(square, "Large range");
+            var attachments = sightToken(square, "Fixture Circle");
+            for (int i = 0; i < 33; i++) attachments.addLightSource(new GUID());
+
+            var day = zone(campaign, new SquareGrid());
+            day.setVisionType(Zone.VisionType.DAY);
+            var dayViewer = sightToken(day, "Fixture Circle");
+            day.updateMaskTopology(area(75, -200, 5, 400), false, Zone.TopologyType.WALL_VBL);
+            var off = zone(campaign, new SquareGrid());
+            var offViewer = sightToken(off, "Fixture Circle");
+            var iso = zone(campaign, new IsometricGrid());
+            iso.setVisionType(Zone.VisionType.DAY);
+            var isoViewer = sightToken(iso, "Fixture Circle");
+            var invalidScale = zone(campaign, new SquareGrid());
+            invalidScale.setVisionType(Zone.VisionType.DAY);
+            invalidScale.setUnitsPerCell(0);
+            var scaleViewer = sightToken(invalidScale, "Fixture Circle");
+            var gridless = zone(campaign, new GridlessGrid());
+            gridless.setVisionType(Zone.VisionType.DAY);
+            var gridlessViewer = sightToken(gridless, "Fixture Circle");
+            gridlessViewer.setSnapToGrid(false);
+            gridlessViewer.setSnapToScale(false);
+            var noVisionArea = zone(campaign, new SquareGrid());
+            noVisionArea.setVisionType(Zone.VisionType.DAY);
+            noVisionArea.setTokenVisionDistance(0);
+            var zeroViewer = sightToken(noVisionArea, "Zero range");
+            var complexFog = zone(campaign, new SquareGrid());
+            var fogPath = new Path2D.Double();
+            for (int i = 0; i < 3300; i++) {
+                fogPath.append(new Rectangle((i % 100) * 4, (i / 100) * 4, 1, 1), false);
+            }
+            var fogArea = new Area(fogPath);
+            complexFog.getExposedArea().add(fogArea);
+            var fogViewer = sightToken(complexFog, "Fixture Circle");
+            fogViewer.setExposedAreaGUID(new GUID());
+            complexFog.setExposedAreaMetaData(fogViewer.getExposedAreaGUID(), new ExposedAreaMetaData(fogArea));
+            var complex = zone(campaign, new SquareGrid());
+            complex.setVisionType(Zone.VisionType.DAY);
+            var complexViewer = sightToken(complex, "Fixture Circle");
+            for (int i = 0; i < 513; i++) {
+                final int x = 1000 + i * 2;
+                complex.getWalls().string(new Point2D.Double(x, 0), builder -> builder.push(new Point2D.Double(x, 10)));
+            }
+
+            client.setCampaign(campaign);
+            client.getPlayer().setRole(Player.Role.GM);
+            var policy = new ServerPolicy();
+            policy.setUseIndividualFOW(true);
+            policy.setUseIndividualViews(false);
+            client.setServerPolicy(policy);
+            NativeAdapter.execute(client, "set_current_map", query(day, null, null));
+            var selection = query(day, null, null);
+            selection.add("tokenIds", GSON.toJsonTree(List.of(dayViewer.getId().toString())));
+            NativeAdapter.execute(client, "select_tokens", selection);
+            var baseline = campaign.toDto();
+            var baselineSelection = NativeAdapter.selection.state();
+            var historyCount = square.getExposedAreaMetaData().size();
+
+            var result = inspect(client, square, null, null);
+            equal(result, "campaignId", campaign.getId().toString());
+            equal(result, "mapId", square.getId().toString());
+            equal(result, "coordinateSpace", "zone_pixels");
+            equal(result, "visionMode", "NIGHT");
+            equal(result, "visionRange", "30");
+            equal(result, "unitsPerCell", "2.5");
+            equal(result, "hasFog", "true");
+            equal(result, "lightingStyle", "ENVIRONMENTAL");
+            equal(result, "policy", "{\"individualFog\":true,\"individualViews\":false}");
+            equal(result, "point", "null");
+            equal(result, "token", "null");
+            fog(result.getAsJsonObject("globalFog"), "available", "false", "null");
+            result = inspect(client, square, viewer, point(100, 16));
+            equal(result, "point", point(100, 16));
+            fog(result.getAsJsonObject("globalFog"), "available", "false", "true");
+            var token = result.getAsJsonObject("token");
+            equal(token, "tokenId", viewer.getId().toString());
+            equal(token, "layer", "GM");
+            equal(token, "visible", "false");
+            equal(token, "visibleOnlyToOwner", "true");
+            equal(token, "alwaysVisible", "true");
+            equal(token, "hasSight", "true");
+            equal(token, "sightType", "Fixture Circle");
+            equal(token, "sight", "{\"name\":\"Fixture Circle\",\"shape\":\"CIRCLE\",\"distance\":10,\"width\":0,"
+                    + "\"arc\":0,\"offset\":0,\"multiplier\":1,\"scaleWithToken\":false,\"personalLight\":true}");
+            fog(token.getAsJsonObject("historicalFog"), "available", "false", "false");
+            sample(token, "available", "false");
+            equal(token.getAsJsonObject("sightSample"), "center", point(32, 16));
+
+            var lights = token.getAsJsonObject("attachedLights");
+            equal(lights, "status", "available");
+            equal(lights, "count", "5");
+            equal(lights, "truncated", "false");
+            var resolved = attached(lights, glow.getId());
+            equal(resolved, "status", "available");
+            equal(resolved, "name", "Fixture glow");
+            equal(resolved, "type", "NORMAL");
+            equal(resolved, "range", "25");
+            equal(resolved, "hasDarkness", "true");
+            equal(resolved, "scaleWithToken", "false");
+            equal(resolved, "ignoresVbl", "false");
+            resolved = attached(lights, localAura.getId());
+            equal(resolved, "status", "available");
+            equal(resolved, "type", "AURA");
+            equal(resolved, "range", "7");
+            equal(resolved, "hasDarkness", "false");
+            equal(resolved, "scaleWithToken", "true");
+            equal(resolved, "ignoresVbl", "true");
+            resolved = attached(lights, missingId);
+            equal(resolved, "status", "missing_reference");
+            for (var field : List.of("name", "type", "range", "hasDarkness", "scaleWithToken", "ignoresVbl")) equal(resolved, field, "null");
+            resolved = attached(lights, invalidLight.getId());
+            equal(resolved, "status", "invalid_geometry");
+            equal(resolved, "range", "null");
+            resolved = attached(lights, tooManyComponents.getId());
+            equal(resolved, "status", "work_limit");
+            equal(resolved, "range", "null");
+
+            result = inspect(client, square, viewer, point(-30, 16));
+            fog(result.getAsJsonObject("globalFog"), "available", "false", "false");
+            token = result.getAsJsonObject("token");
+            fog(token.getAsJsonObject("historicalFog"), "available", "false", "true");
+            sample(token, "available", "true");
+            sample(inspect(client, square, viewer, point(-300, 16)).getAsJsonObject("token"), "available", "false");
+            token = inspect(client, square, viewer, null).getAsJsonObject("token");
+            fog(token.getAsJsonObject("historicalFog"), "available", "false", "null");
+            sample(token, "not_requested", "null");
+            equal(token.getAsJsonObject("sightSample"), "center", "null");
+
+            token = inspect(client, square, noHistory, point(0, 0)).getAsJsonObject("token");
+            fog(token.getAsJsonObject("historicalFog"), "missing_history", "null", "null");
+            token = inspect(client, square, emptyHistory, point(0, 0)).getAsJsonObject("token");
+            fog(token.getAsJsonObject("historicalFog"), "available", "true", "false");
+            token = inspect(client, square, defaultSight, point(-30, 16)).getAsJsonObject("token");
+            equal(token, "sightType", "null");
+            equal(token.getAsJsonObject("sight"), "name", "Fixture Circle");
+            sample(token, "available", "true");
+            sample(inspect(client, square, noSight, point(0, 0)).getAsJsonObject("token"), "no_sight", "null");
+            sample(inspect(client, square, missingSight, point(0, 0)).getAsJsonObject("token"), "missing_sight", "null");
+            sample(inspect(client, square, gridSight, point(0, 0)).getAsJsonObject("token"), "unsupported_shape", "null");
+            sample(inspect(client, square, invalidSight, point(0, 0)).getAsJsonObject("token"), "invalid_geometry", "null");
+            sample(inspect(client, square, largeSight, point(0, 0)).getAsJsonObject("token"), "work_limit", "null");
+            sample(inspect(client, off, offViewer, point(0, 0)).getAsJsonObject("token"), "vision_off", "null");
+            sample(inspect(client, iso, isoViewer, point(0, 0)).getAsJsonObject("token"), "unsupported_grid", "null");
+            sample(inspect(client, invalidScale, scaleViewer, point(0, 0)).getAsJsonObject("token"), "invalid_scale", "null");
+            sample(inspect(client, gridless, gridlessViewer, point(-30, 16)).getAsJsonObject("token"), "available", "true");
+            sample(inspect(client, noVisionArea, zeroViewer, point(32, 16)).getAsJsonObject("token"), "empty_or_indeterminate", "null");
+            sample(inspect(client, complex, complexViewer, point(0, 0)).getAsJsonObject("token"), "work_limit", "null");
+            result = inspect(client, complexFog, fogViewer, point(0, 0));
+            fog(result.getAsJsonObject("globalFog"), "work_limit", "null", "null");
+            fog(result.getAsJsonObject("token").getAsJsonObject("historicalFog"), "work_limit", "null", "null");
+            result = inspect(client, complexFog, fogViewer, null);
+            fog(result.getAsJsonObject("globalFog"), "available", "false", "null");
+            fog(result.getAsJsonObject("token").getAsJsonObject("historicalFog"), "available", "false", "null");
+            result = inspect(client, day, dayViewer, point(100, 16));
+            equal(result, "visionMode", "DAY");
+            equal(result, "lightingStyle", "OVERTOP");
+            equal(result, "hasFog", "false");
+            sample(result.getAsJsonObject("token"), "available", "false");
+            sample(inspect(client, day, dayViewer, point(-30, 16)).getAsJsonObject("token"), "available", "true");
+            lights = inspect(client, square, attachments, null).getAsJsonObject("token").getAsJsonObject("attachedLights");
+            equal(lights, "count", "33");
+            equal(lights, "truncated", "true");
+            check(lights.getAsJsonArray("lights").size() == 32, "attachment cap");
+            var largeCatalogCampaign = new Campaign();
+            var largeCatalogZone = zone(largeCatalogCampaign, new SquareGrid());
+            var catalogToken = sightToken(largeCatalogZone, null);
+            catalogToken.addLightSource(glow.getId());
+            var largeCatalog = new CategorizedLights();
+            for (int i = 0; i < 257; i++) largeCatalog.addToCategory("Fixture category " + i, glow);
+            var catalogProperties = largeCatalogCampaign.getCampaignProperties();
+            catalogProperties.setLightSources(largeCatalog);
+            largeCatalogCampaign.replaceCampaignProperties(catalogProperties);
+            var catalogResult = GSON.toJsonTree(NativeVision.context(client, largeCatalogCampaign, largeCatalogZone,
+                    query(largeCatalogZone, catalogToken, null))).getAsJsonObject();
+            lights = catalogResult.getAsJsonObject("token").getAsJsonObject("attachedLights");
+            equal(lights, "count", "1");
+            equal(lights, "status", "work_limit");
+            equal(lights, "truncated", "true");
+            equal(lights, "lights", "[]");
+
+            policy.setUseIndividualFOW(false);
+            policy.setUseIndividualViews(true);
+            client.setServerPolicy(policy);
+            result = inspect(client, square, viewer, point(-30, 16));
+            equal(result, "policy", "{\"individualFog\":false,\"individualViews\":true}");
+            fog(result.getAsJsonObject("token").getAsJsonObject("historicalFog"), "available", "false", "true");
+            policy.setUseIndividualFOW(true);
+            policy.setUseIndividualViews(false);
+            client.setServerPolicy(policy);
+            try {
+                var field = MapToolClient.class.getDeclaredField("serverPolicy");
+                field.setAccessible(true);
+                var saved = field.get(client);
+                try {
+                    field.set(client, null);
+                    result = inspect(client, square, null, null);
+                    equal(result, "policy", "{\"individualFog\":null,\"individualViews\":null}");
+                } finally {
+                    field.set(client, saved);
+                }
+            } catch (ReflectiveOperationException error) {
+                throw new AssertionError(error);
+            }
+            check(square.getExposedAreaMetaData().size() == historyCount, "missing token history must not be allocated");
+            check(baseline.equals(campaign.toDto()) && baselineSelection.equals(NativeAdapter.selection.state()),
+                    "vision queries preserve campaign and selection");
+            rejects(() -> inspect(client, square, dayViewer, point(0, 0)), IllegalArgumentException.class);
+            rejects(() -> inspect(client, square, viewer, "{\"x\":1000001,\"y\":0}"), IllegalArgumentException.class);
+            rejects(() -> inspect(client, square, viewer, "{\"x\":0,\"y\":0.5}"), IllegalArgumentException.class);
+            rejects(() -> inspect(client, square, viewer, "{\"x\":0,\"z\":1}"), IllegalArgumentException.class);
+            client.getPlayer().setRole(Player.Role.PLAYER);
+            rejects(() -> inspect(client, square, viewer, null), IllegalStateException.class);
+            client.getPlayer().setRole(Player.Role.GM);
+            disconnected(client, square, viewer);
+            check(StageOne.failure.get() == null, "vision queries leave passive runtime responsive");
+        });
+    }
+
+    private static Token sightToken(Zone zone, String sight) {
+        var result = token(zone, zone.getGrid() instanceof GridlessGrid ? null : "Medium", 7, -9);
+        result.setHasSight(true);
+        result.setSightType(sight);
+        return result;
+    }
+
+    private static Area area(int x, int y, int width, int height) { return new Area(new Rectangle(x, y, width, height)); }
+
+    private static Light light(double range, int lumens) {
+        return new Light(ShapeType.CIRCLE, 0, range, 0, 0, null, lumens, false, false);
+    }
+
+    private static LightSource lightSource(String name, LightSource.Type type, boolean scale, boolean ignoresVbl, List<Light> lights) {
+        return LightSource.createRegular(name, new GUID(), type, scale, ignoresVbl, lights);
+    }
+
+    private static String point(int x, int y) { return "{\"x\":" + x + ",\"y\":" + y + "}"; }
+
+    private static JsonObject query(Zone zone, Token token, String point) {
+        var result = new JsonObject();
+        result.addProperty("mapId", zone.getId().toString());
+        if (token != null) result.addProperty("tokenId", token.getId().toString());
+        if (point != null) result.add("point", JsonParser.parseString(point));
+        return result;
+    }
+
+    private static JsonObject inspect(MapToolClient client, Zone zone, Token token, String point) {
+        var result = GSON.toJsonTree(NativeAdapter.execute(client, "get_vision_context", query(zone, token, point))).getAsJsonObject();
+        check(!result.toString().contains("must not be exposed"), "vision output excludes token properties");
+        return result;
+    }
+
+    private static void fog(JsonObject result, String status, String empty, String contains) {
+        equal(result, "status", status);
+        equal(result, "empty", empty);
+        equal(result, "containsPoint", contains);
+    }
+
+    private static void sample(JsonObject token, String status, String contains) {
+        var result = token.getAsJsonObject("sightSample");
+        equal(result, "status", status);
+        equal(result, "containsPoint", contains);
+    }
+
+    private static JsonObject attached(JsonObject lights, GUID id) {
+        return lights.getAsJsonArray("lights").asList().stream().map(JsonElement::getAsJsonObject)
+                .filter(item -> item.get("id").getAsString().equals(id.toString())).findFirst().orElseThrow();
+    }
+
+    private static void disconnected(MapToolClient client, Zone zone, Token token) {
+        try {
+            var output = new java.io.StringWriter();
+            var protocol = NativeAdapter.class.getDeclaredField("protocol");
+            protocol.setAccessible(true);
+            protocol.set(null, new java.io.PrintWriter(output));
+            var respond = NativeAdapter.class.getDeclaredMethod("respond", MapToolClient.class, String.class);
+            respond.setAccessible(true);
+            respond.invoke(null, client, GSON.toJson(Map.of("id", "vision", "operation", "get_vision_context",
+                    "parameters", query(zone, token, point(100, 16)))));
+            var result = JsonParser.parseString(output.toString()).getAsJsonObject();
+            equal(result, "success", "false");
+            equal(result.getAsJsonObject("error"), "code", "state_unavailable");
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+}

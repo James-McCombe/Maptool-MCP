@@ -36,7 +36,8 @@ The natural development direction, subject to separate owner approval, is:
    followed by archive discovery, passive services and synthetic execution
    through Increment 5. General execution in 7.2 remains open.
 3. Read-only MCP observation, selective creature inspection and bounded
-   encounter activity polling (MVP 1A–1C, accepted).
+   encounter activity polling (MVP 1A–1C, accepted). Independent spatial
+   inspection (MVP 1D, offline implementation awaiting live verification and desktop parity).
 4. Macro execution and authoritative verification, following owner approval of the implementation approach.
 5. Additional focused queries and operations as requirements emerge.
 6. Capability discovery and registry.
@@ -52,8 +53,8 @@ The [reuse assessment](REUSE-ASSESSMENT.md) identifies existing native
 capabilities and opportunities to reduce implementation and maintenance work.
 An isolated upstream compatibility assessment is a prerequisite to substantial
 further native runtime development or overlay expansion. Independent read-only
-spatial queries on the current runtime are another prospective direction. Each
-requires separate owner authorization. The research records provide source and
+spatial queries have an offline implementation on the current runtime. Live
+verification and subsequent milestones require separate owner authorization. The research records provide source and
 test-design references for future decisions.
 
 The headless client implements operations and maintains the working campaign
@@ -107,23 +108,22 @@ requires separate approval.
 
 ## Spatial Awareness and Movement
 
-Future capability: develop deterministic spatial capabilities that allow AI
-clients to understand the map without relying on screenshots. These are not
-requirements for Milestone 6.2, 6.3 or 6.4 without subsequent owner approval.
+Deterministic spatial capabilities allow AI clients to understand the map without
+relying on screenshots. MVP 1D implements an offline subset. Remaining items are
+future capabilities requiring owner approval.
 
-- [ ] Grid size and distance calculations.
-- [ ] Radius and proximity queries.
+- [x] Grid size and geometric distance calculations (offline).
+- [x] Radius and proximity queries (offline).
 - [ ] Gridless movement support.
 - [ ] Game-specific diagonal movement rules.
-- [ ] Token size and occupied footprint.
+- [x] Token size and supported occupied footprint queries (offline).
 - [ ] Movement range calculations.
 - [ ] Reachability and movement options.
 - [ ] Pathfinding.
 - [ ] Terrain, topology, obstacles and movement costs.
-- [ ] Vision-blocking topology.
-- [ ] Movement-blocking topology.
+- [x] Vision-blocking and movement-blocking topology contacts (offline geometric queries).
 - [ ] Walls and doors.
-- [ ] Line of sight.
+- [ ] Full line of sight and player view (offline geometric sight point sample available).
 - [ ] Lighting and darkness.
 - [ ] Cover and concealment.
 - [ ] Reach and attack range.
@@ -134,12 +134,14 @@ Creature awareness and perception must remain distinct from GM-level spatial
 knowledge. Use deterministic calculations to identify relevant candidates;
 game-system integrations may interpret movement and perception rules.
 
-The first independent spatial opportunity is read-only occupied footprint queries,
-followed by segment obstruction checks using native grid, wall and mask geometry
-from 1.18.9. A segment result describes geometric obstruction under an explicit
-policy. Movement legality, path costs and creature knowledge remain separate
-questions. Later work could adapt native A* walkers and visibility calculations
-with explicit view inputs and desktop parity evidence. The
+The independent spatial milestone provides read-only occupied footprint queries,
+geometric distances and areas, segment obstruction checks using native grid, wall
+and mask geometry from 1.18.9, and vision context with a bounded geometric sight
+sample. A segment result describes geometric obstruction under the current native
+policy. Movement legality, path costs, illumination and creature knowledge remain
+separate questions. Later authorized work could adapt native A* walkers and full
+visibility calculations with explicit view inputs and desktop parity evidence.
+See [spatial queries](../README.md#spatial-queries-mvp-1d) for the offline scope. The
 [BurguerJohn assessment](REUSE-BURGUER.md) provides movement and door regression
 references, including footprint sweep and topology preservation cases.
 This direction also provides native primitives for prospective map, token,
@@ -314,8 +316,8 @@ process and connection boundaries are recorded in the architecture. See
 
 ## MCP Integration
 
-The accepted read-only MCP server exposes eight tools through one persistent
-native GM session. See [usage](../README.md#read-only-mcp-observer-mvp-1a).
+The accepted MVP 1A–1C read-only MCP server and offline MVP 1D spatial tools
+share one persistent native GM session. See [usage](../README.md#read-only-mcp-observer-mvp-1a).
 The list below includes both established capabilities and potential extensions.
 
 - [x] Campaign and map discovery.
@@ -323,7 +325,7 @@ The list below includes both established capabilities and potential extensions.
 - [ ] Token movement.
 - [ ] Token property modifications.
 - [ ] Initiative management.
-- [ ] Spatial queries.
+- [x] Focused spatial queries (offline implementation, pending live verification and desktop parity).
 - [x] Bounded encounter activity retrieval through cursor polling.
 - [x] Token macro discovery and inspection.
 - [ ] Approved execution using the shared persistent session.

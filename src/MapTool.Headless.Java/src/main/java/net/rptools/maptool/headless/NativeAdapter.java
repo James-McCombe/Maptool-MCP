@@ -263,6 +263,30 @@ public final class NativeAdapter {
             case "get_status" -> status(client);
             case "get_observer_status" -> observerStatus(client);
             case "get_encounter" -> encounter(client, parameters);
+            case "get_map_geometry" -> {
+                if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
+                var campaign = client.getCampaign();
+                yield NativeSpatial.mapGeometry(campaign, queryMap(campaign, parameters));
+            }
+            case "get_distance", "find_tokens_in_area" -> {
+                if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
+                var campaign = client.getCampaign();
+                var zone = queryMap(campaign, parameters);
+                yield operation.equals("get_distance") ? NativeDistances.distance(client, campaign, zone, parameters)
+                        : NativeDistances.findTokens(client, campaign, zone, parameters);
+            }
+            case "check_movement_segment" -> {
+                if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
+                var campaign = client.getCampaign();
+                var zone = queryMap(campaign, parameters);
+                yield NativeTopology.checkSegment(client, campaign, zone, parameters);
+            }
+            case "get_vision_context" -> {
+                if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
+                var campaign = client.getCampaign();
+                var zone = queryMap(campaign, parameters);
+                yield NativeVision.context(client, campaign, zone, parameters);
+            }
             case "get_recent_activity" -> {
                 if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
                 var campaign = client.getCampaign();
@@ -285,7 +309,7 @@ public final class NativeAdapter {
                         "name", t.getName(), "x", t.getX(), "y", t.getY(),
                         "visible", t.isVisible(), "layer", t.getLayer().name())).toList();
             }
-            case "get_token_details", "list_token_macros", "inspect_token_macro" -> {
+            case "get_token_details", "list_token_macros", "inspect_token_macro", "get_token_footprint" -> {
                 if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
                 var campaign = client.getCampaign();
                 var zone = queryMap(campaign, parameters);
@@ -293,6 +317,8 @@ public final class NativeAdapter {
                 var token = zone.getToken(GUID.valueOf(tokenId));
                 if (token == null || !token.getId().toString().equals(tokenId))
                     throw new IllegalArgumentException("Unknown token");
+                if (operation.equals("get_token_footprint"))
+                    yield NativeSpatial.tokenFootprint(campaign, zone, token);
                 var result = new LinkedHashMap<String, Object>();
                 result.put("campaignId", campaign.getId().toString());
                 result.put("mapId", zone.getId().toString());
@@ -337,12 +363,15 @@ public final class NativeAdapter {
             var parameters = request.getAsJsonObject("parameters");
             if (parameters == null) throw new IllegalArgumentException();
             if (Set.of("get_encounter", "get_recent_activity", "list_maps", "list_tokens", "get_token_details",
-                    "list_token_macros", "inspect_token_macro").contains(operation)
+                    "list_token_macros", "inspect_token_macro", "get_map_geometry", "get_token_footprint",
+                    "get_distance", "find_tokens_in_area", "check_movement_segment", "get_vision_context").contains(operation)
                     && !client.getConnection().isAlive())
                 throw new IllegalStateException("Native transport unavailable");
             Object result = execute(client, operation, parameters);
             var response = Map.of("id", id, "success", true, "result", result);
-            if (operation.equals("get_observer_status")) sendObserverStatus(response);
+            if (Set.of("get_observer_status", "get_map_geometry", "get_token_footprint",
+                    "get_distance", "find_tokens_in_area", "check_movement_segment", "get_vision_context").contains(operation))
+                sendObserverStatus(response);
             else send(response);
             if (operation.equals("shutdown")) StageOne.stopping.countDown();
         } catch (IllegalStateException error) {

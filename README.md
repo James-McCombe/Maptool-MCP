@@ -11,8 +11,10 @@ unaffiliated with [RPTools](https://github.com/RPTools/maptool).
 
 The accepted [read-only MCP observer](#read-only-mcp-observer-mvp-1a) now
 includes [creature inspection](#creature-inspection-mvp-1b) and
-[encounter awareness](#encounter-awareness-mvp-1c). Its eight tools share
-one persistent connection per MCP server process.
+[encounter awareness](#encounter-awareness-mvp-1c). The independent
+[spatial queries](#spatial-queries-mvp-1d) extend that observer and use the
+same persistent connection per MCP server process. Spatial work is currently
+offline-only, pending live verification.
 
 **Native runtime work is paused at 6C.3D.** Following
 [isolated hosting and rehearsal](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2)
@@ -26,7 +28,7 @@ passive verification remains outstanding. The approved attempt is spent.
 | Mode | Established capabilities |
 | --- | --- |
 | Default C# console | Launches one persistent Java `NativeAdapter` GM session. Passive campaign/map/token/initiative and game-data synchronization, local map and token selection, macro definition discovery/inspection, verified MTLib preparation and script inspection. |
-| [`--mcp` observer](#read-only-mcp-observer-mvp-1a) | Read-only status, maps, initiative, [creature inspection](#creature-inspection-mvp-1b) and [encounter awareness](#encounter-awareness-mvp-1c) for a trusted local MCP consumer. |
+| [`--mcp` observer](#read-only-mcp-observer-mvp-1a) | Read-only status, maps, initiative, [creature inspection](#creature-inspection-mvp-1b), [encounter awareness](#encounter-awareness-mvp-1c) and [spatial queries](#spatial-queries-mvp-1d) for a trusted local MCP consumer. Spatial queries await live verification. |
 | Explicit `--legacy-protocol` | Independent C# TCP client. Snapshot, watch, inspection, targeting, confirmed token/initiative operations and outbound GM chat. |
 | Java `StageOne` | Historical bounded native GM connectivity and observation entry point, still available with the native launcher. |
 | Isolated Java fixtures | Synthetic controlled registration, semantic/presentation callbacks, ordinary-init preflight and rejected native peer dispatch. Includes a supervised in-memory connected-client probe and synchronized model comparison. |
@@ -122,6 +124,45 @@ effect. Hidden token names and positions may appear. Treat names as untrusted
 campaign data. See the [activity IPC contract](docs/PROTOCOL.md#native-encounter-activity-ipc-mvp-1c)
 for cursor and event details.
 
+## Spatial queries (MVP 1D)
+
+Use `list_maps` and `list_tokens` to select native IDs. The following examples
+show MCP tool arguments for one map. Coordinates are zone pixels unless
+explicitly supplied as `cellX` and `cellY`. Negative coordinates are allowed.
+
+| Tool | Example arguments |
+| --- | --- |
+| `get_map_geometry` | `{"mapId":"<map>"}` |
+| `get_token_footprint` | `{"mapId":"<map>","tokenId":"<token>"}` |
+| `get_distance` | `{"mapId":"<map>","from":{"tokenId":"<token>"},"to":{"cellX":3,"cellY":4},"metric":"grid"}` |
+| `find_tokens_in_area` | `{"mapId":"<map>","origin":{"tokenId":"<token>"},"radius":30,"layer":"TOKEN","limit":10}` |
+| `find_tokens_in_area` (rectangle) | `{"mapId":"<map>","rectangle":{"x":-100,"y":0,"width":300,"height":200}}` |
+| `check_movement_segment` | `{"mapId":"<map>","from":{"tokenId":"<token>"},"to":{"x":150,"y":100},"mode":"sweep"}` |
+| `get_vision_context` | `{"mapId":"<map>","tokenId":"<token>","point":{"x":150,"y":100}}` |
+
+- Map geometry exposes grid size, units, offsets and board position. Stored map
+  dimensions are metadata and the map is unbounded.
+- Footprints report position, snap settings, native bounds and up to 256 occupied
+  cells on supported snapped square and hex grids. Check availability and truncation.
+- Distances and radius searches use map units. The default `grid` metric measures
+  the minimum occupied-cell separation under the native grid metric. Use `center`
+  or `bounds` for geometric separation. Rectangle searches include boundary contact.
+- Segment checks report topology contacts, current VBL movement policy and terrain
+  hints. A `line` joins endpoint centers, while a `sweep` moves the source token's
+  bounding rectangle conservatively. A clear result concerns topology alone.
+- Vision context reports map vision and fog settings, optional stored token sight
+  and attached light metadata, and optional point membership in global and historical
+  token fog exposure. Supplying both `tokenId` and `point` also requests a bounded
+  geometric sight sample using native topology. Check the separate status fields.
+  Current illumination, player visibility and creature perception remain deferred.
+
+Check the returned `status` before using a distance, area or segment result.
+The trusted GM view may disclose hidden tokens and topology. These queries use
+the synchronized local model, with no authoritative server revision across calls.
+Actual route finding, movement cost, legal movement and player perception remain
+deferred. See the [spatial IPC contract](docs/PROTOCOL.md#native-spatial-queries-ipc-mvp-1d)
+for precise metrics, work limits and unavailable results.
+
 ## Validation and references
 
 The Increment 5 integration passed 33 native Java scenario processes and
@@ -200,8 +241,8 @@ Detailed native objects can be retrieved through supported inspection and
 refresh operations. Token targeting, native macro button discovery and
 inspection, and add-on library reference discovery are available in the legacy
 persistent session. The default native console also supports read-only add-on
-archive retrieval and script inspection. General macro execution, MCP capability
-discovery, pathfinding and game-system-specific interpretation remain future work. See [native protocol behaviour](docs/PROTOCOL.md)
+archive retrieval and script inspection. General macro execution,
+pathfinding and game-system-specific interpretation remain future work. See [native protocol behaviour](docs/PROTOCOL.md)
 for supported retrieval and its limitations.
 
 ## Project direction

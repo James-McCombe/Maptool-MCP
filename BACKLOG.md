@@ -4,8 +4,8 @@ Scope, priority and implementation details remain subject to owner approval. Com
 
 ## Current checkpoint
 
-Checkpoint as of 2026-12-21. The owner has accepted the read-only MCP
-observer through MVP 1C.
+The owner has accepted the read-only MCP observer through MVP 1C.
+The [offline expansion](#read-only-mvp-expansion) awaits separate review.
 
 - [x] MVP 1A — Status, map discovery and encounter inspection through one
   persistent native GM connection.
@@ -15,7 +15,7 @@ observer through MVP 1C.
   Live observation verified two owner-performed token moves and an initiative
   turn advance in one session.
 
-The current local stdio observer exposes eight read-only tools to a trusted
+The accepted MVP 1C stdio observer exposed eight read-only tools to a trusted
 GM consumer. Activity retention is bounded and process-local. Consumers poll
 with their own cursor and refresh their view after a reported gap. See the
 [observer usage](README.md#read-only-mcp-observer-mvp-1a),
@@ -31,6 +31,48 @@ decision. The ordinary native execution gate remains closed. See
 [6C.3 validation history](CHANGELOG.md#native-runtime-increment-6c3--isolated-pf2e-validation-paused)
 and [the detailed runtime record](docs/HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition).
 Historical Milestone 6 below concerns the legacy persistent C# client.
+
+## Read-only MVP expansion
+
+The owner authorized MVP 1D–1F development and offline validation. Keep
+MapTool 1.18.9, the existing overlay, GM-only stdio session and passive
+runtime. No live observation, hosting, campaign access, compatibility
+testing, new dependencies or external code adoption is authorized here.
+
+| Increment | Scope and disposition |
+| --- | --- |
+| 1D.1–3 | Offline checks passed for geometry, occupied cells, distance, area searches and segment contacts. |
+| 1D.4 | Native route and movement cost deferred pending the desktop view dependency below. |
+| 1D.5 | Offline checks passed for historical fog, lights and geometric sight. Full illuminated and player views deferred. |
+| 1E.1 | Separate actual stored property changes from update notifications. Bound previous and current values. |
+| 1E.2–3 | Retrieve received chat as untrusted data and filter activity without consuming another reader's history. |
+| 1F | Improve tool discovery, contracts and workflows using the existing MCP interface. |
+
+Reuse the [pinned native APIs](docs/REUSE-ASSESSMENT.md#native-capability-register)
+and the existing native event and query paths. This avoids a second geometry
+engine or campaign cache. Fixture work concentrates on native edge cases,
+scope changes, incomplete information and safe MCP projections. Keep
+game-system decisions and procedural skill execution outside the observer.
+
+### Consolidated owner validation pending
+
+Separate approval is required. Use a disposable map with known geometry,
+an encounter, a wall and a light or fog example. Keep one bounded GM
+observer session throughout. No observer writes or macro execution.
+
+1. Check local discovery before connecting. Confirm one join, map identity,
+   encounter and initial cursors. Note the GM and player views separately.
+2. Compare the grid, a large token, a nearby search and a measured distance
+   with the GM display. Check a clear segment, a blocked segment and a
+   footprint that clips an obstacle. Compare stored sight, light and fog
+   with the GM settings without inferring the player's current view.
+3. With separate owner agreement on actions, observe a GM move, a known
+   stored property change and a turn advance. Compare selected before/after
+   values with fresh token reads. Compare filtered and unfiltered pages
+   from the same cursor and confirm a second reader retains its place.
+4. Compare harmless agreed test messages with both clients. Verify chat
+   audience filtering, then close the observer and check one departure,
+   no reconnects and no unexpected campaign effects.
 
 ## Reuse-first development priorities
 
@@ -61,19 +103,26 @@ or test execution. Retain MapTool 1.18.9 as the supported baseline.
 
 ### Independent read-only spatial opportunities
 
-- [ ] Prioritize occupied-cell inspection using native grid and token footprint
+- [x] Implement occupied-cell inspection using native grid and token footprint
   calculations. Cover square grids, both hex parities, offsets, negative
   coordinates, large and unsnapped tokens, gridless maps and unsupported grids.
-- [ ] Next evaluate obstruction checks for a segment using native masks,
-  walls and movement-blocking geometry. Compare swept footprints, boundary
-  contact, moving-token exclusion, door state and policy with desktop
-  behaviour. Keep results compact and map-specific, with explicit perspective,
-  uncertainty and stale-state handling. A segment result alone cannot establish
-  legal movement. See [movement cases](docs/REUSE-BURGUER.md).
-- [ ] Later assess native A* pathfinding, lighting, sight and fog calculations
+- [x] Inspect straight segments and swept footprint rectangles for native
+  mask, wall and terrain contacts. A clear segment cannot establish legal
+  movement. See [spatial queries](README.md#spatial-queries-mvp-1d).
+- [ ] Compare boundary contact, moving-token exclusion, wall changes and
+  policy with desktop behaviour in the proposed owner session. See
+  [movement cases](docs/REUSE-BURGUER.md).
+- [ ] Defer native A* routes and movement costs. In MapTool 1.18.9,
+  `AbstractAStarWalker` dereferences the absent desktop frame for its renderer,
+  obtains topology and fog from the view and schedules debug label removal.
+  A zero-length route or a straight-line distance cannot establish route cost.
+  Revisit after the separately authorized upstream compatibility assessment
   with explicit view inputs, bounded work, cancellation and desktop parity.
-  Preserve authorization and player visibility boundaries. These read-only
-  candidates can proceed separately from native execution work when approved.
+- [x] Inspect native sight configuration, attached lights, separate global
+  and token fog histories, and point samples of geometric token sight.
+- [ ] Defer the illuminated view and player visibility. Resolve the native
+  `ZoneView` listener lifetime, viewpoint, ownership and lighting workload
+  first. Compare results with the desktop using explicit view inputs.
 
 ### Future environment authoring
 

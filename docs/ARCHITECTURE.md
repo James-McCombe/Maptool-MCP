@@ -45,13 +45,15 @@ operational state needed for efficient interaction. It is not a duplicate
 database of every native object.
 
 The underlying client functionality stays independent of MCP transport.
-The C# application currently exposes eight read-only MCP tools through the
+The accepted C# read-only MCP interface includes the
 [MVP 1A observer](../README.md#read-only-mcp-observer-mvp-1a)
 for status, map discovery and encounter inspection, plus
 [MVP 1B creature inspection](../README.md#creature-inspection-mvp-1b) for token
 summaries, selected stored properties and token macro metadata, and
 [MVP 1C encounter awareness](../README.md#encounter-awareness-mvp-1c) for
-bounded activity polling. Shared consumer transport, filtered event notifications,
+bounded activity polling. [MVP 1D spatial queries](../README.md#spatial-queries-mvp-1d)
+extend the same observer with offline-only geometry, distance, topology contacts
+and vision context. Live verification and desktop parity remain pending. Shared consumer transport, filtered event notifications,
 HTTP, progressive capability discovery and procedural AI skills remain future
 proposals.
 Java resolves each inspection target against the synchronized native model.
@@ -125,6 +127,17 @@ process-local and covers only supported observed events. It provides no
 native revision, detection of every missed upstream event, or durable audit
 record. Recovery uses current synchronized model queries. See the
 [activity IPC contract](PROTOCOL.md#native-encounter-activity-ipc-mvp-1c).
+
+MVP 1D performs focused geometric queries on the native EDT under the trusted
+GM session. Java uses pinned native grid, footprint, wall, mask and sight
+calculations on the synchronized model, and C# validates and projects results.
+Bounded work and explicit unavailable statuses limit expensive or ambiguous
+geometry. The native campaign catalogue getters can allocate before query caps
+apply. Queries retain no independent spatial history or separate campaign model.
+Stored fog exposure and geometric sight are separate from current illumination,
+player visibility and creature perception. Actual movement costs and route
+legality require further authorized work. Desktop parity remains pending. See the
+[spatial query contracts](PROTOCOL.md#native-spatial-queries-ipc-mvp-1d).
 
 ### Event awareness and information delivery
 

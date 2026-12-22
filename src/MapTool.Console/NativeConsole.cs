@@ -6,7 +6,7 @@ namespace MapTool.ConsoleApp;
 
 internal static class NativeConsole
 {
-    internal static ProcessStartInfo? CreateStartInfo(string[] args, out string? error)
+    internal static ProcessStartInfo? CreateStartInfo(string[] args, out string? error, bool enableSpatialQueries = false)
     {
         // The Stage 1 launcher builds the isolated overlay before running the console.
         var root = Environment.GetEnvironmentVariable("MAPTOOL_REPO") ?? Directory.GetCurrentDirectory();
@@ -32,6 +32,13 @@ internal static class NativeConsole
         var start = new ProcessStartInfo(Path.Combine(javaHome, "bin", "java.exe"));
         var classpath = string.Join(Path.PathSeparator, new[] { classes, jar }.Concat(
             Directory.EnumerateFiles(app, "*.jar").Where(p => Path.GetFileName(p) != "MapTool.jar")));
+        if (enableSpatialQueries)
+        {
+            // MapTool 1.18.9's bundled footprint table is deserialized by XStream.
+            // These two stock desktop JVM options allow that lookup on JDK 21.
+            start.ArgumentList.Add("--add-opens=java.base/java.util=ALL-UNNAMED");
+            start.ArgumentList.Add("--add-opens=java.desktop/java.awt=ALL-UNNAMED");
+        }
         foreach (var value in new[] { "-Djava.awt.headless=true", "-Dmaptool.stageOne=true",
             "-DMAPTOOL_DATADIR=" + data, "-DMAPTOOL_LOGDIR=" + Path.Combine(data, "logs"),
             "-cp", classpath, "net.rptools.maptool.headless.NativeAdapter" }.Concat(args))
