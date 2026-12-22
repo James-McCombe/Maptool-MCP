@@ -16,6 +16,9 @@ import net.rptools.maptool.server.proto.TokenDto;
 import net.rptools.maptool.server.proto.TokenInitiativeDto;
 import net.rptools.maptool.server.proto.TokenPropertyListDto;
 import net.rptools.maptool.server.proto.ZoneDto;
+import net.rptools.maptool.server.proto.drawing.AreaDto;
+import net.rptools.maptool.server.proto.drawing.CloseSegment;
+import net.rptools.maptool.server.proto.drawing.SegmentDto;
 
 /** In-memory DTO policy tests. No runtime client, server, campaign archive or callback. */
 public final class HostTransitionTests {
@@ -271,7 +274,110 @@ public final class HostTransitionTests {
         var reversedZones = twoZones.toBuilder().clearZones().addZones(twoZones.getZones(1)).addZones(twoZones.getZones(0)).build();
         check(!evaluate(twoZones, reversedZones, false).zoneIdentityOrderPreserved(), "zone order preserved");
 
+        testReviewedActiveReencoding();
+
         System.out.println("HOST_TRANSITION_TESTS_OK");
+    }
+
+    private static void testReviewedActiveReencoding() {
+        // Synthetic DTOs with exact controlled pins, not claims about native campaign geometry.
+        // Extra close segments give a harmless representation with the reviewed counts.
+        AreaDto[] originals = {
+                paddedHistory(Mapper.map(new Area(new Rectangle2D.Double(0, 0, 1, 1))), 88),
+                paddedHistory(Mapper.map(new Area(new Rectangle2D.Double(2, 2, 1, 1))), 88),
+                Mapper.map(new Area(new Rectangle2D.Double(4, 4, 1, 1)))
+        };
+        var sourceZone = ZoneDto.newBuilder().setId("synthetic-zone");
+        var personalZone = ZoneDto.newBuilder().setId("synthetic-zone");
+        var hostedZone = ZoneDto.newBuilder().setId("synthetic-zone");
+        for (int index = 0; index < originals.length; index++) {
+            String oldGuid = String.format("%032X", index + 1);
+            String newGuid = String.format("%032X", index + 100);
+            var token = TokenDto.newBuilder().setId("synthetic-token-" + index).setExposedAreaGuid(oldGuid).build();
+            var original = originals[index];
+            sourceZone.addTokens(token).putExposedAreaMeta(oldGuid, original);
+            personalZone.addTokens(token).putExposedAreaMeta(oldGuid, Mapper.map(Mapper.map(original)));
+            hostedZone.addTokens(token.toBuilder().setExposedAreaGuid(newGuid)).putExposedAreaMeta(newGuid,
+                    index == 0 ? original.toBuilder().setPath(original.getPath().toBuilder().removeSegments(87)
+                            .removeSegments(86)).build() : original);
+        }
+        // Inactive entries must stay inactive. The reviewed orphan evidence is independent.
+        var inactive = TokenDto.newBuilder().setId("synthetic-inactive").setExposedAreaGuid(String.format("%032X", 10)).build();
+        sourceZone.addTokens(inactive);
+        personalZone.addTokens(inactive);
+        hostedZone.addTokens(inactive.toBuilder().setExposedAreaGuid(String.format("%032X", 110)));
+        for (int index = 0; index < 4; index++) {
+            String key = String.format("%032X", index + 200);
+            sourceZone.putExposedAreaMeta(key, originals[2]);
+            personalZone.putExposedAreaMeta(key, Mapper.map(Mapper.map(originals[2])));
+        }
+        var source = CampaignDto.newBuilder().setId("synthetic-campaign").addZones(sourceZone).build();
+        var personal = CampaignDto.newBuilder().setId("synthetic-campaign").addZones(personalZone).build();
+        var hosted = CampaignDto.newBuilder().setId("synthetic-campaign").addZones(hostedZone).build();
+        boolean verifiedOrphans = HostCopyTransition.verifiedOrphanOmission(source, personal, hosted,
+                HostCopyTransition.orphanDigest(source), 4);
+        check(verifiedOrphans, "synthetic approved orphan set independently verified");
+        String sourcePin = HostCopyTransition.activeHistoryDigest(source);
+        String personalPin = HostCopyTransition.activeHistoryDigest(personal);
+        String hostedPin = HostCopyTransition.activeHistoryDigest(hosted);
+        check(HostCopyTransition.verifiedActiveReencoding(source, personal, hosted, true, verifiedOrphans,
+                sourcePin, personalPin, hostedPin), "exact reviewed shape and three test-pinned history aggregates");
+        check(!HostCopyTransition.evaluate(personal, hosted, source, true).accepted(),
+                "synthetic evidence cannot bypass actual reviewed pins");
+        check(!HostCopyTransition.verifiedActiveReencoding(source, personal, hosted, false, true,
+                sourcePin, personalPin, hostedPin), "exception restricted to PF2E");
+        check(!HostCopyTransition.verifiedActiveReencoding(source, personal, hosted, true, false,
+                sourcePin, personalPin, hostedPin), "orphan verification prerequisite");
+        check(!HostCopyTransition.verifiedActiveReencoding(source, personal, hosted, true, true,
+                "0".repeat(64), personalPin, hostedPin), "source active pin mismatch");
+        check(!HostCopyTransition.verifiedActiveReencoding(source, personal, hosted, true, true,
+                sourcePin, "0".repeat(64), hostedPin), "personal active pin mismatch");
+        check(!HostCopyTransition.verifiedActiveReencoding(source, personal, hosted, true, true,
+                sourcePin, personalPin, "0".repeat(64)), "hosted active pin mismatch");
+
+        String changedKey = hosted.getZones(0).getTokens(0).getExposedAreaGuid();
+        var changedHistory = hosted.getZones(0).getExposedAreaMetaMap().get(changedKey);
+        var wrongShape = hosted.toBuilder().setZones(0, hosted.getZones(0).toBuilder().putExposedAreaMeta(changedKey,
+                paddedHistory(changedHistory, 87))).build();
+        check(!testPinnedReencoding(source, personal, wrongShape), "different segment transition despite matching test pins");
+        String secondKey = hosted.getZones(0).getTokens(1).getExposedAreaGuid();
+        var twoChanged = hosted.toBuilder().setZones(0, hosted.getZones(0).toBuilder().putExposedAreaMeta(secondKey,
+                originals[1].toBuilder().setPath(originals[1].getPath().toBuilder().removeSegments(87)
+                        .removeSegments(86)).build())).build();
+        check(!testPinnedReencoding(source, personal, twoChanged), "second changed history rejected");
+        var noneChanged = hosted.toBuilder().setZones(0, hosted.getZones(0).toBuilder()
+                .putExposedAreaMeta(changedKey, originals[0])).build();
+        check(!testPinnedReencoding(source, personal, noneChanged), "exactly one history must be re-encoded");
+        var missing = hosted.toBuilder().setZones(0, hosted.getZones(0).toBuilder().removeExposedAreaMeta(changedKey)).build();
+        check(!testPinnedReencoding(source, personal, missing), "missing active history");
+        var added = hosted.toBuilder().setZones(0, hosted.getZones(0).toBuilder()
+                .putExposedAreaMeta(hosted.getZones(0).getTokens(3).getExposedAreaGuid(), originals[2])).build();
+        check(!testPinnedReencoding(source, personal, added), "unexpected active history added");
+        String oldKey = source.getZones(0).getTokens(0).getExposedAreaGuid();
+        var wrongPersonal = personal.toBuilder().setZones(0, personal.getZones(0).toBuilder()
+                .putExposedAreaMeta(oldKey, originals[2])).build();
+        check(!testPinnedReencoding(source, wrongPersonal, hosted), "personal history is not the exact native round-trip");
+        var reassignedPersonal = personal.toBuilder().setZones(0, personal.getZones(0).toBuilder()
+                .setTokens(0, personal.getZones(0).getTokens(0).toBuilder().setExposedAreaGuid(changedKey))
+                .putExposedAreaMeta(changedKey, personal.getZones(0).getExposedAreaMetaMap().get(oldKey))
+                .removeExposedAreaMeta(oldKey)).build();
+        check(!testPinnedReencoding(source, reassignedPersonal, hosted), "source-personal history association changed");
+        var staleHosted = hosted.toBuilder().setZones(0, hosted.getZones(0).toBuilder()
+                .setTokens(0, hosted.getZones(0).getTokens(0).toBuilder().setExposedAreaGuid(oldKey))
+                .putExposedAreaMeta(oldKey, changedHistory).removeExposedAreaMeta(changedKey)).build();
+        check(!testPinnedReencoding(source, personal, staleHosted), "unchanged or stale exposure key not a native rekey");
+    }
+
+    private static AreaDto paddedHistory(AreaDto area, int count) {
+        var path = area.getPath().toBuilder();
+        while (path.getSegmentsCount() < count) path.addSegments(SegmentDto.newBuilder().setClose(CloseSegment.getDefaultInstance()));
+        return area.toBuilder().setPath(path).build();
+    }
+
+    private static boolean testPinnedReencoding(CampaignDto source, CampaignDto personal, CampaignDto hosted) {
+        return HostCopyTransition.verifiedActiveReencoding(source, personal, hosted, true, true,
+                HostCopyTransition.activeHistoryDigest(source), HostCopyTransition.activeHistoryDigest(personal),
+                HostCopyTransition.activeHistoryDigest(hosted));
     }
 
     private static CampaignDto replace(CampaignDto campaign, TokenDto token) {

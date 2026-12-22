@@ -161,7 +161,7 @@ try {
         sourceToHostedMissingCount = 0; sourceToHostedAddedCount = 0; sourceToHostedChangedCount = 0
         personalExactSourceMatchCount = 1; personalExactRoundtripMatchCount = 2; personalExactRoundtripMismatchCount = 0
         personalRoundtripErrorCount = 0; activeHistoryPolicyFailureCount = 0; sourceOrphanCount = 4; personalOrphanCount = 4
-        hostedOrphanCount = 0; expectedOrphanCount = 4; orphanPersonalMappedCount = 4; orphanPersonalMissingCount = 0
+        hostedOrphanCount = 0; expectedOrphanCount = 4; orphanPersonalMappedCount = 0; orphanPersonalMissingCount = 0
         orphanPersonalChangedCount = 0; orphanPersonalRoundtripMismatchCount = 0; orphanPersonalRoundtripErrorCount = 0
         orphanHostedRetainedCount = 0; orphanHostedReusedCount = 0; personalUnexpectedOrphanCount = 0; hostedUnexpectedOrphanCount = 0
         hostedStaleKeyCount = 0; hostedNewUnassociatedKeyCount = 0; hostedOldUnassociatedKeyReusedCount = 0
@@ -222,6 +222,56 @@ try {
         $rejectedOutput.Contains('The host rejected the loaded-to-host campaign transition')) 'Rejected transition omitted the validated fog summary'
     $transition.accepted = $true
     $fogEvidence.activeHistoryPolicyFailureCount = 0
+    $reviewedFog = $fogEvidence.PSObject.Copy()
+    $reviewedFog.sourceActiveDigest = 'd31dabb298481f398592b75f9bba89ffa330b1526c484049543fb7cdf76c5cda'
+    $reviewedFog.personalActiveDigest = '22e0064a192a7c265d6d305075859921ca5c1df323562d31a7b0f0fbaaefc330'
+    $reviewedFog.hostedActiveDigest = '96195ddcf97266ecc8cc3b5604a0f36a6675680a1ed19d854a0921fce58a45b8'
+    $reviewedFog.personalExactRoundtripMatchCount = 3
+    $reviewedFog.orphanPersonalChangedCount = 1
+    $reviewedFog.sourceToHostedChangedCount = 1
+    $transition.fogEvidence = $reviewedFog
+    Assert ((Assert-IsolatedReadinessEvidence $records $stageHash 'pf2eTestCampaign.cmpgn').type -ceq 'hostBaseline') 'Reviewed active history byte change was rejected'
+    Assert-Rejected { Assert-IsolatedTransitionRecord $transition 'TestCampaign.cmpgn' } 'PF2E fog exception applied to the basic campaign'
+    foreach ($field in @('sourceActiveDigest', 'personalActiveDigest', 'hostedActiveDigest')) {
+        $valid = $reviewedFog.$field
+        $reviewedFog.$field = 'f' * 64
+        Assert-Rejected { Assert-IsolatedReadinessEvidence $records $stageHash 'pf2eTestCampaign.cmpgn' } "A different reviewed fog digest $field was accepted"
+        $reviewedFog.$field = $valid
+    }
+    foreach ($field in @('identitiesAligned', 'orphanOmissionVerified', 'orphanCountMatches', 'orphanDigestMatches')) {
+        $reviewedFog.$field = $false
+        Assert-Rejected { Assert-IsolatedReadinessEvidence $records $stageHash 'pf2eTestCampaign.cmpgn' } "Reviewed fog change without $field was accepted"
+        $reviewedFog.$field = $true
+    }
+    foreach ($field in @('sourceActiveCount', 'personalActiveCount', 'hostedActiveCount', 'sourceToHostedChangedCount',
+        'sourceToPersonalChangedCount', 'personalToHostedChangedCount', 'personalExactSourceMatchCount',
+        'personalExactRoundtripMatchCount', 'sourceOrphanCount', 'personalOrphanCount', 'hostedOrphanCount', 'expectedOrphanCount',
+        'personalExactRoundtripMismatchCount', 'personalRoundtripErrorCount', 'orphanPersonalMissingCount',
+        'orphanPersonalChangedCount', 'orphanPersonalRoundtripMismatchCount', 'orphanPersonalRoundtripErrorCount',
+        'orphanHostedRetainedCount', 'personalUnexpectedOrphanCount', 'hostedUnexpectedOrphanCount')) {
+        $valid = $reviewedFog.$field
+        $reviewedFog.$field = $valid + 1
+        Assert-Rejected { Assert-IsolatedReadinessEvidence $records $stageHash 'pf2eTestCampaign.cmpgn' } "Inconsistent reviewed fog count $field was accepted"
+        $reviewedFog.$field = $valid
+    }
+    $reviewedFog.sourceToHostedChangedCount = 0
+    Assert-Rejected { Assert-IsolatedReadinessEvidence $records $stageHash 'pf2eTestCampaign.cmpgn' } 'A different source and hosted digest without a reported history change was accepted'
+    $reviewedFog.sourceToHostedChangedCount = 1
+    foreach ($evidence in @($fogEvidence, $reviewedFog)) {
+        $transition.fogEvidence = $evidence
+        foreach ($field in @('sourcePersonalAssociationMismatchCount', 'sourceToPersonalMissingCount', 'sourceToPersonalAddedCount',
+            'personalToHostedMissingCount', 'personalToHostedAddedCount', 'sourceToHostedMissingCount', 'sourceToHostedAddedCount',
+            'activeHistoryPolicyFailureCount', 'unassociatedHistoryPolicyFailureCount', 'orphanPersonalMappedCount',
+            'orphanHostedReusedCount', 'hostedStaleKeyCount', 'hostedNewUnassociatedKeyCount', 'hostedOldUnassociatedKeyReusedCount')) {
+            $evidence.$field = 1
+            Assert-Rejected { Assert-IsolatedReadinessEvidence $records $stageHash 'pf2eTestCampaign.cmpgn' } "Accepted transition reported fog failure $field"
+            $evidence.$field = 0
+        }
+    }
+    $transition.fogEvidence = $fogEvidence
+    $fogEvidence.sourceToHostedChangedCount = 1
+    Assert-Rejected { Assert-IsolatedReadinessEvidence $records $stageHash 'pf2eTestCampaign.cmpgn' } 'Unpinned active history byte change was accepted'
+    $fogEvidence.sourceToHostedChangedCount = 0
     Assert (Test-IsolatedApprovedTransitionPath 'campaign.zones[].tokens[].last_path.presence' 'TestCampaign.cmpgn') 'A basic path was not recognized'
     Assert (Test-IsolatedApprovedTransitionPath 'campaign.zones[].topology.path.segments[].move_to.point_0.x' 'pf2eTestCampaign.cmpgn') 'A reviewed PF2E topology path was not recognized'
     Assert (!(Test-IsolatedApprovedTransitionPath 'campaign.zones[].topology.path.segments[].move_to.point_0.x' 'TestCampaign.cmpgn')) 'A PF2E-specific path was accepted for the basic campaign'

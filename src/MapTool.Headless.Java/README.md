@@ -338,6 +338,14 @@ and exclude regenerated fog IDs. A byte difference alone cannot establish
 a visible change. Global fog and vision-blocking geometry have separate
 checks. Diagnostic matches never override a rejection.
 
+For the pinned PF2E save, `hostTransitionPolicyAccepted` should remain
+false on the detached copy because its active histories are missing.
+`projectedDesktopFogMappingVerified` and `projectedDesktopFogPolicyAccepted`
+check a separate in-memory copy with those histories supplied by the
+native replay. Neither result establishes desktop readiness. Only the
+reviewed 88-to-86-segment re-encoding is permitted during PF2E startup.
+The final comparison to the settled host remains exact.
+
 See the [6C.2 findings](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#isolated-native-host-and-rehearsal-boundary-6c2)
 for the reviewed startup differences. The strict regression comparison
 uses the settled multiplayer state as its baseline.

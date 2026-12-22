@@ -15,6 +15,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -148,7 +149,8 @@ public final class HostCopyCheck {
         var inputDto = input.toDto();
         var source = HostCopyFields.normalize(inputDto); // Validate identities without changing native construction input.
         stage = "native-fog-union-diagnostic";
-        var fogUnion = nativeFogUnion(source, nativeReferencedHistories(input, source));
+        var fogReplay = nativeFogUnion(source, nativeReferencedHistories(input, source));
+        var fogUnion = fogReplay.evidence();
         boolean sourceDtoUnchanged = inputDto.equals(input.toDto());
         require(sourceDtoUnchanged);
         fogUnion.addProperty("sourceDtoUnchanged", sourceDtoUnchanged);
@@ -157,6 +159,7 @@ public final class HostCopyCheck {
         // MapToolServer's constructor). Do not replace either with a DTO clone.
         stage = "personal-copy";
         var personal = HostCopyFields.normalize(Campaign.fromDto(inputDto).toDto());
+        fogUnion.addProperty("personalActiveDigest", HostCopyTransition.activeHistoryDigest(personal));
         stage = "multiplayer-copy";
         var multiplayer = HostCopyFields.normalize(new Campaign(new Campaign(input)).toDto());
 
@@ -194,13 +197,30 @@ public final class HostCopyCheck {
         if (zoneIdentityOrderPreserved && tokenIdentitiesPreserved) {
             addDetachedFogCounts(result, source, personal, multiplayer);
         }
-        result.addProperty("detachedFogDifferenceVerified", detachedContext
-                && detachedFogDifferenceVerified(source, personal, multiplayer, policy, pf2e));
+        boolean detachedDifferenceVerified = detachedContext
+                && detachedFogDifferenceVerified(source, personal, multiplayer, policy, pf2e);
+        result.addProperty("detachedFogDifferenceVerified", detachedDifferenceVerified);
+        // This hypothetical DTO is offline evidence only. Retain the actual detached policy outcome.
+        boolean projectedPolicyAccepted = false;
+        boolean projectedMappingVerified = false;
+        if (detachedDifferenceVerified) {
+            try {
+                var projection = projectedDesktopFog(source, personal, multiplayer, fogReplay.secondUnion(), pf2e);
+                projectedMappingVerified = true;
+                projectedPolicyAccepted = HostCopyTransition.evaluate(personal, projection, source, pf2e).accepted();
+            } catch (IllegalStateException invalidProjection) {
+                // Fail the projection without hiding the observed detached comparison.
+            }
+        }
+        result.addProperty("projectedDesktopFogMappingVerified", projectedMappingVerified);
+        result.addProperty("projectedDesktopFogPolicyAccepted", projectedPolicyAccepted);
         result.addProperty("differencePathCount", differences.size());
         return result;
     }
 
     record NativeHistory(int zoneIndex, String key, Area area) {}
+    private record NativeHistoryKey(int zoneIndex, String key) {}
+    record NativeFogUnionReplay(JsonObject evidence, CampaignDto secondUnion) {}
 
     private static List<NativeHistory> nativeReferencedHistories(Campaign campaign, CampaignDto source) {
         var histories = new ArrayList<NativeHistory>();
@@ -224,8 +244,18 @@ public final class HostCopyCheck {
     }
 
     /** Reproduce only the two native Area.add operations, using independent in-memory clones. */
-    static JsonObject nativeFogUnion(CampaignDto source, List<NativeHistory> histories) {
+    static NativeFogUnionReplay nativeFogUnion(CampaignDto source, List<NativeHistory> histories) {
         require(histories.size() == nonemptyExposureHistories(source));
+        var outstanding = new HashMap<NativeHistoryKey, Integer>();
+        for (int z = 0; z < source.getZonesCount(); z++) {
+            var zone = source.getZones(z);
+            for (var token : zone.getTokensList()) {
+                String key = token.getExposedAreaGuid();
+                if (hasExposedArea(zone.getExposedAreaMetaMap().get(key))) {
+                    outstanding.merge(new NativeHistoryKey(z, key), 1, Integer::sum);
+                }
+            }
+        }
         var first = source.toBuilder();
         var second = source.toBuilder();
         int firstDtoChanges = 0;
@@ -237,6 +267,11 @@ public final class HostCopyCheck {
         long secondChangedSourceSegments = 0;
         long secondChangedTargetSegments = 0;
         for (var history : histories) {
+            var key = new NativeHistoryKey(history.zoneIndex(), history.key());
+            int remaining = outstanding.getOrDefault(key, 0);
+            require(remaining > 0);
+            if (remaining == 1) outstanding.remove(key);
+            else outstanding.put(key, remaining - 1);
             var sourceArea = history.area();
             var sourceDto = source.getZones(history.zoneIndex()).getExposedAreaMetaMap().get(history.key());
             require(sourceArea != null && !sourceArea.isEmpty() && Objects.equals(sourceDto, Mapper.map(sourceArea)));
@@ -267,11 +302,13 @@ public final class HostCopyCheck {
             second.getZonesBuilder(history.zoneIndex()).putExposedAreaMeta(history.key(), secondDto);
             require(original.equals(sourceArea) && sourceDto.equals(Mapper.map(sourceArea)));
         }
+        require(outstanding.isEmpty());
+        var secondDto = second.build();
         var result = new JsonObject();
         result.addProperty("referencedHistoryCount", histories.size());
         result.addProperty("sourceActiveDigest", HostCopyTransition.activeHistoryDigest(source));
         result.addProperty("firstUnionActiveDigest", HostCopyTransition.activeHistoryDigest(first.build()));
-        result.addProperty("secondUnionActiveDigest", HostCopyTransition.activeHistoryDigest(second.build()));
+        result.addProperty("secondUnionActiveDigest", HostCopyTransition.activeHistoryDigest(secondDto));
         result.addProperty("firstUnionDtoChanges", firstDtoChanges);
         result.addProperty("secondUnionDtoChanges", secondDtoChanges);
         result.addProperty("firstUnionGeometryChanges", firstGeometryChanges);
@@ -280,7 +317,49 @@ public final class HostCopyCheck {
         result.addProperty("firstUnionChangedTargetSegments", firstChangedTargetSegments);
         result.addProperty("secondUnionChangedSourceSegments", secondChangedSourceSegments);
         result.addProperty("secondUnionChangedTargetSegments", secondChangedTargetSegments);
-        return result;
+        return new NativeFogUnionReplay(result, secondDto);
+    }
+
+    /** Project only the already verified detached losses using the immutable native replay. */
+    static CampaignDto projectedDesktopFog(CampaignDto source, CampaignDto personal, CampaignDto detached,
+                                           CampaignDto replay, boolean pf2e) {
+        var observed = HostCopyTransition.evaluate(personal, detached, source, pf2e);
+        require(detachedFogDifferenceVerified(source, personal, detached, observed, pf2e));
+        source = HostCopyFields.normalize(source);
+        detached = HostCopyFields.normalize(detached);
+        replay = HostCopyFields.normalize(replay);
+        require(source.getId().equals(replay.getId()) && HostCopyFields.zoneIds(source).equals(HostCopyFields.zoneIds(replay))
+                && HostCopyFields.tokenIds(source).equals(HostCopyFields.tokenIds(replay)));
+
+        var projected = detached.toBuilder();
+        var restoredReplay = replay.toBuilder();
+        int projectedHistories = 0;
+        for (int z = 0; z < source.getZonesCount(); z++) {
+            var sourceZone = source.getZones(z);
+            var replayZone = replay.getZones(z);
+            var detachedZone = detached.getZones(z);
+            var insertedKeys = new HashSet<String>();
+            for (int t = 0; t < sourceZone.getTokensCount(); t++) {
+                String oldKey = sourceZone.getTokens(t).getExposedAreaGuid();
+                String replayKey = replayZone.getTokens(t).getExposedAreaGuid();
+                String newKey = detachedZone.getTokens(t).getExposedAreaGuid();
+                require(oldKey.equals(replayKey));
+                var oldArea = sourceZone.getExposedAreaMetaMap().get(oldKey);
+                if (!hasExposedArea(oldArea)) continue;
+                var replayArea = replayZone.getExposedAreaMetaMap().get(replayKey);
+                require(hasExposedArea(replayArea) && !oldKey.equals(newKey)
+                        && !detachedZone.getExposedAreaMetaMap().containsKey(newKey) && insertedKeys.add(newKey));
+                projected.getZonesBuilder(z).putExposedAreaMeta(newKey, replayArea);
+                restoredReplay.getZonesBuilder(z).putExposedAreaMeta(replayKey, oldArea);
+                projectedHistories++;
+            }
+        }
+        // Reversing only the replayed history updates must restore the entire source DTO exactly.
+        // This rejects extra/missing history records and any unrelated replay differences.
+        require(projectedHistories == nonemptyExposureHistories(source) && restoredReplay.build().equals(source));
+        var projection = projected.build();
+        require(HostCopyTransition.activeHistoryDigest(projection).equals(HostCopyTransition.activeHistoryDigest(replay)));
+        return projection;
     }
 
     /** Aggregate diagnostic evidence only. No campaign identity or history geometry is emitted. */

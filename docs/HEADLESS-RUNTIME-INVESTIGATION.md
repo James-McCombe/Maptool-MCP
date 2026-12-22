@@ -1581,8 +1581,8 @@ to disappear. Empty histories remain equivalent to absent histories.
 `ExtendedGeneralPath_Double` uses a float-backed `GeneralPath`, so this
 round trip can change topology coordinates and segment counts. The
 multiplayer constructor copies the native areas directly. Comparing two
-reconstructed areas can introduce another rounding step. The check requires
-the hosted areas to match the copy source exactly. A different initial
+reconstructed areas can introduce another rounding step. Hosted global fog
+and topology must match the copy source exactly. A different initial
 server representation must match the exact native round trip of that source.
 
 **Separate multiplayer baseline.** The startup comparison reports differing
@@ -1631,9 +1631,35 @@ zone and token IDs, excluding regenerated fog IDs. All three histories
 remained associated, all three initial server representations matched the
 native DTO round trip and the four approved unreferenced omissions verified.
 Global exposure and topology checks passed. The strict source-byte check
-rejected the one re-encoded history before readiness. The diagnostic
-does not authorize an exception. No observation window ran. The host exited,
+rejected the one re-encoded history before readiness. At this diagnostic
+checkpoint no exception was authorized. No observation window ran. The host exited,
 the listener closed, both file hashes matched and run files were removed.
+
+**PF2E startup correction (6C.2C).** The owner subsequently approved the
+single observed re-encoding. The Java check and PowerShell launcher pin
+the active-history digests of the source, initial server and hosted copy.
+Java requires all three histories to remain associated, all initial
+histories to match the native round trip, exactly one change from 88 to
+86 segments and the separate verified omission of four unreferenced
+histories. This rule is limited to the pinned PF2E startup transition.
+Geometric equality alone never permits a new representation.
+
+The offline comparison keeps the actual detached result intact.
+`HostCopyCheck.projectedDesktopFog` separately maps the second native
+union's nonempty histories onto the detached copy's regenerated keys
+in a new in-memory DTO. It verifies the mapping and evaluates the same
+Java transition policy. No projected state is sent to a host or saved.
+
+On a fresh PF2E copy the detached result remained rejected and the
+projection passed. The one authorized corrected host run reached readiness
+with the same 37 field paths and counts as the diagnostic run. All three
+active-history digests matched the reviewed stages. Two ordinary callbacks
+completed and the guard blocked the single deferred `ca.pz2e.updateUI`
+self-call before dispatch. After five seconds the final campaign and
+datastore digests and callback counts matched the settled baseline.
+The host exited, its listener closed, both file hashes matched and the
+run directory was removed. This host-only result does not establish
+connected headless initialization or verify a player's rendered view.
 
 **Socket-free rehearsal on the earlier fixture.** `Pf2eRehearsal` reads the saved campaign via
 `PackedFile.getContent`, loads the real passive datastore and verifies

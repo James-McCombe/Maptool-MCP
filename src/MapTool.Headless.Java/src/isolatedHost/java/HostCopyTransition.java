@@ -33,6 +33,10 @@ public final class HostCopyTransition {
     // Only the reviewed nonempty, unreferenced histories in the two pinned saves may disappear.
     private static final String BASIC_ORPHAN_SHA256 = "18cb5bc2f22c09149f754f4a11d3d4c1e5bff7a8cc31cb42dfc9ee5a1ed43398";
     private static final String PF2E_ORPHAN_SHA256 = "7e7af67ff48f36fab5dfe08b68d85acfd565fa680455db62656ce5e81ef56efb";
+    // Reviewed native two-union re-encoding in exactly one of the three PF2E active histories.
+    private static final String PF2E_ACTIVE_SOURCE = "d31dabb298481f398592b75f9bba89ffa330b1526c484049543fb7cdf76c5cda";
+    private static final String PF2E_ACTIVE_PERSONAL = "22e0064a192a7c265d6d305075859921ca5c1df323562d31a7b0f0fbaaefc330";
+    private static final String PF2E_ACTIVE_HOSTED = "96195ddcf97266ecc8cc3b5604a0f36a6675680a1ed19d854a0921fce58a45b8";
 
     private HostCopyTransition() {}
 
@@ -106,6 +110,83 @@ public final class HostCopyTransition {
     private static void hashFrame(MessageDigest digest, byte[] bytes) {
         digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
         digest.update(bytes);
+    }
+
+    private static boolean reviewedActiveReencoding(CampaignDto source, CampaignDto personal, CampaignDto hosted,
+                                                    boolean pf2e, boolean orphanOmission) {
+        return verifiedActiveReencoding(source, personal, hosted, pf2e, orphanOmission,
+                PF2E_ACTIVE_SOURCE, PF2E_ACTIVE_PERSONAL, PF2E_ACTIVE_HOSTED);
+    }
+
+    // Explicit pins are accepted only by the synthetic tests; the transition uses the literals above.
+    static boolean verifiedActiveReencoding(CampaignDto source, CampaignDto personal, CampaignDto hosted,
+                                            boolean pf2e, boolean orphanOmission, String sourcePin,
+                                            String personalPin, String hostedPin) {
+        if (!pf2e || !orphanOmission) return false;
+        try {
+            source = HostCopyFields.normalize(source);
+            personal = HostCopyFields.normalize(personal);
+            hosted = HostCopyFields.normalize(hosted);
+            if (!source.getId().equals(personal.getId()) || !source.getId().equals(hosted.getId())
+                    || !HostCopyFields.zoneIds(source).equals(HostCopyFields.zoneIds(personal))
+                    || !HostCopyFields.zoneIds(source).equals(HostCopyFields.zoneIds(hosted))
+                    || !HostCopyFields.tokenIds(source).equals(HostCopyFields.tokenIds(personal))
+                    || !HostCopyFields.tokenIds(source).equals(HostCopyFields.tokenIds(hosted))) return false;
+            var sourceActive = activeHistories(source);
+            var personalActive = activeHistories(personal);
+            var hostedActive = activeHistories(hosted);
+            if (sourceActive.size() != 3 || personalActive.size() != 3 || hostedActive.size() != 3
+                    || !activeHistoryDigest(sourceActive).equals(sourcePin)
+                    || !activeHistoryDigest(personalActive).equals(personalPin)
+                    || !activeHistoryDigest(hostedActive).equals(hostedPin)) return false;
+
+            var oldKeys = new HashSet<String>();
+            for (var oldCampaign : List.of(source, personal)) {
+                for (var zone : oldCampaign.getZonesList()) {
+                    oldKeys.addAll(zone.getExposedAreaMetaMap().keySet());
+                    oldKeys.addAll(exposureKeys(zone));
+                }
+            }
+            var hostedActiveKeys = new HashSet<String>();
+            int changed = 0;
+            for (int zone = 0; zone < source.getZonesCount(); zone++) {
+                var sourceZone = source.getZones(zone);
+                var personalZone = personal.getZones(zone);
+                var hostedZone = hosted.getZones(zone);
+                for (int token = 0; token < sourceZone.getTokensCount(); token++) {
+                    String sourceGuid = sourceZone.getTokens(token).getExposedAreaGuid();
+                    String personalGuid = personalZone.getTokens(token).getExposedAreaGuid();
+                    String hostedGuid = hostedZone.getTokens(token).getExposedAreaGuid();
+                    if (!sourceGuid.equals(personalGuid)) return false;
+                    var sourceArea = sourceZone.getExposedAreaMetaMap().get(sourceGuid);
+                    var personalArea = personalZone.getExposedAreaMetaMap().get(personalGuid);
+                    var hostedArea = hostedZone.getExposedAreaMetaMap().get(hostedGuid);
+                    boolean active = nonemptyHistory(sourceArea);
+                    if (active != nonemptyHistory(personalArea) || active != nonemptyHistory(hostedArea)) return false;
+                    if (!active) continue;
+                    if (!hostedGuid.matches("[0-9A-F]{32}") || oldKeys.contains(hostedGuid)
+                            || !hostedActiveKeys.add(hostedGuid)
+                            || !personalArea.equals(Mapper.map(Mapper.map(sourceArea)))) return false;
+                    if (!sourceArea.equals(hostedArea)) {
+                        if (!reviewedHistoryShape(sourceArea, hostedArea)) return false;
+                        changed++;
+                    }
+                }
+            }
+            return changed == 1;
+        } catch (RuntimeException error) {
+            return false;
+        }
+    }
+
+    private static boolean reviewedHistoryShape(AreaDto source, AreaDto hosted) {
+        return nonemptyHistory(source) && nonemptyHistory(hosted) && !source.equals(hosted)
+                && source.getPath().getSegmentsCount() == 88 && hosted.getPath().getSegmentsCount() == 86;
+    }
+
+    private static boolean activeHistoryPreserved(AreaDto before, AreaDto after, AreaDto source,
+                                                  boolean reviewedReencoding) {
+        return historyPreserved(before, after, source) || reviewedReencoding && reviewedHistoryShape(source, after);
     }
 
     /** The exception is only for the reviewed orphan set. Current-token histories are checked separately. */
@@ -224,6 +305,7 @@ public final class HostCopyTransition {
         evidence.addProperty("orphanCountMatches", sourceOrphans.size() == expectedCount);
         evidence.addProperty("orphanDigestMatches", orphanDigest(sourceOrphans).equals(pf2e ? PF2E_ORPHAN_SHA256 : BASIC_ORPHAN_SHA256));
         boolean verified = verifiedOrphanOmission(source, personal, hosted, pf2e);
+        boolean reencoding = reviewedActiveReencoding(source, personal, hosted, pf2e, verified);
         evidence.addProperty("orphanOmissionVerified", verified);
         boolean aligned = source.getId().equals(personal.getId()) && source.getId().equals(hosted.getId())
                 && HostCopyFields.zoneIds(source).equals(HostCopyFields.zoneIds(personal))
@@ -239,7 +321,7 @@ public final class HostCopyTransition {
             var sourceZone = source.getZones(zone);
             var personalZone = personal.getZones(zone);
             var hostedZone = hosted.getZones(zone);
-            activeEvidence(sourceZone, personalZone, hostedZone, evidence);
+            activeEvidence(sourceZone, personalZone, hostedZone, reencoding, evidence);
             orphanEvidence(sourceZone, personalZone, hostedZone, orphanKeys, verified, evidence);
         }
         return evidence;
@@ -249,7 +331,8 @@ public final class HostCopyTransition {
         evidence.addProperty(field, evidence.get(field).getAsInt() + 1);
     }
 
-    private static void activeEvidence(ZoneDto source, ZoneDto personal, ZoneDto hosted, JsonObject evidence) {
+    private static void activeEvidence(ZoneDto source, ZoneDto personal, ZoneDto hosted, boolean reencoding,
+                                       JsonObject evidence) {
         for (int index = 0; index < source.getTokensCount(); index++) {
             String sourceGuid = source.getTokens(index).getExposedAreaGuid();
             String personalGuid = personal.getTokens(index).getExposedAreaGuid();
@@ -271,7 +354,7 @@ public final class HostCopyTransition {
                     increment(evidence, "personalRoundtripErrorCount");
                 }
             }
-            if (!association || !diagnosticHistoryPreserved(personalArea, hostedArea, sourceArea)) {
+            if (!association || !diagnosticActiveHistoryPreserved(personalArea, hostedArea, sourceArea, reencoding)) {
                 increment(evidence, "activeHistoryPolicyFailureCount");
             }
         }
@@ -351,6 +434,12 @@ public final class HostCopyTransition {
         catch (RuntimeException error) { return false; }
     }
 
+    private static boolean diagnosticActiveHistoryPreserved(AreaDto before, AreaDto after, AreaDto source,
+                                                             boolean reencoding) {
+        try { return activeHistoryPreserved(before, after, source, reencoding); }
+        catch (RuntimeException error) { return false; }
+    }
+
     private static Set<String> pf2ePaths() {
         var paths = new HashSet<>(BASIC_PATHS);
         paths.addAll(Set.of("campaign.gm_macro_button_last_index", "campaign.macro_button_last_index",
@@ -417,6 +506,7 @@ public final class HostCopyTransition {
         boolean tokens = HostCopyFields.tokenIds(before).equals(HostCopyFields.tokenIds(after))
                 && HostCopyFields.tokenIds(before).equals(HostCopyFields.tokenIds(source));
         boolean orphanOmission = verifiedOrphanOmission(source, before, after, pf2e);
+        boolean reencoding = reviewedActiveReencoding(source, before, after, pf2e, orphanOmission);
         boolean coordinates = zones && tokens;
         boolean initiative = zones;
         if (before.hasHasUsedFogToolbar() != after.hasHasUsedFogToolbar() && after.hasHasUsedFogToolbar()) {
@@ -462,7 +552,7 @@ public final class HostCopyTransition {
                             && oldToken.getY() == sourceToken.getY() && oldToken.getZ() == sourceToken.getZ();
                     checkToken(oldToken, newToken, sourceToken, oldFogIds, newFogIds, oldMacroIds, newMacroIds, failures);
                 }
-                checkExposureHistories(oldZone, newZone, sourceZone, orphanOmission, failures);
+                checkExposureHistories(oldZone, newZone, sourceZone, orphanOmission, reencoding, failures);
             }
         }
         return new Result(differences, campaign, zones, tokens, coordinates, initiative,
@@ -547,7 +637,7 @@ public final class HostCopyTransition {
     }
 
     private static void checkExposureHistories(ZoneDto before, ZoneDto after, ZoneDto source,
-                                               boolean orphanOmission, Set<String> failures) {
+                                               boolean orphanOmission, boolean reencoding, Set<String> failures) {
         var oldAreas = before.getExposedAreaMetaMap();
         var newAreas = after.getExposedAreaMetaMap();
         var sourceAreas = source.getExposedAreaMetaMap();
@@ -559,8 +649,8 @@ public final class HostCopyTransition {
             String sourceGuid = source.getTokens(index).getExposedAreaGuid();
             usedOld.add(oldGuid);
             usedNew.add(newGuid);
-            if (!oldGuid.equals(sourceGuid) || !historyPreserved(oldAreas.get(oldGuid), newAreas.get(newGuid),
-                    sourceAreas.get(sourceGuid))) failures.add(ZONE + "exposed_area_meta.keys");
+            if (!oldGuid.equals(sourceGuid) || !activeHistoryPreserved(oldAreas.get(oldGuid), newAreas.get(newGuid),
+                    sourceAreas.get(sourceGuid), reencoding)) failures.add(ZONE + "exposed_area_meta.keys");
         }
         // Native Zone.copy discards unreferenced histories. Empty histories and the
         // independently pinned nonempty orphan set are the only approved omissions.

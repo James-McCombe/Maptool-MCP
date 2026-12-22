@@ -69,6 +69,7 @@ public final class HostCopyCheckTests {
 
         detachedFogTests();
         nativeFogUnionTests();
+        projectedDesktopFogTests();
         System.out.println("HOST_COPY_CHECK_TESTS_OK");
     }
 
@@ -91,7 +92,8 @@ public final class HostCopyCheckTests {
 
         var histories = List.of(new HostCopyCheck.NativeHistory(0, firstKey, firstArea),
                 new HostCopyCheck.NativeHistory(0, secondKey, secondArea));
-        var report = HostCopyCheck.nativeFogUnion(source, histories);
+        var replay = HostCopyCheck.nativeFogUnion(source, histories);
+        var report = replay.evidence();
         var firstLeg = source.toBuilder();
         var secondLeg = source.toBuilder();
         int changedFirst = 0;
@@ -138,7 +140,8 @@ public final class HostCopyCheckTests {
                 "native union comparison on rectilinear and curved native histories");
         check(report.get("sourceActiveDigest").getAsString().equals(HostCopyTransition.activeHistoryDigest(source))
                 && report.get("firstUnionActiveDigest").getAsString().equals(HostCopyTransition.activeHistoryDigest(firstLeg.build()))
-                && report.get("secondUnionActiveDigest").getAsString().equals(HostCopyTransition.activeHistoryDigest(secondLeg.build())),
+                && report.get("secondUnionActiveDigest").getAsString().equals(HostCopyTransition.activeHistoryDigest(secondLeg.build()))
+                && replay.secondUnion().equals(secondLeg.build()),
                 "each leg's active digest uses native results with the original token association");
         check(firstSourceDto.equals(Mapper.map(firstArea)) && secondSourceDto.equals(Mapper.map(secondArea))
                 && source.getZones(0).getExposedAreaMetaMap().get(firstKey).equals(firstSourceDto)
@@ -147,8 +150,62 @@ public final class HostCopyCheckTests {
                 "source native and DTO values unchanged, report has no identities");
         var finalSource = source;
         expectRejection(() -> HostCopyCheck.nativeFogUnion(finalSource, List.of(histories.getFirst())));
+        expectRejection(() -> HostCopyCheck.nativeFogUnion(finalSource, List.of(histories.getFirst(), histories.getFirst())));
         expectRejection(() -> HostCopyCheck.nativeFogUnion(finalSource, List.of(histories.getFirst(),
                 new HostCopyCheck.NativeHistory(0, secondKey, firstArea))));
+    }
+
+    private static void projectedDesktopFogTests() {
+        var nativeArea = new Area(new Rectangle2D.Double(1, 2, 30, 40));
+        var area = Mapper.map(nativeArea);
+        var basic = fogCopies(1, area);
+        var source = basic.personal();
+        var detached = basic.detached();
+        var sourceZone = source.getZones(0);
+        var detachedZone = detached.getZones(0);
+        String originalKey = sourceZone.getTokens(0).getExposedAreaGuid();
+        String projectedKey = detachedZone.getTokens(0).getExposedAreaGuid();
+        String extraKey = "0000000000000000000000000000FFFF";
+        var replay = HostCopyCheck.nativeFogUnion(source,
+                List.of(new HostCopyCheck.NativeHistory(0, originalKey, nativeArea))).secondUnion();
+        var originalDetachedPolicy = HostCopyTransition.evaluate(source, detached, source, false);
+        check(!originalDetachedPolicy.accepted() && !detachedZone.getExposedAreaMetaMap().containsKey(projectedKey),
+                "detached DTO lacks the active history and remains rejected");
+        var projected = HostCopyCheck.projectedDesktopFog(source, source, detached, replay, false);
+        check(HostCopyTransition.evaluate(source, projected, source, false).accepted()
+                && projected.getZones(0).getExposedAreaMetaMap().get(projectedKey).equals(area)
+                && HostCopyTransition.activeHistoryDigest(projected).equals(HostCopyTransition.activeHistoryDigest(replay)),
+                "projected ordinary native geometry passes the actual host policy under the regenerated key");
+        check(!detachedZone.getExposedAreaMetaMap().containsKey(projectedKey)
+                && !HostCopyTransition.evaluate(source, detached, source, false).accepted(),
+                "projection never changes detached result or its original policy");
+
+        expectRejection(() -> HostCopyCheck.projectedDesktopFog(source, source, detached,
+                replay.toBuilder().setId("other-campaign").build(), false));
+        expectRejection(() -> HostCopyCheck.projectedDesktopFog(source, source, detached,
+                replay.toBuilder().setZones(0, replay.getZones(0).toBuilder().setId("other-zone")).build(), false));
+        expectRejection(() -> HostCopyCheck.projectedDesktopFog(source, source, detached,
+                replay.toBuilder().setZones(0, replay.getZones(0).toBuilder().setTokens(0,
+                        replay.getZones(0).getTokens(0).toBuilder().setId("other-token"))).build(), false));
+        expectRejection(() -> HostCopyCheck.projectedDesktopFog(source, source, detached,
+                replay.toBuilder().setZones(0, replay.getZones(0).toBuilder().setTokens(0,
+                        replay.getZones(0).getTokens(0).toBuilder().setX(9))).build(), false));
+        expectRejection(() -> HostCopyCheck.projectedDesktopFog(source, source, detached,
+                replay.toBuilder().setZones(0, replay.getZones(0).toBuilder().removeExposedAreaMeta(originalKey)).build(), false));
+        expectRejection(() -> HostCopyCheck.projectedDesktopFog(source, source, detached,
+                replay.toBuilder().setZones(0, replay.getZones(0).toBuilder().putExposedAreaMeta(extraKey, area)).build(), false));
+        expectRejection(() -> HostCopyCheck.projectedDesktopFog(source, source, detached,
+                replay.toBuilder().setZones(0, replay.getZones(0).toBuilder()
+                        .putExposedAreaMeta(extraKey, AreaDto.getDefaultInstance())).build(), false));
+        var retained = detached.toBuilder().setZones(0, detachedZone.toBuilder()
+                .putExposedAreaMeta(projectedKey, area)).build();
+        expectRejection(() -> HostCopyCheck.projectedDesktopFog(source, source, retained, replay, false));
+        var retainedEmpty = detached.toBuilder().setZones(0, detachedZone.toBuilder()
+                .putExposedAreaMeta(projectedKey, AreaDto.getDefaultInstance())).build();
+        expectRejection(() -> HostCopyCheck.projectedDesktopFog(source, source, retainedEmpty, replay, false));
+        var changedIdentity = detached.toBuilder().setZones(0, detachedZone.toBuilder().setTokens(0,
+                detachedZone.getTokens(0).toBuilder().setId("other-token"))).build();
+        expectRejection(() -> HostCopyCheck.projectedDesktopFog(source, source, changedIdentity, replay, false));
     }
 
     private static void detachedFogTests() {

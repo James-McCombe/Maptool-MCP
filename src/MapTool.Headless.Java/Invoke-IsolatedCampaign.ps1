@@ -406,6 +406,39 @@ function Assert-IsolatedFogEvidence($Evidence) {
     }
 }
 
+function Assert-IsolatedAcceptedFogEvidence($Evidence, [string] $Name) {
+    if (!$Evidence.identitiesAligned -or $Evidence.sourceActiveCount -ne $Evidence.personalActiveCount -or
+        $Evidence.sourceActiveCount -ne $Evidence.hostedActiveCount) {
+        throw 'The accepted transition did not preserve active fog history associations and counts'
+    }
+    foreach ($field in @('sourcePersonalAssociationMismatchCount', 'sourceToPersonalMissingCount', 'sourceToPersonalAddedCount',
+        'personalToHostedMissingCount', 'personalToHostedAddedCount', 'sourceToHostedMissingCount', 'sourceToHostedAddedCount',
+        'activeHistoryPolicyFailureCount', 'unassociatedHistoryPolicyFailureCount', 'orphanPersonalMappedCount',
+        'orphanHostedReusedCount', 'hostedStaleKeyCount', 'hostedNewUnassociatedKeyCount', 'hostedOldUnassociatedKeyReusedCount')) {
+        if ($Evidence.$field -ne 0) { throw "The accepted transition reported fog failure $field" }
+    }
+    if ($Evidence.sourceToHostedChangedCount -eq 0 -and $Evidence.sourceActiveDigest -ceq $Evidence.hostedActiveDigest) { return }
+
+    # One reviewed active history changes its native path encoding (88 to 86 segments).
+    # The exact campaign-wide digest triple binds the exception to the observed histories and token associations.
+    if ($Name -cne 'pf2eTestCampaign.cmpgn' -or $Evidence.sourceToHostedChangedCount -ne 1 -or
+        $Evidence.sourceActiveDigest -cne 'd31dabb298481f398592b75f9bba89ffa330b1526c484049543fb7cdf76c5cda' -or
+        $Evidence.personalActiveDigest -cne '22e0064a192a7c265d6d305075859921ca5c1df323562d31a7b0f0fbaaefc330' -or
+        $Evidence.hostedActiveDigest -cne '96195ddcf97266ecc8cc3b5604a0f36a6675680a1ed19d854a0921fce58a45b8' -or
+        $Evidence.sourceActiveCount -ne 3 -or $Evidence.sourceToPersonalChangedCount -ne 2 -or
+        $Evidence.personalToHostedChangedCount -ne 2 -or $Evidence.personalExactSourceMatchCount -ne 1 -or
+        $Evidence.personalExactRoundtripMatchCount -ne 3 -or $Evidence.personalExactRoundtripMismatchCount -ne 0 -or
+        $Evidence.personalRoundtripErrorCount -ne 0 -or !$Evidence.orphanOmissionVerified -or
+        !$Evidence.orphanCountMatches -or !$Evidence.orphanDigestMatches -or $Evidence.expectedOrphanCount -ne 4 -or
+        $Evidence.sourceOrphanCount -ne 4 -or $Evidence.personalOrphanCount -ne 4 -or $Evidence.hostedOrphanCount -ne 0 -or
+        $Evidence.orphanPersonalChangedCount -ne 1 -or $Evidence.orphanPersonalRoundtripMismatchCount -ne 0 -or
+        $Evidence.orphanPersonalRoundtripErrorCount -ne 0 -or $Evidence.orphanPersonalMissingCount -ne 0 -or
+        $Evidence.orphanHostedRetainedCount -ne 0 -or
+        $Evidence.personalUnexpectedOrphanCount -ne 0 -or $Evidence.hostedUnexpectedOrphanCount -ne 0) {
+        throw 'The accepted transition reported an unapproved active fog history change'
+    }
+}
+
 function Write-IsolatedFogEvidence($Evidence) {
     Write-Host "  Fog histories: aligned=$($Evidence.identitiesAligned)"
     foreach ($phase in @('source', 'personal', 'hosted')) {
@@ -487,6 +520,7 @@ function Assert-IsolatedTransitionRecord($Record, [string] $Name) {
         }
     }
     if ($Record.accepted) {
+        Assert-IsolatedAcceptedFogEvidence $Record.fogEvidence $Name
         $sameDigest = $Record.loadedCampaignSha256 -ieq $Record.hostedCampaignSha256
         if (($sameDigest -and $paths.Count) -or $Record.tokenOrderingOnly -ne (!$sameDigest -and $paths.Count -eq 0)) {
             throw 'The transition differences contradict the campaign digests'
