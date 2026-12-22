@@ -9,6 +9,30 @@ operation, the smallest useful result and how a caller can request more.
 Check that the tool works independently of a particular ruleset or AI
 workflow. Keep guidance for combining tools in separate procedural skills.
 
+## Reuse assessment
+
+Before substantial discovery or implementation, apply the
+[reuse-first policy](../AGENTS.md#reuse-first-development) in the milestone
+plan. Keep the assessment brief when the evidence settles the choice.
+
+1. **Find existing work.** Start with the [reuse assessment](REUSE-ASSESSMENT.md)
+   and the relevant source records. Identify what the pinned Java runtime
+   already provides, what changed upstream and which implementations,
+   algorithms and regression scenarios apply. Flag gaps in the evidence.
+2. **Recommend an approach.** Compare direct exposure, adaptation, a narrow
+   backport, an upgrade and independent implementation where viable. Estimate
+   investigation, implementation, testing and ongoing maintenance for each.
+   Explain likely savings, uncertainty and any effect on milestone priority.
+3. **Delegate the gaps.** Give contributors the relevant revisions, paths,
+   tests and open questions. Ask reviewers to check compatibility, licensing,
+   attribution and provenance, distinguish source findings from observed
+   results and verify that independent tests cover adaptations and preserve
+   existing coverage.
+
+The isolated upstream comparison requires separate approval and must precede
+substantial further native runtime development or overlay expansion. Planning
+alone authorizes no implementation, compatibility testing or upgrade.
+
 ## Assign and review work
 
 The primary orchestrator leads architectural reasoning and significant technical

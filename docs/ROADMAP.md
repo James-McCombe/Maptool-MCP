@@ -48,6 +48,14 @@ for unresolved native execution requirements. The validated fixture path
 does not establish real-framework readiness. Further development requires
 owner approval.
 
+The [reuse assessment](REUSE-ASSESSMENT.md) identifies existing native
+capabilities and opportunities to reduce implementation and maintenance work.
+An isolated upstream compatibility assessment is a prerequisite to substantial
+further native runtime development or overlay expansion. Independent read-only
+spatial queries on the current runtime are another prospective direction. Each
+requires separate owner authorization. The research records provide source and
+test-design references for future decisions.
+
 The headless client implements operations and maintains the working campaign
 state needed for efficient interaction. Interfaces expose these capabilities.
 AI consumers retrieve focused information and make decisions. Complete native
@@ -84,7 +92,18 @@ macro execution across versions.
 [Controlled comparisons](../BACKLOG.md#compatibility-testing) could isolate
 regressions in the headless client, upstream MapTool or a framework. Holding
 the client and MapTool versions fixed could also support independent framework
-regression testing. This is a future opportunity with no change to current priorities.
+regression testing. Keep 1.18.9 as the supported baseline. A separately authorized
+assessment should begin offline with registration and first-write propagation.
+Then compare matched client and host versions using the same scenarios and
+identify which overlay changes each version still requires.
+The [RPTools integration assessment](REUSE-UPSTREAM.md) identifies candidate
+changes in model ownership, registration and synchronization. The
+[dwizard0 headless assessment](REUSE-HEADLESS.md) provides test-design references
+for peer observation, fresh joins and campaign replacement using the existing
+isolated wrapper. The ordinary execution gate remains closed and the 6C.3D
+connected initialization authorization is spent, so its uncertain write must
+not be retried. Any connected comparison, code adoption or runtime upgrade
+requires separate approval.
 
 ## Spatial Awareness and Movement
 
@@ -114,6 +133,18 @@ Keep game-specific movement rules separate from generic spatial calculations.
 Creature awareness and perception must remain distinct from GM-level spatial
 knowledge. Use deterministic calculations to identify relevant candidates;
 game-system integrations may interpret movement and perception rules.
+
+The first independent spatial opportunity is read-only occupied footprint queries,
+followed by segment obstruction checks using native grid, wall and mask geometry
+from 1.18.9. A segment result describes geometric obstruction under an explicit
+policy. Movement legality, path costs and creature knowledge remain separate
+questions. Later work could adapt native A* walkers and visibility calculations
+with explicit view inputs and desktop parity evidence. The
+[BurguerJohn assessment](REUSE-BURGUER.md) provides movement and door regression
+references, including footprint sweep and topology preservation cases.
+This direction also provides native primitives for prospective map, token,
+drawing and asset operations, subject to individual authorization and authoritative
+verification of each write.
 
 ## Creature Awareness and Perception
 
@@ -225,6 +256,14 @@ This is a proposed GM policy, not a universal tabletop rules requirement.
 - [ ] Constrain reinforcements and preparations by established populations, travel time, resources, faction knowledge and terrain rather than spawning opposition arbitrarily.
 
 Prefer event-driven simulation and deterministic eligibility checks over continuous real-time AI processing.
+
+For future independent integrations, the BurguerJohn research includes door
+interactions, environmental simulations, follower movement, location layouts and
+portals. Layout previews and event-driven NPC behaviour could use authorized
+native queries and operations while the consumer retains simulation and campaign
+policy. Portal and follower transfers would require verification across both maps
+and explicit handling of partial outcomes. Keep the persistent client useful
+across game systems and frameworks.
 
 ## Game-System Integration
 

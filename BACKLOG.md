@@ -32,6 +32,59 @@ decision. The ordinary native execution gate remains closed. See
 and [the detailed runtime record](docs/HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition).
 Historical Milestone 6 below concerns the legacy persistent C# client.
 
+## Reuse-first development priorities
+
+The [reuse assessment](docs/REUSE-ASSESSMENT.md) records the native capabilities
+and external source evidence behind these priorities. The assessment and this
+backlog do not authorize implementation, code incorporation, dependency changes
+or test execution. Retain MapTool 1.18.9 as the supported baseline.
+
+### Native runtime prerequisites
+
+- [ ] Complete a separately authorized isolated upstream compatibility
+  assessment before substantial further native runtime development or overlay
+  expansion. Compare a fixed upstream development revision against the pin,
+  including library lifecycle, data storage and publication, model threading,
+  schemas, handshake, Java dependencies and native desktop interoperability.
+  Evaluate each overlay change for possible removal, continued need or changed
+  semantics, preserving passive startup, explicit context and effect controls.
+  Use a matched client/server pair in any separately approved connected tests.
+  Compare with the existing baseline before seeking a decision on adoption or
+  selective backports. See [upstream findings](docs/REUSE-UPSTREAM.md).
+- [ ] If separately authorized, investigate the uncertain first outbound write
+  in 6C.3D using existing evidence and an offline synthetic reproduction.
+  Trace script write, notification pairing, encoded-frame comparison, dispatch
+  and completion. The baseline flag was present and false. Compare absent
+  namespace, missing flag, true and false cases independently. No fresh
+  observer verified the outcome. Upstream changes do not establish the cause
+  of this failure. No connected retry is authorized.
+
+### Independent read-only spatial opportunities
+
+- [ ] Prioritize occupied-cell inspection using native grid and token footprint
+  calculations. Cover square grids, both hex parities, offsets, negative
+  coordinates, large and unsnapped tokens, gridless maps and unsupported grids.
+- [ ] Next evaluate obstruction checks for a segment using native masks,
+  walls and movement-blocking geometry. Compare swept footprints, boundary
+  contact, moving-token exclusion, door state and policy with desktop
+  behaviour. Keep results compact and map-specific, with explicit perspective,
+  uncertainty and stale-state handling. A segment result alone cannot establish
+  legal movement. See [movement cases](docs/REUSE-BURGUER.md).
+- [ ] Later assess native A* pathfinding, lighting, sight and fog calculations
+  with explicit view inputs, bounded work, cancellation and desktop parity.
+  Preserve authorization and player visibility boundaries. These read-only
+  candidates can proceed separately from native execution work when approved.
+
+### Future environment authoring
+
+- [ ] Evaluate native map, token, asset,
+  drawing, mask and wall operations and the external door, portal and scene
+  regression examples. Preserve unrelated state and verify individual effects,
+  including partial failure. Keep layout plans, environmental simulation,
+  encounter orchestration and external agents in separate integrations.
+  See [native capability register](docs/REUSE-ASSESSMENT.md#native-capability-register)
+  and [desktop MCP evidence](docs/REUSE-BURGUER.md).
+
 ## MCP forward compatibility
 
 These considerations describe future direction and carry no implementation
@@ -311,21 +364,27 @@ session. See the [password helper instructions](README.md#set-the-gm-password-fo
 
 ### Automated MapTool integration testing
 
-Develop an opt-in integration test harness that launches a disposable MapTool instance and validates the native protocol against a real server.
+Expand the existing opt-in Increment 6C isolated host and observer harness.
+The Windows/Java 21 workflow accepts Java and MapTool application paths and
+checks the pinned 1.18.9 JAR from the repository root. It stages reviewed
+disposable campaign copies in separate fresh roots,
+allocates a loopback listener, generates disposable credentials and checks
+bounded readiness, owned connections, diagnostics, departure, cleanup and
+unchanged campaign file hashes. Host startup still requires a desktop session.
+See [6C.2 and 6C.3A–B usage](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2).
+Generalized integration tests remain future work.
 
-- [ ] Support configurable MapTool JAR and Java runtime paths.
-- [ ] Investigate unattended server startup.
-- [ ] Investigate headless operation and GUI requirements.
-- [ ] Use isolated application settings and temporary directories.
-- [ ] Use a disposable synthetic campaign.
-- [ ] Generate temporary GM credentials.
-- [ ] Allocate an available server port.
-- [ ] Detect server readiness with appropriate timeouts.
-- [ ] Support multiple simultaneous clients.
-- [ ] Capture diagnostic output.
-- [ ] Clean up processes and temporary files after testing.
-- [ ] Ensure the harness cannot interfere with an existing personal MapTool instance.
-- [ ] Keep ordinary unit tests independent of the integration harness.
+- [ ] Generalize isolated startup and cleanup for approved synthetic scenarios,
+  including configurable, verified JAR paths, unattended operation and desktop
+  requirements across versions. Preserve isolation from personal instances.
+- [ ] Expand beyond one paired observer to multiple independent clients and
+  fresh joins. Use the [dwizard0 headless regression scenarios](docs/REUSE-HEADLESS.md)
+  as evidence for campaign replacement, namespace and library additions and
+  removals, assets, delayed registration, concurrent updates and restart.
+  Compare connected peer, authoritative host and late-join observations
+  independently. Restart/save tests require separate authorization.
+- [ ] Preserve fixture and scenario isolation, deadlines, redacted diagnostics,
+  verified cleanup and independence from ordinary unit tests as coverage grows.
 
 #### Compatibility testing
 
@@ -344,4 +403,4 @@ MapTool or framework versions at a time.
 
 Do not distribute personal campaigns, credentials or the MapTool application JAR through the repository.
 
-Keep integration harness infrastructure separate from production code. Keep tests opt-in, including real-server integration tests. Investigate automatic multiplayer server start with a random GM password and an available local port. Review Git exclusions as features are introduced, including personal campaigns, maps, tokens and assets, local configuration, credentials, and generated build/test artifacts. Maintain upstream schema provenance, supported version documentation, licensing and attribution. Consider release tags only when authorized. Mandatory repository hygiene and provenance requirements remain in [AGENTS.md](AGENTS.md).
+Keep integration harness infrastructure separate from production code. Keep tests opt-in, including real-server integration tests. Review Git exclusions as features are introduced, including personal campaigns, maps, tokens and assets, local configuration, credentials, and generated build/test artifacts. Maintain upstream schema provenance, supported version documentation, licensing and attribution. Consider release tags only when authorized. Mandatory repository hygiene and provenance requirements remain in [AGENTS.md](AGENTS.md).

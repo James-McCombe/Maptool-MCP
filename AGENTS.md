@@ -63,13 +63,32 @@
 - Verify delegated findings against primary evidence. Resolve conflicting findings
   before integration and escalate significant uncertainty to the owner.
 
+## Reuse-first development
+
+- Before substantial discovery or implementation, consult the relevant
+  [reuse assessment](docs/REUSE-ASSESSMENT.md) and follow the
+  [planning workflow](docs/DEVELOPMENT.md#reuse-assessment). Revisit completed
+  research only when evidence is insufficient, outdated or contradicted.
+- First check what the Java adapter can expose directly from pinned MapTool.
+  Look for existing algorithms, implementations, regression tests and upstream
+  fixes. Compare adaptation, selective backporting, upgrading and independent
+  development on future cost, compatibility and risk. Account for likely
+  investigation and testing savings when estimating and prioritizing work.
+  Prior investment alone is no reason to retain a weaker solution.
+- Complete a separately authorized, isolated upstream compatibility assessment
+  before substantial further native runtime development or overlay expansion.
+  Keep MapTool 1.18.9 as the supported baseline pending an owner decision.
+- Before incorporating external material, verify compatibility, licensing,
+  provenance and attribution for the selected revision and files, including
+  tests and dependencies. Preserve required notices, record modifications
+  and independently validate adaptations without reducing regression coverage.
+  Research and planning confer no implementation or upgrade authority.
+
 ## Discovery and implementation
 
 - Read only documentation and source files relevant to the active task. Avoid
   repository-wide reviews for isolated changes.
-- Reuse previously established protocol knowledge and upstream findings; avoid repeating completed investigations.
-- Do not repeat upstream source investigations unless existing findings are insufficient,
-  outdated, or contradicted by new evidence.
+- Reuse established protocol knowledge and upstream findings.
 - Record reusable technical findings in the appropriate project documentation, including
   relevant source files, classes, methods, and dependencies.
 - Combine targeted discovery with implementation when native behaviour is sufficiently understood.
