@@ -1,5 +1,30 @@
 # Milestone history and validation
 
+## MVP 2D offline native token movement
+
+The [movement proof](docs/PROTOCOL.md#offline-native-movement-proof-mvp-2d)
+uses the existing MapTool 1.18.9 A* worker and native path format. The
+approval coordinator now supports asynchronous proposals. A fresh read
+and a second route calculation must confirm the approved change before
+the scripted transport captures one full token update.
+
+Synthetic checks cover a two-square move, a detour around movement
+blocking topology, a blocked destination and the origin used by Revert
+Last Move. They compare the full token, including prior coordinates and
+ordered path history. A partial update with correct coordinates and
+old history leaves the outcome uncertain. Tests also cover delayed
+application without a sender broadcast, cancellation, stale geometry,
+fog enabled during recheck and disconnect after possible dispatch.
+The observer remains read-only. No live campaign, movement callback or
+desktop action is part of the proof.
+
+Java 21 compilation, the focused mutation safety, initiative and movement
+actions, and all 68 top-level offline Java regression invocations passed.
+The latter include 32 scripted transport cases and 12 simulated sessions.
+After independent review the focused movement action also passed additional
+pre-dispatch refusals for 129 tokens and a map over 16 MiB. No C# code
+changed in 2D.
+
 ## MVP 2C offline native initiative advancement
 
 Implemented a single [native Next operation](docs/PROTOCOL.md#offline-native-advancement-proof-mvp-2c)

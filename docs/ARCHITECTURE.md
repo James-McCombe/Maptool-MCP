@@ -358,6 +358,22 @@ validation of operation-specific callbacks and
 preservation. See the [native mutation assessment](NATIVE-MUTATION-ASSESSMENT.md#operation-findings)
 and [offline safety tests](../src/MapTool.Headless.Java/README.md#offline-native-mutation-safeguards-mvp-2b).
 
+### Offline movement planning (MVP 2D)
+
+Movement shares the approval coordinator with initiative. Proposal
+calculation can complete asynchronously, so the model thread stays
+available for event processing while [native pathfinding](NATIVE-PATHFINDING.md#persistent-gm-observer)
+runs. Each calculation has a six-second deadline, including the worker's
+five-second search window. Rechecking after approval cannot extend the
+grant. Cancellation retires the pending plan before signalling its worker.
+Late results cannot dispatch a move or complete a different request.
+The preview slot remains busy until the worker exits.
+
+The [synthetic movement proof](PROTOCOL.md#offline-native-movement-proof-mvp-2d)
+retains the original map snapshot locally for revalidation. Approval binds
+the target and full before/after token records. Only the test harness can
+capture a movement message. The read-only observer has no movement command.
+
 ## Human authority and incremental development
 
 - Preserve human GM authority to inspect, interrupt, correct and override AI

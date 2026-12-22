@@ -58,6 +58,8 @@ $native = @{
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestMutationSafety
 # Offline focused MVP 2C native initiative advancement
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestInitiativeAdvance
+# Offline focused MVP 2D native token movement
+.\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestTokenMovement
 # Offline integrated suite, including spatial, vision, activity, chat and mutation safeguards
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
 ```
@@ -112,6 +114,16 @@ arguments and also runs under `Test`. The Java and C# tests compare the
 baseline, proposed list and full message against a [shared synthetic fixture](../../tests/fixtures/native-initiative-1.18.9.txt).
 The [native Next proof](../../docs/PROTOCOL.md#offline-native-advancement-proof-mvp-2c)
 captures requests in memory. It adds no production MCP tool or mutation IPC.
+
+## Offline native token movement (MVP 2D)
+
+`TestTokenMovement` uses the native pathfinding worker and a scripted
+single-writer fixture. It runs movement and disconnect scenarios in
+separate JVMs, accepts no client arguments and also runs under `Test`.
+The fixture captures a full token update in memory and checks its ordered
+path, previous coordinates and unrelated fields. The legacy C# `setXY`
+command leaves the old path in place. See the [movement proof and limits](../../docs/PROTOCOL.md#offline-native-movement-proof-mvp-2d).
+There is no live server or MCP write tool in this proof.
 
 ## Isolated native pathfinding proof
 

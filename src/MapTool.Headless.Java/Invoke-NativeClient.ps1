@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)] [string] $JavaHome,
     [Parameter(Mandatory)] [string] $MapToolApp,
     [Parameter(Mandatory)] [string] $UpstreamSource,
-    [ValidateSet('Build', 'Test', 'TestMutationSafety', 'TestInitiativeAdvance',
+    [ValidateSet('Build', 'Test', 'TestMutationSafety', 'TestInitiativeAdvance', 'TestTokenMovement',
         'TestPathfinding', 'TestSemantic', 'TestDatastore', 'TestControlled', 'TestHarness',
         'TestLauncher', 'ExportProbe', 'LiveObserve', 'LiveRun', 'LiveVerify', 'Run')] [string] $Action = 'Build',
     [string[]] $ClientArguments = @()
@@ -12,7 +12,7 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $buildPath = 'artifacts/native-headless'
 $livePhases = @{ LiveObserve = 'observe'; LiveRun = 'run'; LiveVerify = 'verify' }
 $livePhase = $livePhases[$Action]
-$restrictedOffline = $Action -in @('TestMutationSafety', 'TestInitiativeAdvance', 'TestLauncher', 'ExportProbe')
+$restrictedOffline = $Action -in @('TestMutationSafety', 'TestInitiativeAdvance', 'TestTokenMovement', 'TestLauncher', 'ExportProbe')
 $liveRoot = Join-Path $repo "$buildPath/live-probe"
 if ($livePhase) {
     # Never let client arguments expand to Java argument files or select an internal child mode.
@@ -141,6 +141,18 @@ if ($Action -in @('Test', 'TestInitiativeAdvance')) {
             "-Dmaptool.initiativeParityFixture=$parity" '-cp' $classpath `
             net.rptools.maptool.headless.NativeInitiativeSessionTests @scenarioArgs
         if ($LASTEXITCODE -ne 0) { throw "Offline initiative scenario failed: $scenario" }
+    }
+}
+if ($Action -in @('Test', 'TestTokenMovement')) {
+    # Reuse the native preview's JVM settings. Each terminal outcome needs a fresh coordinator.
+    foreach ($scenario in @('move', 'disconnect')) {
+        $movementData = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $movementData | Out-Null
+        & $java '--add-opens=java.desktop/java.awt=ALL-UNNAMED' '--add-opens=java.base/java.util=ALL-UNNAMED' `
+            '-Djava.awt.headless=true' '-Dmaptool.stageOne=true' '-Dmaptool.mcpObserver=true' `
+            "-DMAPTOOL_DATADIR=$movementData" "-DMAPTOOL_LOGDIR=$movementData/logs" `
+            '-cp' $classpath net.rptools.maptool.headless.NativeMovementSessionTests $scenario
+        if ($LASTEXITCODE -ne 0) { throw "Offline token movement scenario failed: $scenario" }
     }
 }
 if ($Action -in @('Test', 'TestPathfinding')) {

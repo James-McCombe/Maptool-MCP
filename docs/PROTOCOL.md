@@ -750,7 +750,10 @@ documented in [authoritative token inspection](#authoritative-token-inspection).
 
 ## Token mutations
 
-Absolute movement sends the native `setXY` operation and reports success after a targeted authoritative map refresh confirms the requested coordinates.
+Legacy C# movement uses `setXY` and verifies the requested coordinates on
+a fresh map read. MapTool 1.18.9's `Token.updateProperty` calls `setX` and
+`setY`, which record the previous coordinates. The old `lastPath` remains
+in place, so Revert Last Move may still point to a different origin.
 
 The client provides a game-system-agnostic operation for setting one raw string
 property on an existing token. It sends MapTool 1.18.9's native
@@ -776,6 +779,33 @@ interrupted write or verification may leave the outcome uncertain. Reconcile
 before retrying. Native refreshes have no correlation ID or atomic compare-and-set.
 
 Reusable token mutation operations on `PersistentMapToolSession` are `MoveTokenAsync` and `SetTokenPropertyAsync`.
+
+### Offline native movement proof (MVP 2D)
+
+The [movement operation](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativeTokenMovement.java)
+requires a known vanilla synthetic fixture, one writer and a GM. It handles
+one aligned, snapped, single-cell token on a fog-free square grid. It runs
+the [native A* worker](NATIVE-PATHFINDING.md#persistent-gm-observer) after
+the first map refresh and again after approval. The second raw map must
+equal the first, so even an unrelated change can invalidate the proposal.
+The target must survive native model conversion without field loss.
+The proof limits inputs to 128 map tokens, a 16 MiB map, a 1 MiB token
+and a complete route of at most 256 cells including both endpoints.
+
+As in `AbstractZoneWalker.getPath` and `ZoneRenderer.commitMoveSelectionSet`,
+the [builder](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativeMoveToken.java)
+records the ordered cells, the start and end waypoints and the previous
+pixel coordinates. It changes only the position and movement history on
+the fresh token. The fixture captures a full `PutTokenMsg` in memory.
+Verification compares the complete token on fresh reads. The server
+normally excludes the sender from the token broadcast.
+
+An actual full replacement can overwrite concurrent edits or recreate a
+deleted token. MapTool has no atomic revision check. The
+[approval coordinator](ARCHITECTURE.md#offline-native-mutation-safety-foundation-mvp-2b)
+freezes on uncertain delivery without resending or restoring. This proof
+does not run movement hooks, expose fog, enforce game rules or establish
+server persistence.
 
 ## Initiative operations
 
