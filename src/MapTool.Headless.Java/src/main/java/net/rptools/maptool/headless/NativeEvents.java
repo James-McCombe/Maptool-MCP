@@ -3,6 +3,8 @@ package net.rptools.maptool.headless;
 
 import java.awt.EventQueue;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import net.rptools.lib.MD5Key;
 import net.rptools.maptool.client.MapToolClient;
@@ -26,6 +28,45 @@ public final class NativeEvents {
     // GetZone has no request ID: at most one refresh may be outstanding.
     private static GUID refreshingMap;
     private static javax.swing.Timer refreshTimer;
+    private static final AtomicLong receivedSequence = new AtomicLong();
+    // Only the receive-side candidate stamp is touched outside the EDT.
+    private static volatile NativeMutationRefresh.Pending mutationRefresh;
+    private static long mutationPolicyEpoch;
+    private static boolean mutationPolicyPresent;
+    private static boolean mutationPropertiesPresent;
+
+    static void recordMutationHandshakePolicy(boolean present) {
+        if (!EventQueue.isDispatchThread()) throw new IllegalStateException("Native model thread required");
+        mutationPolicyEpoch++;
+        mutationPolicyPresent = present;
+        mutationPropertiesPresent = false;
+    }
+
+    static long mutationPolicyEpoch() { return mutationPolicyEpoch; }
+
+    static boolean mutationPolicyAvailable() { return mutationPolicyPresent && mutationPropertiesPresent; }
+
+    private static void observeMutationPolicy(Message message) {
+        switch (message.getMessageTypeCase()) {
+            case SET_CAMPAIGN_MSG -> {
+                mutationPolicyEpoch++;
+                mutationPropertiesPresent = message.getSetCampaignMsg().getCampaign().hasProperties();
+            }
+            case SET_SERVER_POLICY_MSG -> {
+                mutationPolicyEpoch++;
+                mutationPolicyPresent = message.getSetServerPolicyMsg().hasPolicy();
+            }
+            case UPDATE_CAMPAIGN_MSG -> {
+                mutationPolicyEpoch++;
+                mutationPropertiesPresent = message.getUpdateCampaignMsg().hasProperties();
+            }
+            case PLAYER_CONNECTED_MSG, PLAYER_DISCONNECTED_MSG -> mutationPolicyEpoch++;
+            case UPDATE_INITIATIVE_MSG -> {
+                if (message.getUpdateInitiativeMsg().hasOwnerPermission()) mutationPolicyEpoch++;
+            }
+            default -> {}
+        }
+    }
 
     static boolean synchronizing() {
         return refreshingMap != null;
@@ -35,21 +76,110 @@ public final class NativeEvents {
         if (refreshingMap != null) {
             if (!refreshingMap.equals(zone.getId()))
                 throw new IllegalStateException("Concurrent map reconciliation required");
+            if (mutationRefresh != null)
+                mutationRefresh.invalidate("Passive reconciliation became necessary during mutation refresh");
             return;
         }
         NativePathPreview.movementInputsChanged();
         refreshingMap = zone.getId();
-        refreshTimer = new javax.swing.Timer(15_000, ignored -> StageOne.fail("Map reconciliation timed out"));
+        refreshTimer = new javax.swing.Timer(15_000, event -> {
+            if (event.getSource() == refreshTimer) StageOne.fail("Map reconciliation timed out");
+        });
         refreshTimer.setRepeats(false);
         refreshTimer.start();
         client.getServerCommand().getZone(refreshingMap);
         mapEvent("map_sync_pending", zone);
     }
 
+    static void startMutationRefresh(NativeMutationRefresh.Pending pending) {
+        if (!EventQueue.isDispatchThread() || refreshingMap != null)
+            throw new IllegalStateException("Map reconciliation pending");
+        NativePathPreview.movementInputsChanged();
+        refreshingMap = pending.mapId;
+        mutationRefresh = pending;
+        refreshTimer = new javax.swing.Timer(25, ignored -> {
+            if (mutationRefresh == pending && pending.poll()) {
+                StageOne.fail("Native map refresh did not drain");
+                failMutationRefresh("Native map refresh did not drain");
+            }
+        });
+        refreshTimer.start();
+        // Exclude already-received frames awaiting EDT processing, even if they happen to
+        // contain the requested map. There is still no identifier distinguishing a concurrent
+        // same-map replacement received after this point from the actual response.
+        pending.sentAfter = receivedSequence.get();
+        try {
+            pending.client.getServerCommand().getZone(refreshingMap);
+            mapEvent("map_sync_pending", pending.originalZone);
+        } catch (RuntimeException | LinkageError error) {
+            pending.invalidate("Native map refresh transmission failed");
+            pending.publishFailure();
+            // The send may have started. Keep the slot reserved until a response drains it.
+        }
+    }
+
+    static void cancelMutationRefresh(CompletableFuture<NativeMutationRefresh.Snapshot> request) {
+        if (mutationRefresh != null && mutationRefresh.result == request) request.cancel(false);
+    }
+
+    private static void clearRefresh() {
+        refreshingMap = null;
+        mutationRefresh = null;
+        refreshTimer.stop();
+        refreshTimer = null;
+    }
+
+    private static void failMutationRefresh(String reason) {
+        var pending = mutationRefresh;
+        if (pending == null) return;
+        pending.invalidate(reason);
+        clearRefresh();
+        pending.publishFailure();
+    }
+
+    private static boolean matchingZone(NativeMutationRefresh.Pending pending, Message message) {
+        return pending != null && message.hasPutZoneMsg() && message.getPutZoneMsg().hasZone()
+                && pending.mapId.toString().equals(message.getPutZoneMsg().getZone().getId());
+    }
+
+    private static void finishMutationRefresh(MapToolClient client, Message message, long sequence) {
+        var pending = mutationRefresh;
+        if (pending == null) return;
+        if (!matchingZone(pending, message)) {
+            pending.checkScope(client, pending.originalZone);
+            pending.publishFailure();
+            return;
+        }
+        if (sequence <= pending.sentAfter) {
+            pending.invalidate("Map replacement was received before the authoritative request");
+            pending.publishFailure();
+            return;
+        }
+        if (pending.latestCandidate.get() > sequence) {
+            // Two same-map candidates overlap. We cannot identify which one is the reply,
+            // nor safely give the same slot to a later request.
+            StageOne.fail("Ambiguous native map refresh responses");
+            failMutationRefresh("Ambiguous native map refresh responses");
+            return;
+        }
+        var zone = client.getCampaign().getZone(pending.mapId);
+        pending.checkScope(client, zone);
+        mapEvent("map_reconciled", zone);
+        clearRefresh();
+        pending.publish(message.getPutZoneMsg().getZone());
+    }
+
     public static void enqueue(MapToolClient client, Message message) {
+        long sequence = receivedSequence.incrementAndGet();
+        var receiving = mutationRefresh;
+        if (matchingZone(receiving, message)) receiving.latestCandidate.accumulateAndGet(sequence, Math::max);
         EventQueue.invokeLater(() -> {
-            if (StageOne.failure.get() != null || StageOne.stopping.getCount() == 0) return;
+            if (StageOne.failure.get() != null || StageOne.stopping.getCount() == 0) {
+                failMutationRefresh("Native session unavailable during map refresh");
+                return;
+            }
             try {
+                if (mutationRefresh != null) mutationRefresh.checkScope(client, mutationRefresh.originalZone);
                 // Preview snapshots depend on native geometry, terrain, actor and policy state,
                 // independent of whether an event changes the public activity history.
                 switch (message.getMessageTypeCase()) {
@@ -62,6 +192,10 @@ public final class NativeEvents {
                     default -> {}
                 }
                 apply(client, message);
+                // Even an A-to-B-to-A policy or roster transition invalidates a proposal.
+                // The observer may accept protobuf defaults; a mutation scope requires a
+                // present native policy and campaign properties, including in the handshake.
+                observeMutationPolicy(message);
                 switch (message.getMessageTypeCase()) {
                     case SET_CAMPAIGN_MSG, PUT_ZONE_MSG, REMOVE_ZONE_MSG, PUT_TOKEN_MSG, EDIT_TOKEN_MSG,
                             REMOVE_TOKEN_MSG, REMOVE_TOKENS_MSG, UPDATE_TOKEN_PROPERTY_MSG ->
@@ -70,15 +204,22 @@ public final class NativeEvents {
                 }
                 NativeAdapter.selection.reconcile(client);
                 NativeExecution.invalidateStale();
+                if (StageOne.failure.get() != null || StageOne.stopping.getCount() == 0)
+                    failMutationRefresh("Native session unavailable during map refresh");
+                else finishMutationRefresh(client, message, sequence);
             } catch (RuntimeException | LinkageError error) {
                 StageOne.fail("Native event failed: " + message.getMessageTypeCase()
                         + " (" + error.getClass().getSimpleName() + ")");
+                failMutationRefresh("Native event rejected during map refresh");
             }
         });
     }
 
     public static void malformed() {
-        EventQueue.invokeLater(() -> StageOne.fail("Malformed native message"));
+        EventQueue.invokeLater(() -> {
+            StageOne.fail("Malformed native message");
+            failMutationRefresh("Malformed message during native map refresh");
+        });
     }
 
     private static Zone zone(MapToolClient client, String id) {
@@ -325,9 +466,10 @@ public final class NativeEvents {
                 boolean added = client.getCampaign().getZone(z.getId()) == null;
                 client.getCampaign().putZone(z);
                 NativeActivity.forgetMap(z.getId());
-                if (z.getId().equals(refreshingMap)) {
-                    refreshingMap = null;
-                    refreshTimer.stop();
+                if (mutationRefresh != null && z.getId().equals(refreshingMap))
+                    mutationRefresh.activityCursorReset = true;
+                if (z.getId().equals(refreshingMap) && mutationRefresh == null) {
+                    clearRefresh();
                     mapEvent("map_reconciled", z);
                 }
                 mapEvent(added ? "map_added" : "map_updated", z);

@@ -54,7 +54,9 @@ $native = @{
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestHarness
 # Offline focused Increment 6B.2A exporter and restricted launcher tests
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestLauncher
-# Offline integrated suite, including spatial, vision, activity and chat scenarios
+# Offline focused MVP 2B mutation safeguards
+.\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestMutationSafety
+# Offline integrated suite, including spatial, vision, activity, chat and mutation safeguards
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
 ```
 
@@ -80,6 +82,25 @@ The integrated `Test` action includes this harness as one top-level process.
 See [Increment 6B.1](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#offline-connected-client-harness-increment-6b1).
 `TestLauncher` exercises the exporter and restricted launcher in two offline
 top-level JVM processes, also included in the integrated `Test` action.
+
+## Offline native mutation safeguards (MVP 2B)
+
+`TestMutationSafety` runs `NativeMutationTests` in a separate JVM with a
+fresh data directory and scripted, in-memory transport and operation
+fixtures. The action accepts no client arguments and is included in `Test`.
+It exercises proposal preparation, scope and approval validation, serialized
+map refresh, one simulated dispatch, bounded verification, cancellation and
+the freeze on an uncertain result.
+
+The internal Java safeguards use the existing model-thread reconciliation
+boundary and preserve detached native state for comparison. Map replacement
+can reset the activity cursor, which the verification result records. The
+MCP surface continues to expose the existing observer tools. The safeguards
+have no mutation IPC, owner interaction workflow or concrete mutation sender.
+See the [internal safety boundary](../../docs/ARCHITECTURE.md#offline-native-mutation-safety-foundation-mvp-2b)
+and [native mutation assessment](../../docs/NATIVE-MUTATION-ASSESSMENT.md)
+for the authorization model and protocol limitations. Connected validation
+and gameplay operations require later milestones and separate approval.
 
 ## Isolated native pathfinding proof
 

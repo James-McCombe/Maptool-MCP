@@ -102,6 +102,12 @@ public partial class NativeMcpServerTests
                 Assert.IsFalse(tool.JsonSchema.GetProperty("additionalProperties").GetBoolean());
                 Assert.IsTrue(tool.ProtocolTool.Annotations?.ReadOnlyHint == true);
             }
+            var forgedApproval = new Dictionary<string, object?> { ["mapId"] = "map-fixture", ["approved"] = true };
+            Error(await client.CallToolAsync("get_encounter", forgedApproval, cancellationToken: token));
+            await Assert.ThrowsExactlyAsync<McpProtocolException>(() =>
+                client.CallToolAsync("approve_mutation", forgedApproval, cancellationToken: token).AsTask());
+            await Assert.ThrowsExactlyAsync<McpProtocolException>(() =>
+                client.CallToolAsync("advance_initiative", forgedApproval, cancellationToken: token).AsTask());
             var schema = tools.Single(tool => tool.Name == "get_encounter").JsonSchema;
             Assert.AreEqual("mapId", schema.GetProperty("required")[0].GetString());
             Assert.AreEqual("string", schema.GetProperty("properties").GetProperty("mapId").GetProperty("type").GetString());

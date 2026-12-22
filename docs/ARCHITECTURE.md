@@ -303,6 +303,61 @@ implemented through Increment 5. Ordinary native operation remains passive.
 Additional API migration, real framework initialization and general callback
 completion require separate approval. See [current runtime disposition](HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition).
 
+### Offline native mutation safety foundation (MVP 2B)
+
+The default MCP observer remains read-only. MVP 2B establishes internal
+authorization and verification components using synthetic operations against
+the pinned 1.18.9 runtime. The foundation has no production mutation IPC,
+concrete mutation sender, owner interaction workflow or connected proof.
+
+Use native MapTool operations on the Java connection first. Reuse the
+[legacy C# verification sequence](PROTOCOL.md#mutation-verification-cancellation-and-uncertain-outcomes)
+from [persistent initiative](../src/MapTool.Protocol/PersistentInitiativeMutations.cs)
+and [token operations](../src/MapTool.Protocol/PersistentTokenMutations.cs).
+Their transport, frame counters and cache belong to the legacy connection.
+Passing a grant to Java alone cannot establish whether a MapTool frame
+was written.
+
+The C# host owns the authority to request human approval. Its internal
+authorization session binds the approval and handoff callbacks independently
+of consumer arguments. A grant is tied to a single immutable proposal,
+including session and campaign generation, GM identity, campaign, map,
+operation, target, expected state, proposed change, policy inputs and expiry.
+The host tracks consumption and outcome and rejects replay or a grant for
+another session. The host retains up to 128 proposal records per session
+and refuses new grants at capacity to preserve replay protection. Approval
+expires after two minutes. The host waits up to 30 seconds for a result
+after handoff.
+
+Java owns the native scope and model state. The foundation captures a fresh
+map before proposing and refreshes it again after approval, rechecking the
+scope, available policy and expected state. Missing policy data or observed
+policy changes invalidate approval even if the old values return.
+The refresh shares the existing reconciliation boundary and serializes
+reads while allowing model events to continue on the EDT. A matching,
+current proposal allows one simulated dispatch. Verification compares
+subsequent native snapshots with the proposal and distinguishes unsent, verified and
+uncertain. As in the C# client, verification allows ten seconds with
+200 ms between reads. Repeat a read only while the baseline persists.
+Cancellation before dispatch prevents it. After possible dispatch, the
+verification result is retained independently of the caller's lifetime.
+Ambiguous evidence freezes further grants or dispatches in the affected
+session. The result reports activity cursor resets observed before completion.
+A late reply can still reset history after cancellation or timeout. Check
+the cursor again on the next activity read.
+
+`GetZone` has no request identifier or atomic compare-and-swap. Its snapshot
+can precede an already-submitted write. An unsolicited same-map response can
+be ambiguous. The map does not establish fresh campaign policy or prove
+which client caused a change. Keep initial trials to a single writer and
+require independent settled evidence and owner review of uncertainty.
+The internal coordinator cancels its current operation. Bind cancellation
+to an individual proposal before introducing cross-process requests.
+Real movement and initiative operations require separate approval and
+validation of operation-specific callbacks and
+preservation. See the [native mutation assessment](NATIVE-MUTATION-ASSESSMENT.md#operation-findings)
+and [offline safety tests](../src/MapTool.Headless.Java/README.md#offline-native-mutation-safeguards-mvp-2b).
+
 ## Human authority and incremental development
 
 - Preserve human GM authority to inspect, interrupt, correct and override AI

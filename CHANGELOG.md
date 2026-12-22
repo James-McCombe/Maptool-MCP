@@ -1,5 +1,22 @@
 # Milestone history and validation
 
+## MVP 2B offline mutation safeguards
+
+Added an internal C# approval session and a Java coordinator for the
+existing MapTool 1.18.9 client. Synthetic operations exercise fresh map
+reads, single-use authorization, policy and state rechecks, cancellation
+and uncertain outcomes. The [safety design](docs/ARCHITECTURE.md#offline-native-mutation-safety-foundation-mvp-2b)
+records how the native path reuses the legacy C# verification sequence.
+The observer retains its 16 read-only tools. No gameplay sender, mutation
+IPC or live validation is included.
+
+The Release build passed with zero warnings or errors. All 12 focused
+checks and all 442 .NET regression tests passed with no skips. The
+standalone Java 21 safeguards and all 64 top-level offline Java invocations
+passed, including 32 scripted transport cases and 12 simulated sessions.
+Review prompted tests for policy changes that later revert, cancellation
+during validation and delayed or failed approval callbacks.
+
 ## MVP 1D.4D desktop validation
 
 On 22 December 2026 the owner accepted the read-only movement preview

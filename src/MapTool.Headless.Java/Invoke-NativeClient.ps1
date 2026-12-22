@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)] [string] $JavaHome,
     [Parameter(Mandatory)] [string] $MapToolApp,
     [Parameter(Mandatory)] [string] $UpstreamSource,
-    [ValidateSet('Build', 'Test', 'TestPathfinding', 'TestSemantic', 'TestDatastore', 'TestControlled', 'TestHarness',
+    [ValidateSet('Build', 'Test', 'TestMutationSafety',
+        'TestPathfinding', 'TestSemantic', 'TestDatastore', 'TestControlled', 'TestHarness',
         'TestLauncher', 'ExportProbe', 'LiveObserve', 'LiveRun', 'LiveVerify', 'Run')] [string] $Action = 'Build',
     [string[]] $ClientArguments = @()
 )
@@ -11,16 +12,17 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $buildPath = 'artifacts/native-headless'
 $livePhases = @{ LiveObserve = 'observe'; LiveRun = 'run'; LiveVerify = 'verify' }
 $livePhase = $livePhases[$Action]
+$restrictedOffline = $Action -in @('TestMutationSafety', 'TestLauncher', 'ExportProbe')
 $liveRoot = Join-Path $repo "$buildPath/live-probe"
 if ($livePhase) {
     # Never let client arguments expand to Java argument files or select an internal child mode.
     if (!$ClientArguments.Count -or ($ClientArguments | Where-Object { $_ -match '^@' })) {
         throw 'Explicit restricted probe arguments required'
     }
-} elseif ($Action -in @('TestLauncher', 'ExportProbe') -and $ClientArguments.Count) {
-    throw 'The offline launcher checks and fixed probe export accept no client arguments'
+} elseif ($restrictedOffline -and $ClientArguments.Count) {
+    throw 'The offline checks and fixed probe export accept no client arguments'
 }
-$restrictedBuild = $livePhase -or $Action -in @('TestLauncher', 'ExportProbe')
+$restrictedBuild = $livePhase -or $restrictedOffline
 if ($restrictedBuild) {
     # Do not load stale classes from a previous adapter or fixture build.
     $buildPath += '/probe-' + [Guid]::NewGuid().ToString('N')
@@ -116,6 +118,15 @@ if ($Action -eq 'Test') {
         & $java @vm net.rptools.maptool.headless.NativeRegistrationLifecycleTests $scenario
         if ($LASTEXITCODE -ne 0) { throw "Java registration lifecycle scenario failed: $scenario" }
     }
+}
+if ($Action -in @('Test', 'TestMutationSafety')) {
+    # Use a separate JVM for the synthetic refresh and authorization fixtures.
+    $mutationData = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $mutationData | Out-Null
+    & $java '-Djava.awt.headless=true' '-Dmaptool.stageOne=true' '-Dmaptool.mcpObserver=true' `
+        "-DMAPTOOL_DATADIR=$mutationData" "-DMAPTOOL_LOGDIR=$mutationData/logs" `
+        '-cp' $classpath net.rptools.maptool.headless.NativeMutationTests
+    if ($LASTEXITCODE -ne 0) { throw "Offline mutation safety tests failed: $LASTEXITCODE" }
 }
 if ($Action -in @('Test', 'TestPathfinding')) {
     foreach ($testClass in @('net.rptools.maptool.client.walker.astar.PathPreviewTests',

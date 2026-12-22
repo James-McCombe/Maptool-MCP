@@ -30,6 +30,7 @@ public final class NativeGameData {
     public static void receiveHandshake(ConnectionSuccessfulMsg message) {
         EventQueue.invokeLater(() -> {
             if (StageOne.stopping.getCount() == 0 || StageOne.failure.get() != null) return;
+            NativeEvents.recordMutationHandshakePolicy(message.hasServerPolicyDto());
             clear();
             if (!message.hasGameDataDto()) {
                 report("missing");
