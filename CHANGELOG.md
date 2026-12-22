@@ -1,5 +1,23 @@
 # Milestone history and validation
 
+## MVP 1A — Read-only MCP observer
+
+The [local stdio server](README.md#read-only-mcp-observer-mvp-1a) exposes
+`get_status`, `list_maps` and `get_encounter`. It uses one persistent native GM
+session. The native adapter resolves participant names and ordered initiative
+entries together on the event dispatch thread. Synchronization blocks map
+and encounter queries. Independent review identified a missing startup bound.
+The corrected server closes a stalled child and reports a disconnected
+session. Follow-up review found no material defects.
+
+Locked restore and the Release build passed with zero build warnings or
+errors. All 415 .NET tests passed, including seven MCP integration tests.
+The full offline Java suite passed. A subsequent Java rebuild and in-memory
+observer scenario passed with an additional connected-status assertion.
+A separate process test of the compiled DLL and a synthetic Java child
+verified MCP discovery, all three tools, current participant lookup and
+shutdown on input closure. Live encounter validation remains outstanding.
+
 ## Native runtime increment 6C.3 — Isolated PF2E validation paused
 
 Starting from `fee2abb`, the [passive observer](docs/HEADLESS-RUNTIME-INVESTIGATION.md#isolated-pf2e-passive-observer-6c3ab)

@@ -91,6 +91,14 @@ final class NativeConnectedTransportTests {
             startup(transport, name);
             EventQueue.invokeAndWait(() -> check(client.rosterMatches() && StageOne.campaignGeneration() == 1,
                     "complete native startup"));
+            EventQueue.invokeAndWait(() -> {
+                var status = (java.util.Map<?, ?>) NativeAdapter.execute(client, "get_observer_status", new com.google.gson.JsonObject());
+                check(status.get("connected").equals(true) && status.get("role").equals("GM")
+                        && status.get("state").equals("Connected") && status.get("synchronizing").equals(false)
+                        && status.get("passiveRuntimeReady").equals(true) && status.get("executionReady").equals(false)
+                        && status.get("gameDataStatus").equals("ready"), "connected observer status");
+                check(status.get("campaign").equals(NativeAdapter.campaign(client)), "observer campaign summary");
+            });
         }
         var key = new MD5Key(NativeProbeLibrary.assetKey());
         var campaign = client.getCampaign();

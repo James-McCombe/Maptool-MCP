@@ -4,8 +4,8 @@
 
 MapTool MCP is a headless MapTool client designed for AI-assisted interaction
 and control. MapTool remains authoritative for campaign state and execution.
-The current interface is the C# console. External APIs, including MCP, are
-planned integrations.
+The C# application provides an interactive console and an opt-in, read-only
+MCP interface over local standard input and output.
 
 The client implements operations and maintains operational state. Interfaces
 expose client capabilities to AI applications and other consumers. AI
@@ -42,11 +42,10 @@ framework information on demand when the protocol supports it. The cache holds
 operational state needed for efficient interaction. It is not a duplicate
 database of every native object.
 
-The underlying client functionality remains independent of MCP transport as
-practical. The console is the current interface. HTTP, MCP, discovery of capabilities and
-procedural AI skills are future proposals that could expose the same client
-functionality to multiple consumers. This decision does not establish a new API
-abstraction or implementation requirement.
+The underlying client functionality stays independent of MCP transport.
+The C# application limits the [MVP 1A observer](../README.md#read-only-mcp-observer-mvp-1a)
+to status, map discovery and encounter inspection. HTTP, a capability registry
+and procedural AI skills remain future proposals.
 
 AI applications should use focused queries and documented interfaces to
 retrieve the information needed for a decision. They do not need to understand
@@ -149,8 +148,8 @@ single persistent native GM connection and campaign model in default mode.
 `NativeConsole` manages the child process, checks command syntax and prints
 JSON results and events. `NativeAdapterProcess` checks response envelopes and
 correlates requests. Consumer-specific result interpretation and authorization
-belong at the C# application boundary in future integrations. The current
-console has no per-consumer authorization layer.
+belong at the C# application boundary. The local MCP consumer must be trusted
+with GM information. The application has no per-consumer player visibility policy.
 
 The C# console launches Java and waits for readiness over UTF-8
 newline-delimited JSON. Responses correlate by request ID; structured

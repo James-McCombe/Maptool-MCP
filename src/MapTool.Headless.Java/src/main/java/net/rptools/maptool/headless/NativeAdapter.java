@@ -16,6 +16,7 @@ import net.rptools.maptool.model.player.LocalPlayer;
 /** One native session with a line-delimited JSON control channel. */
 public final class NativeAdapter {
     private static final Gson gson = new Gson();
+    private static final Gson observerGson = new GsonBuilder().serializeNulls().create();
     private static PrintWriter protocol;
     private static volatile boolean ready;
     static final NativeSelection selection = new NativeSelection();
@@ -35,6 +36,10 @@ public final class NativeAdapter {
 
     private static synchronized void send(Object message) {
         protocol.println(gson.toJson(message));
+    }
+
+    private static synchronized void sendObserverStatus(Object message) {
+        protocol.println(observerGson.toJson(message));
     }
 
     static void event(String name, Object data) {
@@ -147,9 +152,42 @@ public final class NativeAdapter {
                 "mapCount", c.getZones().size(), "landingMapId", Objects.toString(c.getLandingMapId(), ""));
     }
 
+    private static Map<String, Object> observerStatus(MapToolClient client) {
+        var result = new LinkedHashMap<>(status(client));
+        result.remove("windows");
+        boolean available = Boolean.TRUE.equals(result.get("connected"))
+                && !Boolean.TRUE.equals(result.get("synchronizing")) && client.getCampaign() != null;
+        result.put("campaign", available ? campaign(client) : null);
+        return result;
+    }
+
+    private static Map<String, Object> encounter(MapToolClient client, JsonObject parameters) {
+        var campaign = client.getCampaign();
+        var mapId = parameters.getAsJsonPrimitive("mapId");
+        if (mapId == null || !mapId.isString()) throw new IllegalArgumentException("Map ID required");
+        var zone = campaign.getZones().stream()
+                .filter(z -> z.getId().toString().equals(mapId.getAsString())).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Unknown map"));
+        var list = zone.getInitiativeList();
+        int current = list.getCurrent();
+        if (current < -1 || current >= list.getSize())
+            throw new IllegalStateException("Invalid current initiative index");
+        var entries = new ArrayList<Map<String, Object>>();
+        for (int index = 0; index < list.getSize(); index++) {
+            var entry = list.getTokenInitiative(index);
+            var token = zone.getToken(entry.getId());
+            if (token == null) throw new IllegalStateException("Unresolved initiative token");
+            entries.add(Map.of("index", index, "tokenId", entry.getId().toString(),
+                    "name", token.getName(), "holding", entry.isHolding(),
+                    "state", Objects.toString(entry.getState(), "")));
+        }
+        return Map.of("campaignId", campaign.getId().toString(), "mapId", zone.getId().toString(),
+                "mapName", zone.getName(), "round", list.getRound(), "current", current, "entries", entries);
+    }
+
     static Object execute(MapToolClient client, String operation, JsonObject parameters) {
         if (StageOne.failure.get() != null) throw new IllegalStateException("Native session invalid");
-        if (NativeEvents.synchronizing() && !Set.of("get_status", "get_runtime_info", "shutdown").contains(operation))
+        if (NativeEvents.synchronizing() && !Set.of("get_status", "get_observer_status", "get_runtime_info", "shutdown").contains(operation))
             throw new IllegalStateException("Map reconciliation pending");
         return switch (operation) {
             case "list_macros" -> {
@@ -178,6 +216,8 @@ public final class NativeAdapter {
             }
             case "get_current_map", "set_current_map", "get_selected_tokens", "select_tokens", "clear_selection" -> selection.execute(client, operation, parameters);
             case "get_status" -> status(client);
+            case "get_observer_status" -> observerStatus(client);
+            case "get_encounter" -> encounter(client, parameters);
             case "get_campaign_info" -> campaign(client);
             case "get_runtime_info" -> Map.of("mapToolVersion", MapTool.getVersion().toString(),
                     "adapterVersion", 1, "javaVersion", System.getProperty("java.version"));
@@ -228,8 +268,12 @@ public final class NativeAdapter {
             if (id.isBlank()) throw new IllegalArgumentException();
             var parameters = request.getAsJsonObject("parameters");
             if (parameters == null) throw new IllegalArgumentException();
+            if (Set.of("get_encounter", "list_maps").contains(operation) && !client.getConnection().isAlive())
+                throw new IllegalStateException("Native transport unavailable");
             Object result = execute(client, operation, parameters);
-            send(Map.of("id", id, "success", true, "result", result));
+            var response = Map.of("id", id, "success", true, "result", result);
+            if (operation.equals("get_observer_status")) sendObserverStatus(response);
+            else send(response);
             if (operation.equals("shutdown")) StageOne.stopping.countDown();
         } catch (IllegalStateException error) {
             send(Map.of("id", id, "success", false,

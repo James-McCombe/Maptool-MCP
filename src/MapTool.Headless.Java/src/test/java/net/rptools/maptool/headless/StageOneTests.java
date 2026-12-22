@@ -443,7 +443,8 @@ public final class StageOneTests {
             check(((Map<?, ?>) NativeAdapter.execute(client, "get_token", params)).get("x").equals(40), "query on EDT");
         });
         receive(handler, Message.newBuilder().setUpdateInitiativeMsg(UpdateInitiativeMsg.newBuilder().setList(
-                InitiativeListDto.newBuilder().setZoneId(mapId).setCurrent(0).setRound(2)
+                InitiativeListDto.newBuilder().setZoneId(mapId).setCurrent(1).setRound(2)
+                        .addTokens(TokenInitiativeDto.newBuilder().setTokenId(tokenId))
                         .addTokens(TokenInitiativeDto.newBuilder().setTokenId(tokenId)))));
         receive(handler, Message.newBuilder().setUpdateTokenInitiativeMsg(UpdateTokenInitiativeMsg.newBuilder()
                 .setZoneGuid(mapId).setTokenGuid(tokenId).setIndex(0).setIsHolding(true)
@@ -457,6 +458,7 @@ public final class StageOneTests {
             var zone = client.getCampaign().getZone(fixture.getId());
             check(zone.getName().equals("Renamed map") && !zone.isVisible(), "map rename and visibility");
             check(zone.getInitiativeList().getRound() == 2 && zone.getInitiativeList().getTokenInitiative(0).isHolding(), "initiative delta");
+            encounterTests(client, zone, tokenId);
             check(client.isPlayerConnected("fixture-player"), "roster addition");
         });
         receive(handler, Message.newBuilder().setPlayerDisconnectedMsg(PlayerDisconnectedMsg.newBuilder().setPlayer(player)));
@@ -472,6 +474,23 @@ public final class StageOneTests {
         receive(handler, property(mapId, tokenId, TokenUpdateDto.setXY, integer(1), integer(2)));
         EventQueue.invokeAndWait(() -> {
             check(NativeEvents.synchronizing(), "missing token schedules reconciliation");
+            var params = new com.google.gson.JsonObject();
+            params.addProperty("mapId", mapId);
+            var result = (Map<?, ?>) NativeAdapter.execute(client, "get_observer_status", new com.google.gson.JsonObject());
+            check(result.get("synchronizing").equals(true) && result.containsKey("campaign")
+                    && result.get("campaign") == null && !result.containsKey("windows"), "observer status during reconciliation");
+            try {
+                var respond = NativeAdapter.class.getDeclaredMethod("respond", MapToolClient.class, String.class);
+                respond.setAccessible(true);
+                respond.invoke(null, client, "{\"id\":\"observer-fixture\",\"operation\":\"get_observer_status\",\"parameters\":{}}");
+            } catch (ReflectiveOperationException failure) {
+                throw new AssertionError(failure);
+            }
+            check(output.toString().contains("\"campaign\":null"), "explicit null campaign on the wire");
+            try {
+                NativeAdapter.execute(client, "get_encounter", params);
+                throw new AssertionError("Encounter during reconciliation must fail");
+            } catch (IllegalStateException expected) {}
             try {
                 NativeAdapter.execute(client, "list_maps", new com.google.gson.JsonObject());
                 throw new AssertionError("Queries during reconciliation must fail");
@@ -510,6 +529,46 @@ public final class StageOneTests {
         handler.handleMessage("fixture", new byte[] {(byte) 0xff});
         EventQueue.invokeAndWait(() -> check(StageOne.failure.get().equals("Malformed native message"), "malformed event invalidates session"));
         System.out.println("PASS native event synchronization, ordering, replacement, and terminal guards");
+    }
+
+    private static void encounterTests(MapToolClient client, Zone zone, String tokenId) {
+        var params = new com.google.gson.JsonObject();
+        params.addProperty("mapId", zone.getId().toString());
+        var result = (Map<?, ?>) NativeAdapter.execute(client, "get_encounter", params);
+        var entries = (java.util.List<?>) result.get("entries");
+        check(result.get("campaignId").equals(client.getCampaign().getId().toString())
+                && result.get("mapId").equals(zone.getId().toString())
+                && result.get("mapName").equals("Renamed map")
+                && result.get("round").equals(2) && result.get("current").equals(1), "encounter context");
+        check(entries.equals(java.util.List.of(
+                Map.of("index", 0, "tokenId", tokenId, "name", "Renamed", "holding", true, "state", "12"),
+                Map.of("index", 1, "tokenId", tokenId, "name", "Renamed", "holding", false, "state", ""))),
+                "encounter occurrence ordering, duplicate IDs, and live name");
+        var saved = zone.getInitiativeList();
+        var dto = saved.toDto();
+        try {
+            for (var invalid : java.util.List.of(dto.toBuilder().setCurrent(-2).build(),
+                    dto.toBuilder().setCurrent(entries.size()).build(),
+                    dto.toBuilder().setTokens(0, TokenInitiativeDto.newBuilder().setTokenId(new GUID().toString())).build())) {
+                var list = InitiativeList.fromDto(invalid);
+                list.setZone(zone);
+                zone.setInitiativeList(list);
+                try {
+                    NativeAdapter.execute(client, "get_encounter", params);
+                    throw new AssertionError("Invalid initiative snapshot accepted");
+                } catch (IllegalStateException expected) {}
+            }
+            var empty = InitiativeList.fromDto(dto.toBuilder().setCurrent(-1).setRound(-1).clearTokens().build());
+            empty.setZone(zone);
+            zone.setInitiativeList(empty);
+            result = (Map<?, ?>) NativeAdapter.execute(client, "get_encounter", params);
+            check(result.get("current").equals(-1) && result.get("round").equals(-1)
+                    && ((java.util.List<?>) result.get("entries")).isEmpty(), "empty encounter without a turn");
+        } finally {
+            zone.setInitiativeList(saved);
+        }
+        params.addProperty("mapId", new GUID().toString());
+        rejects(() -> NativeAdapter.execute(client, "get_encounter", params));
     }
 
     private static void terminalEventTest(MapToolClient client, String scenario) throws Exception {

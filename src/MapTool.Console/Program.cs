@@ -11,6 +11,8 @@ if (args.Length == 1 && args[0] is "--help" or "-h")
     PrintUsage();
     return 0;
 }
+if (args.FirstOrDefault() == "--mcp")
+    return await NativeMcpServer.RunConsoleAsync(args.Skip(1).ToArray());
 if (args.FirstOrDefault() != "--legacy-protocol")
     return await NativeConsole.RunAsync(args.Where(arg => arg != "--interactive").ToArray());
 args = args.Skip(1).ToArray();
@@ -431,6 +433,7 @@ finally { Console.CancelKeyPress -= cancelHandler; }
 static void PrintUsage() => Console.Error.WriteLine(
     "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name>\n" +
     "Native runtime is the default; use --legacy-protocol as the first argument for previous standalone C# commands.\n" +
+    "Use --mcp as the first argument for the read-only MCP stdio server.\n" +
     "Native mode requires MAPTOOL_GM_PASSWORD and a built Java adapter. Legacy mode supports masked password input, snapshots, --auth-only, --watch, and confirmed mutations.");
 
 static string ReadPassword(CancellationToken cancellationToken)

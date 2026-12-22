@@ -6,7 +6,7 @@ namespace MapTool.ConsoleApp;
 
 internal static class NativeConsole
 {
-    public static async Task<int> RunAsync(string[] args)
+    internal static ProcessStartInfo? CreateStartInfo(string[] args, out string? error)
     {
         // The Stage 1 launcher builds the isolated overlay before running the console.
         var root = Environment.GetEnvironmentVariable("MAPTOOL_REPO") ?? Directory.GetCurrentDirectory();
@@ -19,13 +19,13 @@ internal static class NativeConsole
         if (!Directory.Exists(classes) || !Directory.Exists(app) || !File.Exists(jar) ||
             !File.Exists(Path.Combine(javaHome, "bin", "java.exe")))
         {
-            Console.Error.WriteLine("Build the native adapter and configure MAPTOOL_JAVA_HOME, MAPTOOL_APP and MAPTOOL_REPO.");
-            return 2;
+            error = "Build the native adapter and configure MAPTOOL_JAVA_HOME, MAPTOOL_APP and MAPTOOL_REPO.";
+            return null;
         }
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MAPTOOL_GM_PASSWORD")))
         {
-            Console.Error.WriteLine("MAPTOOL_GM_PASSWORD is required.");
-            return 2;
+            error = "MAPTOOL_GM_PASSWORD is required.";
+            return null;
         }
         var data = Path.Combine(build, "session-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
@@ -36,6 +36,19 @@ internal static class NativeConsole
             "-DMAPTOOL_DATADIR=" + data, "-DMAPTOOL_LOGDIR=" + Path.Combine(data, "logs"),
             "-cp", classpath, "net.rptools.maptool.headless.NativeAdapter" }.Concat(args))
             start.ArgumentList.Add(value);
+
+        error = null;
+        return start;
+    }
+
+    public static async Task<int> RunAsync(string[] args)
+    {
+        var start = CreateStartInfo(args, out var error);
+        if (start is null)
+        {
+            Console.Error.WriteLine(error);
+            return 2;
+        }
 
         using var cancellation = new CancellationTokenSource();
         ConsoleCancelEventHandler handler = (_, e) => { e.Cancel = true; cancellation.Cancel(); };

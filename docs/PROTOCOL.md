@@ -1067,10 +1067,10 @@ Verified against the pinned MapTool 1.18.9 source and matching JAR:
 
 ## Persistent native adapter IPC (7.2d)
 
-`Program.cs` dispatches to `NativeConsole` by default and selects the
-independent C# client only with a first application argument of
-`--legacy-protocol`. `NativeConsole` starts and coordinates
-`NativeAdapterProcess`; the latter correlates requests, delivers asynchronous
+`Program.cs` dispatches to `NativeConsole` by default. A first argument of
+`--mcp` selects the read-only observer. A first argument of
+`--legacy-protocol` selects the independent C# client. Both native modes
+reuse `NativeAdapterProcess`, which correlates requests, delivers asynchronous
 events in order and bounds child shutdown. `NativeAdapter` owns the native
 session and model; `StageOne` provides shared initialization and the historical
 bounded observation entry point. `NativeEvents` serializes incoming model
@@ -1105,11 +1105,13 @@ Example asynchronous event:
 {"event":"heartbeat","version":1,"data":{"queued":true}}
 ```
 
-The current dispatch index at Increment 5 is:
+The native IPC dispatch index includes the MVP 1A observer queries.
 
 | Request | IPC parameters |
 | --- | --- |
 | `get_status`, `get_runtime_info`, `get_campaign_info`, `list_maps` | none |
+| `get_observer_status` | none |
+| `get_encounter` | mapId |
 | `list_tokens`, `get_initiative` | mapId |
 | `get_token` | mapId, tokenId |
 | `get_current_map`, `get_selected_tokens`, `clear_selection` | none |
@@ -1121,6 +1123,21 @@ The current dispatch index at Increment 5 is:
 | `get_add_on_archive`, `cancel_add_on_archive` | namespace, assetKey |
 | `inspect_add_on_script` | namespace, assetKey, path |
 | `shutdown` | none |
+
+The [MCP observer](../README.md#read-only-mcp-observer-mvp-1a) exposes only
+three tools. Its `get_status` uses the internal `get_observer_status` query
+to capture connection health and campaign identity together. Java returns
+a null campaign during reconciliation or transport loss. The other two tools
+use `list_maps` and `get_encounter`. Both reject reads during reconciliation.
+MCP consumers receive tool results, never the unsolicited native event stream.
+
+`NativeAdapter.encounter` looks up the exact map ID and reads the initiative
+list and participant names in one EDT operation. `current` is the zero-based
+entry index, or `-1` when no participant is active. Multiple entries may
+share a token ID. A missing map is an invalid request. An unresolved token
+or invalid current index makes the encounter unavailable. This is a view of
+the synchronized local model at query time. It carries no server revision
+or guarantee of consistency across separate calls.
 
 Map and token results contain identifiers and basic metadata. The console
 renders results and events as JSON, with commands detailed in the

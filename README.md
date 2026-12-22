@@ -1,11 +1,10 @@
 # MapTool MCP
 
 A launchable C# application providing headless MapTool client capabilities
-for AI-assisted interaction and control. Its console maintains a native GM
-session.
-HTTP, MCP transport, a capability index and procedural AI skills are future
-interfaces. MapTool remains authoritative for shared campaign state and
-mechanics. This independent project is licensed under the AGPL and is
+for AI-assisted interaction and control. Its default console and opt-in
+read-only MCP observer each manage a persistent native GM session. MapTool
+remains authoritative for shared campaign state and mechanics. This independent
+project is licensed under the AGPL and is
 unaffiliated with [RPTools](https://github.com/RPTools/maptool).
 
 ## Start here
@@ -21,10 +20,56 @@ passive verification remains outstanding. The approved attempt is spent.
 | Mode | Established capabilities |
 | --- | --- |
 | Default C# console | Launches one persistent Java `NativeAdapter` GM session. Passive campaign/map/token/initiative and game-data synchronization, local map and token selection, macro definition discovery/inspection, verified MTLib preparation and script inspection. |
+| [`--mcp` observer](#read-only-mcp-observer-mvp-1a) | Read-only status, map discovery and initiative inspection for a trusted local MCP consumer. |
 | Explicit `--legacy-protocol` | Independent C# TCP client. Snapshot, watch, inspection, targeting, confirmed token/initiative operations and outbound GM chat. |
 | Java `StageOne` | Historical bounded native GM connectivity and observation entry point, still available with the native launcher. |
 | Isolated Java fixtures | Synthetic controlled registration, semantic/presentation callbacks, ordinary-init preflight and rejected native peer dispatch. Includes a supervised in-memory connected-client probe and synchronized model comparison. |
 | Restricted probe launcher | Test-source launcher for one fixed synthetic archive, with separate export, observer, runner and fresh verification entry points. Each live use requires owner authorization. |
+
+## Read-only MCP observer (MVP 1A)
+
+Use only with a consumer trusted to receive GM information. Map names and
+initiative entries can include hidden information. The observer provides
+no player-level filtering, macro execution or campaign mutation tools.
+
+Build the [native adapter](src/MapTool.Headless.Java/README.md#build-and-test)
+and [Release console](#build-and-test) first. For an authorized session, use
+the [native environment settings](src/MapTool.Headless.Java/README.md#persistent-c-console-72e)
+and securely pass `MAPTOOL_GM_PASSWORD` through the environment inherited by
+the server. Keep passwords out of arguments and configuration files.
+
+Configure a local stdio client to launch the compiled DLL. This example
+assumes the repository root as its working directory. Adapt the settings
+format, endpoint and distinct GM login to your client and server.
+
+```json
+{
+  "mcpServers": {
+    "maptool": {
+      "command": "dotnet",
+      "args": [
+        "./src/MapTool.Console/bin/Release/net10.0/MapTool.Console.dll", "--mcp",
+        "--host", "127.0.0.1", "--port", "51234", "--username", "mcp-observer",
+        "--timeout", "60"
+      ]
+    }
+  }
+}
+```
+
+Discovery is local. The first valid tool call starts one Java connection.
+For larger campaigns increase `--timeout` (1–600 seconds, default 60).
+The MCP startup deadline allows another 60 seconds for setup.
+
+1. Call `get_status` and poll while `Connecting`. Check campaign identity
+   once connected and wait for synchronization to finish. A disconnected
+   session requires restarting the MCP server.
+2. Call `list_maps` and choose the desired map by ID.
+3. Call `get_encounter` with `{"mapId":"<returned ID>"}`. Read the round
+   and ordered participants. `entries[current]` identifies the current turn
+   when `current` is nonnegative. A value of `-1` means no active turn.
+
+## Validation and references
 
 The Increment 5 integration passed 33 native Java scenario processes and
 408 C# tests with a clean Release build. The subsequent M1, H1 and M2

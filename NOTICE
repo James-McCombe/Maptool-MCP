@@ -10,6 +10,7 @@ This is an independent interoperability client, not an official RPTools release.
 
 NuGet dependencies retain their respective licenses and copyright notices:
 Google.Protobuf (BSD-3-Clause), Grpc.Tools (Apache-2.0; build only),
+ModelContextProtocol.Core (Apache-2.0),
 ZstdSharp.Port (MIT), BouncyCastle.Cryptography (MIT-based; see package notices),
 Microsoft.NET.Test.Sdk, MSTest.TestAdapter and MSTest.TestFramework (MIT; tests).
 Exact dependency versions and resolved transitive dependencies are recorded in
