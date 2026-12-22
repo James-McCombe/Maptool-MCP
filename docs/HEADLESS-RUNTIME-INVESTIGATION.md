@@ -31,12 +31,12 @@ or macro execution IPC.
 | Controlled ordinary-init preflight, peer dispatch evidence and external supervision | [Increment 6A](#implemented-controlled-scenarios-increment-6a) |
 | Offline connected-client startup, fixed ordinary probe and model comparison | [Increment 6B.1](#offline-connected-client-harness-increment-6b1) |
 | Restricted live probe entry points and fixed archive export, offline validation only | [Increment 6B.2A](#restricted-live-probe-launcher-increment-6b2a) |
+| Isolated hosting and socket-free PF2E rehearsal | [Increment 6C.2](#isolated-native-host-and-rehearsal-boundary-6c2) |
 
-The previous pre-PF2E hold is superseded for the approved synthetic work
-through 6B.2A. Live campaign preparation and observation (6B.2B) and one
-runner execution and subsequent fresh observation (6B.2C) require separate
-owner authorization. All real framework execution, peer execution, shared
-mutations and 6C remain unapproved.
+The owner accepted 6B.2B–C and the read-only 6C.1 PF2E inspection.
+The [6C.2 assignment](#isolated-native-host-and-rehearsal-boundary-6c2)
+limits ordinary initialization to isolated fixtures. It does not extend to
+connected headless framework initialization, gameplay or peer delivery.
 The earlier R1-R5 review requirements concern the synthetic registration
 implementation and are distinct from the legacy C# Milestone 6.4 F1-F9
 reliability audit. See the [validation history](../CHANGELOG.md).
@@ -1477,6 +1477,174 @@ authorized 6B.2B. A single runner and fresh post-observer are reserved for
 separately authorized 6B.2C. No live validation was performed in 6B.2A.
 See the [restricted launcher reference](../src/MapTool.Headless.Java/README.md#restricted-probe-launcher-increment-6b2a).
 
+### Isolated native host and rehearsal boundary (6C.2)
+
+The test-only host tooling stages only the exact `TestCampaign.cmpgn` or
+`pf2eTestCampaign.cmpgn` fixture in a fresh temporary directory. Static
+preflight validates the archive before startup. The host action runs an
+isolated native process with an ephemeral loopback listener. The host overlay
+rejects remote connections and peer delivery. The test uses no observer.
+See the [native adapter instructions](../src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2).
+
+The separate rehearsal starts from another disposable copy of the saved
+PF2E fixture. There is no export of running host state. Authorization for
+6C.2 A–D is limited to verified ordinary
+startup, in-memory datastore behavior, buttons and UI callbacks. It excludes
+first-init, gameplay, external or peer delivery, saving, personal servers and
+6C.3.
+
+**Native startup.** Windows PowerShell 5.1 and Java 21 reproduced the stock
+XStream campaign reader with the applicable JVM options from pinned
+`build.gradle`. Java ZipFS checks the writability of the application JAR in
+`BuiltInLibraryManager.loadBuiltIns`, so each runtime uses a private copy
+verified against the same JAR pin. The host overlay disables recovery,
+autosave, backup, interactive input and remote dispatch. Java Preferences
+use in-memory roots. An earlier basic run stopped because the initial check
+required identical post-load and multiplayer digests. The originals were unchanged.
+
+**Two construction paths.** `AppActions.CampaignLoader.done` sends the
+campaign through `ServerMessageHandler` and `Campaign.fromDto` to the initial
+personal server. `MapTool.startServer` and the `MapToolServer` constructor
+each invoke `new Campaign(campaign)`. The copy constructor omits some
+DTO fields, including macro index counters. `Zone(Zone, true)` preserves
+primary token IDs but can assign new exposed-area GUIDs and invokes
+`InitiativeList.setCurrent`, which can call `updateServer`. These effects
+make a byte comparison across the transition a distinct question from
+whether the server remains stable after startup.
+
+**Offline construction comparison.** `HostCopyCheck` reads each archive on
+a fresh copy, calls both construction paths in memory and compares the
+resulting DTOs with tokens sorted by ID. Only its disconnected test client
+counts and discards the exact zone-constructor `updateInitiative` calls.
+On each input it recorded four such calls and zero other outbound attempts.
+Both outputs preserved the source campaign ID, ordered zone IDs and per-zone
+token IDs. The basic input produced 11 differing field paths, including
+exposed-area IDs and prior movement. The PF2E input produced 37, including
+521 token macro ID differences, state keys, fog, topology and macro index
+counters. Three tokens had nonempty exposure histories. Desktop exposure
+handling depends on context unavailable to this offline test.
+
+These counts compare two native representations of the original fixtures.
+The owner subsequently resaved both fixtures. The revised PF2E file
+passed static admission with the same `ca.pz2e` 0.16.0 archive and native
+Boolean false flag. Its offline comparison again showed 37 differing field
+paths, including 521 token macro IDs. Nine tokens differed in the presence
+of a movement path. The recorder discarded eight constructor-generated
+initiative requests and recorded no other outbound attempts. The revised
+basic file retained no add-ons or load callbacks. Its comparison produced
+11 differing field paths, four missing movement paths, four discarded
+constructor requests and no other outbound attempts. Static inspection
+confirmed the saved paths before either comparison.
+
+**Owner observations on the revised PF2E campaign.** After a save and reload,
+the hosting GM retained both tested paths through server startup. A second
+GM initially saw neither path and the player lacked the owned token's path.
+After the owner moved that token, all three clients saw its new path. The
+second GM disconnected and rejoined the same running server and still had
+the path and Revert Last Move. No restart or cross-process persistence was
+tested for that move.
+
+**Native explanation.** The hosting client retains its loaded campaign.
+`Token(Token)` copies current coordinates but omits the previous coordinates
+and path. During play, `ZoneRenderer.commitMoveSelectionSet` sets the path
+and calls `ServerCommandClientImpl.putToken`. `Token.toDto` and `Token.fromDto`
+carry a present path. `ServerMessageHandler.putToken` updates the server's
+campaign, which `MapToolServer.addRemoteConnection` sends to joining clients.
+Treat a missing path as unavailable history.
+
+**Fog and topology.** The detached client has no personal server and
+individual fog is off. In `Zone(Zone, true)`, `exposeArea(Area, Token)`
+therefore adds token history to the global area, which is subsequently
+replaced by the source global area. The revised fixtures have one and
+three nonempty token histories respectively. The desktop follows a
+different path. `MapTool.stopServer` retains the personal server reference
+until both copies in `MapTool.startServer` finish. The desktop check
+requires preservation of the histories under the regenerated IDs.
+
+There is a separate effect in both contexts. The zone constructor builds
+a fresh metadata map by visiting current tokens. It does not iterate
+unreferenced records. The revised basic save has one additional nonempty
+history whose key matches no token in its zone. The PF2E save has four.
+The offline copies omitted all five. The initial preservation check rejected
+both transitions before any host was started. These counts do not establish
+which tokens originally created the records. The owner approved omission
+of only these records during the disposable startup transition, subject
+to verification of the source mapping. No change to global fog or loss
+of a current token's nonempty history is permitted on the desktop host.
+`HostCopyTransition.verifiedOrphanOmission` checks the exact count and
+an aggregate SHA-256 over sorted, length-prefixed zone IDs, history keys
+and source area bytes. It verifies the original token associations and
+the initial server's native representation before allowing these keys
+to disappear. Empty histories remain equivalent to absent histories.
+
+`Zone.fromDto` uses `Mapper.map(AreaDto)`. The intermediate
+`ExtendedGeneralPath_Double` uses a float-backed `GeneralPath`, so this
+round trip can change topology coordinates and segment counts. The
+multiplayer constructor copies the native areas directly. Comparing two
+reconstructed areas can introduce another rounding step. The check requires
+the hosted areas to match the copy source exactly. A different initial
+server representation must match the exact native round trip of that source.
+
+**Separate multiplayer baseline.** The startup comparison reports differing
+field paths and counts. It permits only reviewed native copy changes while
+checking campaign and zone identity, zone order, token IDs and current
+positions, initiative, datastore and counters. Once multiplayer hosting
+settles, the host compares the final snapshot strictly against that baseline.
+The startup allowances do not apply during the observation window.
+
+**Resaved fixture results (6C.2B–C).** Both offline comparisons verified
+the pinned omissions and the expected detached fog differences. Their
+strict desktop history check remained false, as expected without a desktop.
+The isolated basic host accepted the transition with 11 differing field
+paths, including four omitted movement paths. Its campaign and datastore
+digests and callback counts matched at readiness and after five seconds.
+No callbacks completed and no deferred self-calls were blocked.
+
+The first isolated PF2E host reached the transition comparison but stopped
+before readiness. It reported 37 differing field paths, including nine
+omitted movement paths. Only `campaign.zones[].exposed_area_meta.keys`
+failed the semantic checks. That category covers token history contents,
+key associations and verification of unreferenced records. The report
+does not identify which condition failed or establish a visible fog change.
+No PF2E observation window ran and no PF2E hosted baseline was accepted.
+Both host processes exited, their listeners closed, source and copy hashes
+matched, and disposable run directories were removed.
+
+**Focused PF2E fog diagnostic (6C.2C).** The owner reported shared historical
+exposure and character sight blocked by vision-blocking geometry on Drann
+Quays. These are distinct from the per-token history check. The diagnostic
+does not identify a specific map or token or verify a player's rendered view.
+
+`HostCopyCheck.nativeFogUnion` replayed the two calls to
+`ExposedAreaMetaData.addToExposedAreaHistory` made by the desktop copy path.
+Each pass unions a native area into a fresh empty `Area`. The replay used
+clones of the original areas to avoid another DTO round trip. One of three
+referenced histories changed from 88 to 86 serialized path segments on
+the first pass. The second pass produced the same bytes. Java
+`Area.equals(Area)` found no change in filled region relative to the original
+after either pass. The source campaign DTO remained unchanged.
+
+On the one approved follow-up host, `HostCopyTransition.fogEvidence`
+matched the offline source digest and both replay digests at their
+respective stages. Each aggregate binds nonempty history bytes to the
+zone and token IDs, excluding regenerated fog IDs. All three histories
+remained associated, all three initial server representations matched the
+native DTO round trip and the four approved unreferenced omissions verified.
+Global exposure and topology checks passed. The strict source-byte check
+rejected the one re-encoded history before readiness. The diagnostic
+does not authorize an exception. No observation window ran. The host exited,
+the listener closed, both file hashes matched and run files were removed.
+
+**Socket-free rehearsal on the earlier fixture.** `Pf2eRehearsal` reads the saved campaign via
+`PackedFile.getContent`, loads the real passive datastore and verifies
+the embedded `ca.pz2e` 0.16.0 archive. With the authentic Boolean flag false,
+`NativeExecution` entered ordinary MTScript initialization. The first
+`updateData` for `image_dict` was rejected by `NativeFixtureClient`.
+The local value already differed from the saved value and matched the
+rejected payload. The flag stayed false, both GM and campaign macro inventories
+were unchanged and no peer dispatch occurred. This verifies the rejection
+boundary. It does not establish completion or connected compatibility.
+
 ### Remaining questions
 
 - Passive built-in and library-token tracking without load callbacks is
@@ -1501,9 +1669,8 @@ See the [restricted launcher reference](../src/MapTool.Headless.Java/README.md#r
 
 The specification originated in a documentation-only investigation.
 Completed passive runtime and controlled synthetic registration increments are
-recorded above and in the changelog. The owner accepted Increment 6B.1 and
-authorized offline implementation and testing for Increment 6B.2A. Live 6B
-phases and 6C remain unapproved. The original conditional scope
+recorded above and in the changelog. See the 6C.2 section for the current
+test boundary. The original conditional scope
 for real PF2E initialization requires a verified
 exact archive, disposable target campaign, explicitly permitted effects and
 recipients, baseline and authoritative post-state comparisons, independent

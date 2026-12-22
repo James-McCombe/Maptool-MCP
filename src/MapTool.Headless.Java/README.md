@@ -305,6 +305,74 @@ IPC remains passive. Live 6B validation, credentials, campaign preparation,
 real PF2E, peer execution, shared mutations and 6C remain subject to separate
 owner authorization.
 
+## Isolated native host rehearsal (6C.2)
+
+The test-only isolated host builds a pinned native overlay and stages only the
+exact `TestCampaign.cmpgn` or `pf2eTestCampaign.cmpgn` fixture into a fresh
+temporary directory. Use Windows PowerShell 5.1 with Java 21 and the
+`$native` hashtable shown above. The first command runs synthetic tests
+only. The second statically checks a disposable copy.
+
+```powershell
+.\src\MapTool.Headless.Java\Test-IsolatedCampaign.ps1 @native
+.\src\MapTool.Headless.Java\Invoke-IsolatedCampaign.ps1 @native -CampaignName pf2eTestCampaign.cmpgn
+```
+
+Use `Test-IsolatedCampaign.ps1 @native -DesktopCheck` to verify graphical
+startup in isolation and exit before opening a campaign or starting multiplayer.
+To compare the native copy constructors offline, use
+`Invoke-IsolatedRehearsal.ps1 @native -CompareHostCopy TestCampaign.cmpgn`
+or select `pf2eTestCampaign.cmpgn`. This mode operates on a disposable copy
+with no campaign callback execution. It reports schema fields, counts and
+preservation checks. The offline constructor lacks the desktop context
+needed to preserve individual fog histories. A successful diagnostic run
+only establishes that the comparison completed. Review the fog counts and
+`detachedFogDifferenceVerified` before hosting. The desktop host must
+independently preserve each current token's nonempty history.
+The comparison discards only the pinned zone constructor's initiative requests.
+
+For a fog rejection, compare the offline `nativeFogUnion` and desktop
+`fogEvidence` source digests first. If they match, compare the hosted
+digest with the two offline copy steps. The digests cover token histories
+and exclude regenerated fog IDs. A byte difference alone cannot establish
+a visible change. Global fog and vision-blocking geometry have separate
+checks. Diagnostic matches never override a rejection.
+
+See the [6C.2 findings](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#isolated-native-host-and-rehearsal-boundary-6c2)
+for the reviewed startup differences. The strict regression comparison
+uses the settled multiplayer state as its baseline.
+
+Run the following actions individually only under the relevant owner approval.
+Both host commands load trusted campaign code. The final command rehearses
+ordinary registration with the socket-free headless client.
+
+```powershell
+.\src\MapTool.Headless.Java\Invoke-IsolatedCampaign.ps1 @native -CampaignName TestCampaign.cmpgn -Action Host
+.\src\MapTool.Headless.Java\Invoke-IsolatedCampaign.ps1 @native -CampaignName pf2eTestCampaign.cmpgn -Action Host
+.\src\MapTool.Headless.Java\Invoke-IsolatedRehearsal.ps1 @native
+```
+
+`-Action Preflight` is the default and performs static archive checks before
+any native startup. `-Action Host` performs the isolated startup observation.
+`Build-IsolatedHost.ps1` is also available for build-only use. This does not
+launch the regular adapter or connect to a MapTool server. The isolated host
+uses a loopback overlay and ephemeral listener, rejects remote connections and
+blocks peer delivery. There is no observer client. Hosting requires a desktop
+session even though input and the normal frame are disabled. The Java 21
+Security Manager is deprecated. Its test-only guard restricts Java operations
+and cannot sandbox arbitrary native code. Never substitute unreviewed archives.
+The host blocks the deferred PF2E UI self-call before dispatch. Readiness
+measures stable host observations for the bounded window (`-RunSeconds`
+defaults to 30), without establishing full framework or overlay completion.
+
+Without `-CompareHostCopy`, the rehearsal entry point runs the approved
+ordinary callback on the verified saved PF2E fixture. It stages a separate
+fresh disposable copy and does not consume or export running host state.
+Approval for 6C.2 A-D covers only verified ordinary startup, in-memory
+datastore behavior, button handling and UI callbacks. It excludes first-init,
+gameplay, external or peer delivery, saving, personal servers and 6C.3.
+Any other campaign, actions or effects require separate authorization.
+
 ## Troubleshooting and evidence boundaries
 
 Earlier Java discovery selected Java 11 or 18. Use the explicit Java 21 JDK

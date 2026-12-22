@@ -10,11 +10,10 @@ unaffiliated with [RPTools](https://github.com/RPTools/maptool).
 
 ## Start here
 
-**Accepted baseline** `a20b6b1` covers offline Increment 6B.1, synthetic
-Increment 6A and the M1, H1 and M2 corrections to Increment 5.
-The owner has authorized offline implementation and testing of the restricted
-probe launcher and exporter for
-[Increment 6B.2A](docs/HEADLESS-RUNTIME-INVESTIGATION.md#restricted-live-probe-launcher-increment-6b2a).
+**Accepted baseline** `9d40d07` includes the restricted 6B.2A probe launcher.
+The owner also accepted the 6B.2B–C live synthetic checks and 6C.1 passive
+PF2E inspection. [Increment 6C.2](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2)
+adds separate test tooling for disposable hosting and socket-free rehearsal.
 
 | Mode | Established capabilities |
 | --- | --- |
@@ -28,13 +27,11 @@ The Increment 5 integration passed 33 native Java scenario processes and
 408 C# tests with a clean Release build. The subsequent M1, H1 and M2
 corrections received targeted Java validation recorded in the [changelog](CHANGELOG.md).
 Earlier native live validation established one distinct GM connection, matching
-campaign data and independent selection. Execution evidence from Increment 4
-onward is synthetic.
-The ordinary native adapter reports `executionReady: false`. Current
-authorization covers offline work through Increment 6B.2A. Campaign preparation
-and observation (6B.2B) require separate owner approval, as do a single
-runner session and fresh verification (6B.2C). Real framework
-execution, peer execution, shared mutations and 6C remain unapproved.
+campaign data and independent selection. The ordinary native adapter reports
+`executionReady: false`. The limited 6C.2 assignment covers only the reviewed
+disposable copies and their specified ordinary startup effects. Connected
+headless PF2E initialization (6C.3), gameplay, peer execution and campaign
+saves remain outside this assignment.
 Shell approval confers no campaign permissions.
 
 | Need | Read |
