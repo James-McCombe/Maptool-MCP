@@ -7,12 +7,11 @@ import java.awt.geom.Area;
 import java.awt.geom.Line2D;
 import java.awt.geom.Point2D;
 import java.awt.geom.Rectangle2D;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import net.rptools.maptool.client.walker.WalkerMetric;
-import net.rptools.maptool.headless.IsolatedNetworkGuard;
-import net.rptools.maptool.headless.IsolatedPreferencesFactory;
 import net.rptools.maptool.model.CellPoint;
 import net.rptools.maptool.model.GUID;
 import net.rptools.maptool.model.SquareGrid;
@@ -35,10 +34,9 @@ public final class PathPreviewTests {
     private PathPreviewTests() {}
 
     public static void main(String[] args) throws Exception {
-        IsolatedNetworkGuard.requireMode("offline");
-        check(IsolatedPreferencesFactory.isActive(), "preferences are isolated");
         check(java.awt.GraphicsEnvironment.isHeadless(), "JVM is headless");
         check(args.length == 0, "this test accepts no arguments");
+        verifyWalkerClassSources();
         // The synthetic zones belong exclusively to this ordinary Java thread.
         distanceAndMetric();
         blockedTargets();
@@ -50,7 +48,36 @@ public final class PathPreviewTests {
         System.out.printf("Route cases passed: %d successful, %d unavailable%n", successfulRoutes, unavailableRoutes);
         PathPreviewSafetyTests.run();
         PathPreviewAdaptiveTests.run();
+        verifyWalkerClassSources();
         System.out.println("PASS isolated native pathfinding");
+    }
+
+    private static void verifyWalkerClassSources() throws Exception {
+        Path jar = Path.of(System.getProperty("maptool.pathPreview.expectedJar")).toRealPath();
+        Path previewClasses = classSource(PathPreview.class);
+        check(!previewClasses.equals(jar), "preview uses separate compiled classes");
+        check(classSource(PreviewAbstractAStarWalker.class).equals(previewClasses)
+                && classSource(PreviewAStarSquareEuclideanWalker.class).equals(previewClasses)
+                && classSource(PreviewMasks.class).equals(previewClasses),
+                "all preview source classes come from the same build");
+        for (Class<?> type : List.of(AbstractAStarWalker.class, AStarSquareEuclideanWalker.class,
+                AbstractAStarHexEuclideanWalker.class, AStarCellPoint.class)) {
+            check(classSource(type).equals(jar), "native class comes from pinned JAR: " + type.getName());
+        }
+        ClassLoader loader = PathPreview.class.getClassLoader();
+        for (String name : List.of("AbstractAStarWalker$1", "AbstractAStarWalker$TerrainModifier",
+                "AStarSquareEuclideanWalker$1")) {
+            Class<?> type = Class.forName(PathPreview.class.getPackageName() + "." + name, false, loader);
+            check(classSource(type).equals(jar), "native nested class comes from pinned JAR: " + name);
+        }
+        check(AbstractAStarHexEuclideanWalker.class.getSuperclass() == AbstractAStarWalker.class,
+                "native hex walker retains its native superclass");
+        check(PreviewAStarSquareEuclideanWalker.class.getSuperclass() == PreviewAbstractAStarWalker.class,
+                "preview square walker uses the preview superclass");
+    }
+
+    private static Path classSource(Class<?> type) throws Exception {
+        return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath();
     }
 
     private static void distanceAndMetric() {

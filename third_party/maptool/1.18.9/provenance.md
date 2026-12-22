@@ -43,7 +43,14 @@ executables. The default console uses the [native Java adapter](../../../src/Map
 
 ## Isolated native pathfinding patch
 
-The 22 December 2026 proof adapts these sources at the pinned revision above.
+The 22 December 2026 proof and connected read-only preview adapt these sources
+at the pinned revision above. The stock JAR classes and repository walker
+sources remain unchanged. [PathPreviewBuild.ps1](../../../src/MapTool.Headless.Java/PathPreviewBuild.ps1)
+hashes the normalized original sources, checks patch applicability, applies the
+patch and verifies that it can be reversed. It then
+generates `PreviewAbstractAStarWalker` and `PreviewAStarSquareEuclideanWalker`
+by renaming the patched classes and their references. The launchers also verify
+the pinned JAR.
 
 - `src/main/java/net/rptools/maptool/client/walker/astar/AbstractAStarWalker.java`
 - `src/main/java/net/rptools/maptool/client/walker/astar/AStarSquareEuclideanWalker.java`
@@ -54,6 +61,12 @@ RPTools.net development team and the respective contributors. The
 preserves the original notices and records this project's modifications for
 explicit detached GM inputs, isolated native topology and terrain preparation,
 bounded adaptive search and explicit result status. The `PathPreview` and
-`PreviewMasks` helpers and synthetic fixtures
-are project sources. The patch is applied only by the isolated pathfinding
-test launcher, using the original 1.18.9 JAR and the pinned sources.
+`PreviewMasks` helpers and synthetic fixtures are project sources.
+
+The standalone launcher, regular client and rehearsal client share source
+preparation using the original 1.18.9 JAR and pinned sources. The ordinary
+host build is unchanged. No upstream source file or stock JAR is replaced.
+The adaptations retain the original notices and AGPL-3.0-or-later terms.
+See [NOTICE](../../../NOTICE)
+and [the native pathfinding record](../../../docs/NATIVE-PATHFINDING.md) for
+the contract and limitations.

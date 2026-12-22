@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)] [string] $JavaHome,
     [Parameter(Mandatory)] [string] $MapToolApp,
     [Parameter(Mandatory)] [string] $UpstreamSource,
-    [ValidateSet('Build', 'Test', 'TestSemantic', 'TestDatastore', 'TestControlled', 'TestHarness',
+    [ValidateSet('Build', 'Test', 'TestPathfinding', 'TestSemantic', 'TestDatastore', 'TestControlled', 'TestHarness',
         'TestLauncher', 'ExportProbe', 'LiveObserve', 'LiveRun', 'LiveVerify', 'Run')] [string] $Action = 'Build',
     [string[]] $ClientArguments = @()
 )
@@ -37,6 +37,8 @@ if ((Get-FileHash $jar -Algorithm SHA256).Hash -ne '23cad5dc002750980adb3398a77a
     throw 'MapTool JAR does not match pinned provenance'
 }
 New-Item -ItemType Directory -Force $source, $classes | Out-Null
+. (Join-Path $PSScriptRoot 'PathPreviewBuild.ps1')
+Assert-NoStockWalkerClasses $classes
 # Restore just the original files touched by the version-pinned patch.
 $sourceHash = if ($restrictedBuild) { [System.Security.Cryptography.IncrementalHash]::CreateHash('SHA256') }
 try {
@@ -62,9 +64,16 @@ try {
 } finally { Pop-Location }
 $dependencies = @(Get-ChildItem -LiteralPath $MapToolApp -Filter '*.jar' | Where-Object Name -ne 'MapTool.jar' | ForEach-Object FullName)
 $classpath = (@($classes, $jar) + $dependencies) -join ';'
-$sources = @(Get-ChildItem $source, (Join-Path $PSScriptRoot 'src/main/java'), (Join-Path $PSScriptRoot 'src/test/java') -Recurse -Filter '*.java' | ForEach-Object FullName)
-& $javac '-proc:none' '-encoding' 'UTF-8' '-cp' $classpath '-d' $classes @sources
+$previewSources = New-PathPreviewSources $repo $buildPath $upstream
+$sourceRoots = @($source, $previewSources) + @('src/main/java', 'src/test/java',
+    'src/isolatedPathfinding/java', 'src/isolatedPathfinding/test' | ForEach-Object { Join-Path $PSScriptRoot $_ })
+$sources = @(Get-ChildItem -LiteralPath $sourceRoots -Recurse -File -Filter '*.java' | ForEach-Object FullName)
+# Use a source argument file to keep all native and preview paths within Windows command limits.
+$sourceList = Join-Path $build ('sources-' + [Guid]::NewGuid().ToString('N') + '.args')
+[IO.File]::WriteAllLines($sourceList, [string[]]($sources | ForEach-Object { '"' + $_.Replace('\', '/') + '"' }), [Text.UTF8Encoding]::new($false))
+& $javac '-proc:none' '-encoding' 'UTF-8' '-cp' $classpath '-d' $classes "@$sourceList"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Assert-NoStockWalkerClasses $classes
 if ($Action -eq 'Build') { return }
 # Use a fresh isolated data directory per process. Never use the human GM's home.
 $data = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
@@ -106,6 +115,25 @@ if ($Action -eq 'Test') {
         $vm = @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-DMAPTOOL_DATADIR=$data", "-DMAPTOOL_LOGDIR=$data/logs", '-cp', $classpath)
         & $java @vm net.rptools.maptool.headless.NativeRegistrationLifecycleTests $scenario
         if ($LASTEXITCODE -ne 0) { throw "Java registration lifecycle scenario failed: $scenario" }
+    }
+}
+if ($Action -in @('Test', 'TestPathfinding')) {
+    foreach ($testClass in @('net.rptools.maptool.client.walker.astar.PathPreviewTests',
+            'net.rptools.maptool.headless.NativePathPreviewTests')) {
+        $data = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $data | Out-Null
+        $vm = @('--add-opens=java.desktop/java.awt=ALL-UNNAMED', '--add-opens=java.base/java.util=ALL-UNNAMED',
+            '-Djava.awt.headless=true', '-Dmaptool.stageOne=true',
+            "-DMAPTOOL_DATADIR=$data", "-DMAPTOOL_LOGDIR=$data/logs", '-cp', $classpath)
+        if ($testClass -eq 'net.rptools.maptool.headless.NativePathPreviewTests') {
+            $vm = @('-Dmaptool.mcpObserver=true') + $vm
+        } else {
+            # The standalone route fixtures deserialize a constant synthetic token literal.
+            $vm = @('--add-opens=java.desktop/java.awt.geom=ALL-UNNAMED', '--add-opens=java.desktop/sun.awt.geom=ALL-UNNAMED',
+                '--add-opens=java.base/java.lang=ALL-UNNAMED', "-Dmaptool.pathPreview.expectedJar=$jar") + $vm
+        }
+        & $java @vm $testClass
+        if ($LASTEXITCODE -ne 0) { throw "Java pathfinding tests failed: $testClass" }
     }
 }
 if ($Action -in @('Test', 'TestSemantic')) {

@@ -12,10 +12,6 @@ $java = (Resolve-Path -LiteralPath (Join-Path $JavaHome 'bin/java.exe')).Path
 $javac = (Resolve-Path -LiteralPath (Join-Path $JavaHome 'bin/javac.exe')).Path
 $jar = Join-Path $repo 'MapTool-1.18.9.jar'
 $expectedJar = '23CAD5DC002750980ADB3398A77A5F3F71A4FEA4E6533E102D87C3A7CD1D12F9'
-$expectedSources = [ordered]@{
-    'net/rptools/maptool/client/walker/astar/AbstractAStarWalker.java' = '9372D7B58350B0DB2E81591F5E2CD66EB285133DC018A3DD0DD00453ED351553'
-    'net/rptools/maptool/client/walker/astar/AStarSquareEuclideanWalker.java' = '44C6DFA911285F3F7CE8FCE664219BE9562D528753913FF1FA8B43030DD0073F'
-}
 $utf8 = [Text.UTF8Encoding]::new($false)
 
 if ((Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash -cne $expectedJar) {
@@ -25,7 +21,6 @@ if ((Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash -cne $expectedJar) {
 # exactly the pinned release files we compile.
 $runRelative = 'artifacts/isolated-pathfinding/' + [Guid]::NewGuid().ToString('N')
 $run = Join-Path $repo $runRelative
-$sources = Join-Path $run 'upstream'
 $classes = Join-Path $run 'classes'
 $data = Join-Path $run 'data'
 $logs = Join-Path $run 'logs'
@@ -33,55 +28,10 @@ $homeDir = Join-Path $run 'home'
 $tempDir = Join-Path $run 'tmp'
 $roaming = Join-Path $homeDir 'Roaming'
 $local = Join-Path $homeDir 'Local'
-New-Item -ItemType Directory -Path $sources, $classes, $data, $logs, $homeDir, $tempDir, $roaming, $local | Out-Null
+New-Item -ItemType Directory -Path $classes, $data, $logs, $homeDir, $tempDir, $roaming, $local | Out-Null
 
-function Prepare-PatchedSource([string] $Name, [string] $Directory, $Expected) {
-    $destination = Join-Path $run $Directory
-    $patchCopy = Join-Path $run $Name
-    [IO.File]::WriteAllText($patchCopy, [IO.File]::ReadAllText((Join-Path $isolated $Name)).Replace("`r`n", "`n"), $utf8)
-    $patchLines = Get-Content -LiteralPath $patchCopy
-    $oldPaths = @($patchLines | Where-Object { $_.StartsWith('--- ') } | ForEach-Object { $_.Substring(4) })
-    $newPaths = @($patchLines | Where-Object { $_.StartsWith('+++ ') } | ForEach-Object { $_.Substring(4) })
-    $diffPaths = @($patchLines | Where-Object { $_.StartsWith('diff --git ') } | ForEach-Object { $_.Substring(11) })
-    if ($oldPaths.Count -ne $Expected.Count -or $newPaths.Count -ne $Expected.Count -or
-            ($diffPaths.Count -gt 0 -and $diffPaths.Count -ne $Expected.Count)) {
-        throw "Unexpected number of patched files in $Name"
-    }
-    if ($patchLines | Where-Object { $_ -match '^(rename |copy |old mode |new mode |deleted file mode |new file mode |GIT binary patch)' }) {
-        throw 'Unexpected non-text patch operation'
-    }
-    foreach ($relative in $Expected.Keys) {
-        if (@($oldPaths | Where-Object { $_ -ceq "a/$relative" }).Count -ne 1 -or
-                @($newPaths | Where-Object { $_ -ceq "b/$relative" }).Count -ne 1 -or
-                ($diffPaths.Count -gt 0 -and @($diffPaths | Where-Object { $_ -ceq "a/$relative b/$relative" }).Count -ne 1)) {
-            throw "Unexpected patched file path in $Name"
-        }
-        $original = Join-Path $upstream "src/main/java/$relative"
-        $target = Join-Path $destination $relative
-        New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
-        [IO.File]::WriteAllText($target, [IO.File]::ReadAllText($original).Replace("`r`n", "`n"), $utf8)
-        if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -cne $Expected[$relative]) {
-            throw "Unexpected normalized upstream source: $relative"
-        }
-    }
-    $previousLazyFetch = $env:GIT_NO_LAZY_FETCH
-    $env:GIT_NO_LAZY_FETCH = '1'
-    Push-Location $repo
-    try {
-        & git apply --no-index --check "--directory=$runRelative/$Directory" $patchCopy
-        if ($LASTEXITCODE -ne 0) { throw "Patch preflight failed: $Name" }
-        & git apply --no-index "--directory=$runRelative/$Directory" $patchCopy
-        if ($LASTEXITCODE -ne 0) { throw "Patch application failed: $Name" }
-        & git apply --no-index --reverse --check "--directory=$runRelative/$Directory" $patchCopy
-        if ($LASTEXITCODE -ne 0) { throw "Applied patch verification failed: $Name" }
-    } finally {
-        Pop-Location
-        $env:GIT_NO_LAZY_FETCH = $previousLazyFetch
-    }
-    Write-Host "$Name SHA256 $((Get-FileHash -LiteralPath $patchCopy -Algorithm SHA256).Hash)"
-}
-
-Prepare-PatchedSource 'walker.patch' 'upstream' $expectedSources
+. (Join-Path $PSScriptRoot 'PathPreviewBuild.ps1')
+$sources = New-PathPreviewSources $repo $runRelative (Join-Path $upstream 'src/main/java')
 function Invoke-PrivateJava([string] $Executable, [string[]] $Arguments, [string] $Phase, [int] $TimeoutMs) {
     $start = [Diagnostics.ProcessStartInfo]::new($Executable)
     $start.UseShellExecute = $false
@@ -142,7 +92,7 @@ function Invoke-PrivateJava([string] $Executable, [string[]] $Arguments, [string
 $version = Invoke-PrivateJava $javac @('-version') 'jdk-version' 15000
 if ($version -notmatch '^javac 21(\.|\s|$)') { throw 'Java 21 JDK required' }
 $classpath = "$classes;$jar"
-$roots = @($sources, (Join-Path $isolated 'java'), (Join-Path $isolated 'test'))
+$roots = @($sources, (Join-Path $isolated 'java'), (Join-Path $isolated 'test'), (Join-Path $isolated 'launcher'))
 $files = @(Get-ChildItem -LiteralPath $roots -Recurse -File -Filter '*.java' | ForEach-Object FullName)
 # Reuse just the isolated test JVM preferences and network tripwires. No host or stage-one overlay.
 $files += @('IsolatedPreferencesFactory.java', 'IsolatedNetworkGuard.java') | ForEach-Object {
@@ -151,6 +101,7 @@ $files += @('IsolatedPreferencesFactory.java', 'IsolatedNetworkGuard.java') | Fo
 $sourceList = Join-Path $run 'sources.args'
 [IO.File]::WriteAllLines($sourceList, [string[]]($files | ForEach-Object { '"' + $_.Replace('\', '/') + '"' }), $utf8)
 $null = Invoke-PrivateJava $javac @('-proc:none', '-encoding', 'UTF-8', '-cp', $classpath, '-d', $classes, "@$sourceList") 'compile' 120000
+Assert-NoStockWalkerClasses $classes
 $logConfig = Join-Path $run 'log4j2.xml'
 [IO.File]::WriteAllText($logConfig, '<Configuration status="OFF"><Appenders/><Loggers><Root level="off"/></Loggers></Configuration>', $utf8)
 $vmArgs = @(
@@ -161,8 +112,8 @@ $vmArgs = @(
     "-DMAPTOOL_DATADIR=$data", "-DMAPTOOL_LOGDIR=$logs", "-Dlog4j.configurationFile=$logConfig",
     '-Djava.util.prefs.PreferencesFactory=net.rptools.maptool.headless.IsolatedPreferencesFactory',
     '-Djava.security.manager=net.rptools.maptool.headless.IsolatedNetworkGuard',
-    '-Disolated.mode=offline', "-Disolated.root=$run", '-cp', $classpath,
-    'net.rptools.maptool.client.walker.astar.PathPreviewTests'
+    '-Disolated.mode=offline', "-Disolated.root=$run", "-Dmaptool.pathPreview.expectedJar=$jar", '-cp', $classpath,
+    'net.rptools.maptool.client.walker.astar.IsolatedPathPreviewTests'
 )
 $result = Invoke-PrivateJava $java $vmArgs 'path-preview-tests' 90000
 # Class initialization (as distinct from loading or linking) would invalidate
@@ -174,13 +125,15 @@ $initializedClasses = @(Get-Content -LiteralPath $classLog | ForEach-Object {
 $forbiddenClasses = @(
     'net/rptools/maptool/client/MapTool', 'net/rptools/maptool/client/MapToolClient',
     'net/rptools/maptool/server/MapToolServer', 'net/rptools/maptool/client/ui/MapToolFrame',
-    'net/rptools/maptool/client/ui/zone/renderer/ZoneRenderer'
+    'net/rptools/maptool/client/ui/zone/renderer/ZoneRenderer',
+    'net/rptools/maptool/client/walker/astar/AbstractAStarWalker',
+    'net/rptools/maptool/client/walker/astar/AStarSquareEuclideanWalker'
 )
 foreach ($forbidden in $forbiddenClasses) {
     if ($initializedClasses -ccontains $forbidden) { throw "Unexpected application class initialization: $forbidden" }
 }
-if ($initializedClasses -cnotcontains 'net/rptools/maptool/client/walker/astar/AStarSquareEuclideanWalker') {
-    throw 'Native square walker did not initialize'
+if ($initializedClasses -cnotcontains 'net/rptools/maptool/client/walker/astar/PreviewAStarSquareEuclideanWalker') {
+    throw 'Preview-specific square walker did not initialize'
 }
 $marker = 'PASS isolated native pathfinding'
 if (@($result -split '\r?\n' | Where-Object { $_ -ceq $marker }).Count -ne 1) {

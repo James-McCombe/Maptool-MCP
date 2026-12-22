@@ -37,7 +37,7 @@ import org.locationtech.jts.geom.Polygon;
  * parity. A non-null moving token ID excludes its masks from movement blocking.
  *
  * <p>The deadline is checked cooperatively, including during input preparation. Individual native
- * geometry operations cannot be interrupted by these checks. This isolated implementation
+ * geometry operations cannot be interrupted by these checks. This detached implementation
  * restricts the amount and extent of geometry before such operations.
  */
 public final class PathPreview {
@@ -180,7 +180,7 @@ public final class PathPreview {
       int searchSquares =
           Math.max(initialSearchSquares, SearchWindow.steps(startCell, goalCell, metric));
       try (var walker =
-          new AStarSquareEuclideanWalker(zone, metric, budget, validated.terrainCells())) {
+          new PreviewAStarSquareEuclideanWalker(zone, metric, budget, validated.terrainCells())) {
         while (true) {
           budget.checkExpansion();
           attemptStarted.accept(searchSquares);

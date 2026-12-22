@@ -11,7 +11,7 @@ $hostSource = Join-Path $PSScriptRoot 'src/isolatedHost'
 $patch = Join-Path $hostSource 'host.patch'
 $expected = 'E3C4E7602007C08EBDBBEB73CD11C7E451D5614E19616A618EDD96AE90DC7EE5'
 if ($Rehearsal) {
-    # Use the existing passive adapter patch alone in a separate output directory.
+    # Use the client adapter overlay in a separate output directory.
     $patch = Join-Path $PSScriptRoot 'native-stage-one.patch'
     $UpstreamSource = Join-Path $UpstreamSource 'src/main/java'
     $expected = 'E28B1274D3F550BEA7B5D1979FBB01DC1B1748C347B3438D66E6D49EAD7D49C3'
@@ -58,7 +58,10 @@ $deps = Get-ChildItem -LiteralPath $MapToolApp -File -Filter '*.jar' |
 $classpath = (@($classes, $jar) + @($deps)) -join ';'
 $roots = @($sources, (Join-Path $hostSource 'java'))
 if ($Rehearsal) {
-    $roots += @('src/main/java','src/test/java','src/isolatedRehearsal/java') |
+    . (Join-Path $PSScriptRoot 'PathPreviewBuild.ps1')
+    $roots += (New-PathPreviewSources $repo $buildPath $UpstreamSource)
+    $roots += @('src/main/java','src/test/java','src/isolatedRehearsal/java',
+        'src/isolatedPathfinding/java','src/isolatedPathfinding/test') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
 }
 $files = Get-ChildItem -LiteralPath $roots -Recurse -Filter '*.java' |
@@ -69,4 +72,5 @@ $quoted = $files | ForEach-Object { '"' + $_.Replace('\', '/') + '"' }
 [IO.File]::WriteAllLines($sourceList, [string[]]$quoted, [Text.UTF8Encoding]::new($false))
 & $javac '-proc:none' '-encoding' 'UTF-8' '-cp' $classpath '-d' $classes "@$sourceList"
 if ($LASTEXITCODE -ne 0) { throw 'Isolated host compilation failed' }
+if ($Rehearsal) { Assert-NoStockWalkerClasses $classes }
 [pscustomobject]@{ JavaExe = $java; ClassPath = $classpath }

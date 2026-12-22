@@ -37,6 +37,7 @@ public final class NativeEvents {
                 throw new IllegalStateException("Concurrent map reconciliation required");
             return;
         }
+        NativePathPreview.movementInputsChanged();
         refreshingMap = zone.getId();
         refreshTimer = new javax.swing.Timer(15_000, ignored -> StageOne.fail("Map reconciliation timed out"));
         refreshTimer.setRepeats(false);
@@ -49,6 +50,17 @@ public final class NativeEvents {
         EventQueue.invokeLater(() -> {
             if (StageOne.failure.get() != null || StageOne.stopping.getCount() == 0) return;
             try {
+                // Preview snapshots depend on native geometry, terrain, actor and policy state,
+                // independent of whether an event changes the public activity history.
+                switch (message.getMessageTypeCase()) {
+                    case SET_CAMPAIGN_MSG, PUT_ZONE_MSG, REMOVE_ZONE_MSG, UPDATE_CAMPAIGN_MSG,
+                            SET_SERVER_POLICY_MSG, PLAYER_CONNECTED_MSG, PLAYER_DISCONNECTED_MSG,
+                            SET_ZONE_GRID_SIZE_MSG, SET_WALL_TOPOLOGY_MSG, UPDATE_WALL_DATA_MSG,
+                            UPDATE_MASK_TOPOLOGY_MSG, PUT_TOKEN_MSG, EDIT_TOKEN_MSG, REMOVE_TOKEN_MSG,
+                            REMOVE_TOKENS_MSG, UPDATE_TOKEN_PROPERTY_MSG ->
+                        NativePathPreview.movementInputsChanged();
+                    default -> {}
+                }
                 apply(client, message);
                 switch (message.getMessageTypeCase()) {
                     case SET_CAMPAIGN_MSG, PUT_ZONE_MSG, REMOVE_ZONE_MSG, PUT_TOKEN_MSG, EDIT_TOKEN_MSG,

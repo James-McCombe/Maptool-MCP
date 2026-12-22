@@ -57,6 +57,14 @@ public final class NativeAdapter {
                 && client.getPlayer().isGM();
     }
 
+    static boolean pathPreviewAvailable(MapToolClient client) {
+        return ready && StageOne.stopping.getCount() != 0 && StageOne.failure.get() == null
+                && StageOne.campaignGeneration() > 0 && client.getCampaign() != null
+                && client.getConnection().isAlive() && client.getState() == MapToolClient.State.Connected
+                && client.getPlayer().isGM() && client.getPlayerList().stream().anyMatch(player ->
+                        player.getName().equals(client.getPlayer().getName()) && player.isGM());
+    }
+
     public static void chat(MapToolClient client, net.rptools.maptool.server.proto.TextMessageDto message) {
         if (chatAvailable(client))
             NativeChat.append(client.getCampaign(), client.getPlayer().getName(), message);
@@ -135,13 +143,20 @@ public final class NativeAdapter {
             ready = false;
             StageOne.stopping.countDown();
             EventQueue.invokeAndWait(() -> {
+                NativePathPreview.close();
                 NativeLibraryAssets.close();
                 NativeGameData.clear();
                 NativeActivity.clear();
                 NativeChat.clear();
             });
             try {
-                NativeLibraryAssets.awaitVerificationCleanup();
+                try {
+                    NativePathPreview.awaitCleanup();
+                    // Drain the preview's EDT completion before announcing disconnection.
+                    EventQueue.invokeAndWait(() -> {});
+                } finally {
+                    NativeLibraryAssets.awaitVerificationCleanup();
+                }
             } finally {
                 client.close();
             }
@@ -244,7 +259,8 @@ public final class NativeAdapter {
 
     static Object execute(MapToolClient client, String operation, JsonObject parameters) {
         if (StageOne.failure.get() != null) throw new IllegalStateException("Native session invalid");
-        if (NativeEvents.synchronizing() && !Set.of("get_status", "get_observer_status", "get_runtime_info", "shutdown").contains(operation))
+        if (NativeEvents.synchronizing() && !Set.of("get_status", "get_observer_status", "get_runtime_info",
+                "cancel_movement_path", "shutdown").contains(operation))
             throw new IllegalStateException("Map reconciliation pending");
         return switch (operation) {
             case "list_macros" -> {
@@ -271,6 +287,7 @@ public final class NativeAdapter {
                 if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
                 yield NativeLibraryAssets.cancel(parameters);
             }
+            case "cancel_movement_path" -> NativePathPreview.cancel(parameters);
             case "get_current_map", "set_current_map", "get_selected_tokens", "select_tokens", "clear_selection" -> selection.execute(client, operation, parameters);
             case "get_status" -> status(client);
             case "get_observer_status" -> observerStatus(client);
@@ -370,17 +387,22 @@ public final class NativeAdapter {
         };
     }
 
-    private static void respond(MapToolClient client, String line) {
+    static void respond(MapToolClient client, String line) {
         String id = "";
         try {
             var request = JsonParser.parseString(line).getAsJsonObject();
             if (!request.get("id").getAsJsonPrimitive().isString()) throw new IllegalArgumentException();
             id = request.get("id").getAsString();
+            if (NativePathPreview.hasRequest(id)) return;
             if (!request.get("operation").getAsJsonPrimitive().isString()) throw new IllegalArgumentException();
             String operation = request.get("operation").getAsString();
             if (id.isBlank()) throw new IllegalArgumentException();
             var parameters = request.getAsJsonObject("parameters");
             if (parameters == null) throw new IllegalArgumentException();
+            if (operation.equals("preview_movement_path")) {
+                NativePathPreview.start(client, id, parameters, NativeAdapter::sendObserverStatus);
+                return;
+            }
             if (Set.of("get_encounter", "get_recent_activity", "list_maps", "list_tokens", "get_token_details",
                     "list_token_macros", "inspect_token_macro", "get_map_geometry", "get_token_footprint",
                     "get_distance", "find_tokens_in_area", "check_movement_segment", "get_vision_context").contains(operation)
