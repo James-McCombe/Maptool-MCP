@@ -133,8 +133,191 @@ final class NativeActivityTests {
                 "initiative token filter includes previous actor");
         check(events(page(initStart, "{propertyChangesOnly:true}")).isEmpty(), "initiative has no property comparison");
 
+        largeProperties();
+        nonStringProperties();
         bounds();
         gapsAndAuthorization(start);
+    }
+
+    private void largeProperties() {
+        var original = actual().toDto();
+        String large = jsonText(1024 * 1024);
+        String changedLarge = large.substring(0, large.length() - 1) + "\n";
+        var builder = original.toBuilder().clearProperties()
+                .putProperties("Inventory", jsonText(4210))
+                .putProperties("Features", jsonText(4386))
+                .putProperties("Actor", jsonText(12215))
+                .putProperties("SceneData", jsonText(120 * 1024))
+                .putProperties("LargeData", large)
+                .putProperties("TempHP", "0");
+        for (int i = 0; i < 35; i++) builder.putProperties("Field" + i, "fixture");
+        var fixture = builder.build();
+        put(fixture, false);
+        check(actual().getPropertyNamesRaw().size() == 41, "large fixture stored name count");
+        String moveStart = cursor(page("{}"));
+        var moved = fixture.toBuilder().setX(fixture.getX() + 50).build();
+        put(moved, false);
+        var movement = event(page(moveStart, "{}"), 0);
+        check(movement.get("type").getAsString().equals("token_moved")
+                && comparison(movement).equals("unchanged") && names(movement).isEmpty()
+                && events(page(moveStart, "{propertyChangesOnly:true}")).isEmpty(),
+                "identical large properties on serialized movement are unchanged");
+
+        String editStart = cursor(page("{}"));
+        builder = moved.toBuilder().putProperties("TempHP", "1");
+        for (int i = 0; i < 25; i++) builder.putProperties("Default" + i, "");
+        var edited = builder.build();
+        put(edited, true);
+        put(edited, true);
+        var edits = page(editStart, "{propertyChangesOnly:true,properties:['TempHP','Default0']}");
+        check(events(edits).size() == 1 && comparison(event(edits, 0)).equals("changed")
+                && names(event(edits, 0)).size() == 26, "editor materialized defaults and small property change");
+        side(change(event(edits, 0), "TempHP"), "previous", "value", "0");
+        side(change(event(edits, 0), "TempHP"), "current", "value", "1");
+        side(change(event(edits, 0), "Default0"), "previous", "absent", null);
+        side(change(event(edits, 0), "Default0"), "current", "null", null);
+
+        String largeStart = cursor(page("{}"));
+        var changed = edited.toBuilder().putProperties("LargeData", changedLarge).build();
+        put(changed, true);
+        var compact = event(page(largeStart, "{propertyChangesOnly:true}"), 0);
+        check(comparison(compact).equals("changed") && names(compact).equals(List.of("LargeData"))
+                && !compact.has("propertyChanges"), "large same-length last-character change has compact name");
+        var detail = event(page(largeStart, "{properties:['LargeData']}"), 0);
+        side(change(detail, "LargeData"), "previous", "omitted", null);
+        side(change(detail, "LargeData"), "current", "omitted", null);
+
+        var parameters = new JsonObject();
+        parameters.addProperty("mapId", mapId);
+        parameters.addProperty("tokenId", tokenId);
+        var namesOnly = gson.toJsonTree(NativeAdapter.execute(client, "get_token_details", parameters)).getAsJsonObject();
+        check(namesOnly.getAsJsonArray("propertyNames").size() == 66
+                && namesOnly.getAsJsonObject("properties").size() == 0,
+                "token details exposes stored names without raw property values");
+        var requested = new JsonArray();
+        requested.add("LargeData");
+        parameters.add("properties", requested);
+        var selected = gson.toJsonTree(NativeAdapter.execute(client, "get_token_details", parameters)).getAsJsonObject();
+        var selectedValues = selected.getAsJsonObject("properties");
+        check(selectedValues.keySet().equals(Set.of("LargeData"))
+                && selectedValues.get("LargeData").getAsString().equals(changedLarge),
+                "token details returns complete selected large value including trailing whitespace");
+
+        // Reserve actual ordinary lengths even at the comparison key-count limit.
+        // This string includes non-ASCII characters and supplementary code points.
+        String unicode = "{\"payload\":\"" + "\u00E9\uD83D\uDE00".repeat(48 * 1024) + "\"} \t";
+        String changedUnicode = unicode.substring(0, unicode.length() - 1) + "\n";
+        builder = original.toBuilder().clearProperties().putProperties("ALarge", unicode)
+                .putProperties("ZZTail", "old");
+        for (int i = 0; i < 510; i++) builder.putProperties("ZField" + i, "x");
+        var dense = builder.build();
+        put(dense, false);
+        String denseStart = cursor(page("{}"));
+        var denseMoved = dense.toBuilder().setX(dense.getX() + 50).build();
+        put(denseMoved, false);
+        put(denseMoved.toBuilder().putProperties("ALarge", changedUnicode)
+                .putProperties("ZZTail", "new").build(), true);
+        var denseEvents = page(denseStart, "{properties:['ALarge','ZZTail']}");
+        check(actual().getPropertyNamesRaw().size() == 512
+                && comparison(event(denseEvents, 0)).equals("unchanged")
+                && names(event(denseEvents, 0)).isEmpty()
+                && comparison(event(denseEvents, 1)).equals("changed")
+                && names(event(denseEvents, 1)).equals(List.of("ALarge", "ZZTail")),
+                "large first property and ordinary tail compare at maximum key count");
+        side(change(event(denseEvents, 1), "ALarge"), "previous", "omitted", null);
+        side(change(event(denseEvents, 1), "ALarge"), "current", "omitted", null);
+        side(change(event(denseEvents, 1), "ZZTail"), "current", "value", "new");
+        requested = new JsonArray();
+        requested.add("ALarge");
+        parameters.add("properties", requested);
+        selected = gson.toJsonTree(NativeAdapter.execute(client, "get_token_details", parameters)).getAsJsonObject();
+        check(selected.getAsJsonObject("properties").get("ALarge").getAsString().equals(changedUnicode),
+                "selected unicode property preserved through serialized edit and detail query");
+
+        // Two equal-length MiB values consume more than their available combined
+        // allowance when another shared key still needs an ordinary comparison.
+        var budget = original.toBuilder().clearProperties().putProperties("ALarge", large)
+                .putProperties("BLarge", large).putProperties("ZSmall", "old")
+                .putProperties("ZBoundary", "a".repeat(4096)).build();
+        put(budget, false);
+        String before = cursor(page("{}"));
+        put(budget.toBuilder().putProperties("ALarge", changedLarge)
+                .putProperties("BLarge", changedLarge).putProperties("ZSmall", "new")
+                .putProperties("ZBoundary", "a".repeat(4095) + "b").build(), false);
+        var exhausted = event(page(before, "{properties:['ALarge','BLarge','ZSmall']}"), 0);
+        check(comparison(exhausted).equals("incomplete")
+                && names(exhausted).equals(List.of("ALarge", "ZBoundary", "ZSmall")),
+                "budget reserves later ordinary comparisons through 4096 units");
+        side(change(exhausted, "ALarge"), "current", "omitted", null);
+        side(change(exhausted, "ZSmall"), "previous", "value", "old");
+        side(change(exhausted, "ZSmall"), "current", "value", "new");
+
+        int maximumWork = 512 * 4096;
+        String boundary = jsonText(maximumWork);
+        set("Setter", boundary);
+        String setterStart = cursor(page("{}"));
+        set("Setter", boundary.substring(0, boundary.length() - 1) + "\n");
+        var setter = event(page(setterStart, "{properties:['Setter']}"), 0);
+        check(comparison(setter).equals("changed") && names(setter).equals(List.of("Setter")),
+                "single comparison at exact work boundary");
+        side(change(setter, "Setter"), "current", "omitted", null);
+        String tooLarge = boundary + " ";
+        set("Setter", tooLarge);
+        var sameInstance = new HashMap<String, Object>();
+        NativePropertyChanges.compare(actual(), actual()).addTo(sameInstance);
+        check(sameInstance.get("propertyComparison").equals("unchanged"), "identity needs no comparison work");
+        setterStart = cursor(page("{}"));
+        set("Setter", tooLarge.substring(0, tooLarge.length() - 1) + "\n");
+        setter = event(page(setterStart, "{propertyChangesOnly:true}"), 0);
+        check(comparison(setter).equals("incomplete") && names(setter).isEmpty(),
+                "single comparison above work boundary");
+        setterStart = cursor(page("{}"));
+        String nameBoundary = "N".repeat(256);
+        set(nameBoundary, "accepted");
+        set(nameBoundary + "X", "applied");
+        var nameEvents = page(setterStart, "{propertyChangesOnly:true}");
+        check(comparison(event(nameEvents, 0)).equals("changed")
+                && names(event(nameEvents, 0)).equals(List.of(nameBoundary))
+                && comparison(event(nameEvents, 1)).equals("incomplete")
+                && names(event(nameEvents, 1)).isEmpty()
+                && actual().getProperty(nameBoundary + "X").equals("applied"),
+                "name limit remains independent of property comparison work");
+        put(original, false);
+    }
+
+    private static String jsonText(int length) {
+        String prefix = "{\"items\":[";
+        String item = "{\"id\":\"fixture\",\"count\":1,\"tags\":[\"synthetic\"]},";
+        String tail = "{\"padding\":\"";
+        String suffix = "\"}]} ";
+        int payloadLength = length - prefix.length() - tail.length() - suffix.length();
+        return prefix + item.repeat(payloadLength / item.length()) + tail
+                + "x".repeat(payloadLength % item.length()) + suffix;
+    }
+
+    private static void nonStringProperties() {
+        // Raw local properties can be objects. Never evaluate them to compare or retain values.
+        var opaque = new Object() {
+            @Override public boolean equals(Object other) { throw new AssertionError("object comparison"); }
+            @Override public int hashCode() { throw new AssertionError("object hashing"); }
+            @Override public String toString() { throw new AssertionError("object conversion"); }
+        };
+        var before = new Token();
+        var after = new Token();
+        before.setProperty("Opaque", opaque);
+        after.setProperty("Opaque", opaque);
+        var fields = new HashMap<String, Object>();
+        NativePropertyChanges.compare(before, after).addTo(fields);
+        check("unchanged".equals(fields.get("propertyComparison")), "shared object identity");
+        after.setProperty("Opaque", new Object());
+        NativePropertyChanges.compare(before, after).addTo(fields);
+        check("incomplete".equals(fields.get("propertyComparison"))
+                && List.of().equals(fields.get("changedProperties")), "opaque comparison stays unknown");
+        after.resetProperty("Opaque");
+        NativePropertyChanges.compare(before, after).addTo(fields);
+        check(List.of(Map.of("name", "Opaque", "previous", Map.of("state", "omitted"),
+                "current", Map.of("state", "absent"))).equals(fields.get("propertyChanges")),
+                "known removal retains no object");
     }
 
     private void bounds() {
@@ -144,8 +327,10 @@ final class NativeActivityTests {
         set("Uncertain", "c".repeat(4097));
         var oversized = page(before, "{properties:['Oversized','Uncertain'],propertyChangesOnly:true}");
         side(change(event(oversized, 0), "Oversized"), "current", "omitted", null);
-        check(comparison(event(oversized, 2)).equals("incomplete") && names(event(oversized, 2)).isEmpty(),
-                "same length oversized strings are uncertain");
+        check(comparison(event(oversized, 2)).equals("changed") && names(event(oversized, 2)).equals(List.of("Uncertain")),
+                "same length oversized strings compare exactly within work budget");
+        side(change(event(oversized, 2), "Uncertain"), "previous", "omitted", null);
+        side(change(event(oversized, 2), "Uncertain"), "current", "omitted", null);
         String longPrevious = cursor(oversized);
         set("Oversized", "short");
         var shortened = event(page(longPrevious, "{properties:['Oversized']}"), 0);
@@ -180,7 +365,6 @@ final class NativeActivityTests {
         for (int i = 0; i < 33; i++) replacement.putProperties("Extra" + i, "added");
         put(replacement.build(), true);
         var manyEvent = event(page(many, "{propertyChangesOnly:true}"), 0);
-        // Separately replaced oversized equal-length values also make comparisons incomplete.
         check(comparison(manyEvent).equals("incomplete") && names(manyEvent).size() == 32, "changed-name bound");
         String enormous = cursor(page("{}"));
         replacement = actual().toDto().toBuilder();

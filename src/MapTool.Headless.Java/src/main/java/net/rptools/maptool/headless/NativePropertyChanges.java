@@ -10,25 +10,36 @@ final class NativePropertyChanges {
     private static final int MAX_NAME_LENGTH = 256;
     private static final int MAX_CHANGED = 32;
     private static final int MAX_VALUE_LENGTH = 512;
-    private static final int MAX_COMPARISON_LENGTH = 4096;
+    private static final int ORDINARY_COMPARISON_LENGTH = 4096;
+    private static final int MAX_COMPARISON_WORK = MAX_NAMES * ORDINARY_COMPARISON_LENGTH;
     private static final int MAX_RETAINED_LENGTH = 4096;
 
-    private final List<Change> changes = new ArrayList<>();
+    private final List<PropertyPair> changes = new ArrayList<>();
     private boolean incomplete;
     private int remaining = MAX_RETAINED_LENGTH;
+    private int comparisonWork = MAX_COMPARISON_WORK;
+    private int reservedComparisonWork;
 
     static NativePropertyChanges unchanged() {
         return new NativePropertyChanges();
     }
 
     private static NativePropertyChanges unknown() {
-        var result = new NativePropertyChanges();
+        var result = unchanged();
         result.incomplete = true;
         return result;
     }
 
     private record RawSide(boolean present, Object value) {}
-    private record Change(String name, RawSide previous, RawSide current) {}
+    private record PropertyPair(String name, RawSide previous, RawSide current) {
+        int ordinaryWork() {
+            if (previous.value != current.value && previous.value instanceof String oldText
+                    && current.value instanceof String newText && oldText.length() == newText.length()
+                    && oldText.length() <= ORDINARY_COMPARISON_LENGTH)
+                return oldText.length();
+            return 0;
+        }
+    }
     private static final RawSide ABSENT = new RawSide(false, null);
 
     // The native public key-set accessor copies the names. Cap our processing
@@ -43,10 +54,20 @@ final class NativePropertyChanges {
             var names = new TreeSet<String>();
             for (String name : oldNames) result.addName(names, name);
             for (String name : newNames) result.addName(names, name);
+            // Keep at most the bounded union of names and references to raw values.
+            // Reserve only actual ordinary string comparison lengths before any long
+            // comparison, so even late small fields retain their full allowance.
+            var pairs = new ArrayList<PropertyPair>(names.size());
             for (String name : names) {
                 var previous = oldNames.contains(name) ? new RawSide(true, before.getProperty(name)) : ABSENT;
                 var current = newNames.contains(name) ? new RawSide(true, after.getProperty(name)) : ABSENT;
-                result.compare(name, previous, current);
+                var pair = new PropertyPair(name, previous, current);
+                pairs.add(pair);
+                result.reservedComparisonWork += pair.ordinaryWork();
+            }
+            for (var pair : pairs) {
+                result.reservedComparisonWork -= pair.ordinaryWork();
+                result.compare(pair);
             }
             return result;
         } catch (RuntimeException error) {
@@ -86,30 +107,35 @@ final class NativePropertyChanges {
             if (!known || !current.known) return unknown();
             var result = unchanged();
             if (Objects.equals(name, current.name)) {
-                if (name != null) result.compare(name, side, current.side);
+                if (name != null) result.compare(new PropertyPair(name, side, current.side));
             } else {
                 // A native case-insensitive put can change the stored spelling.
                 var names = new TreeSet<String>();
                 if (name != null) names.add(name);
                 if (current.name != null) names.add(current.name);
                 for (String key : names)
-                    result.compare(key, key.equals(name) ? side : ABSENT,
-                            key.equals(current.name) ? current.side : ABSENT);
+                    result.compare(new PropertyPair(key, key.equals(name) ? side : ABSENT,
+                            key.equals(current.name) ? current.side : ABSENT));
             }
             return result;
         }
     }
 
-    private void compare(String name, RawSide previous, RawSide current) {
+    private void compare(PropertyPair pair) {
+        var name = pair.name;
+        var previous = pair.previous;
+        var current = pair.current;
         if (previous.present == current.present) {
             if (!previous.present) return;
             if (previous.value == current.value) return;
             if (previous.value instanceof String oldText && current.value instanceof String newText) {
                 if (oldText.length() == newText.length()) {
-                    if (oldText.length() > MAX_COMPARISON_LENGTH) {
+                    int length = oldText.length();
+                    if (length > comparisonWork - reservedComparisonWork) {
                         incomplete = true;
                         return;
                     }
+                    comparisonWork -= length;
                     if (oldText.equals(newText)) return;
                 }
             } else if (previous.value != null && current.value != null) {
@@ -124,7 +150,7 @@ final class NativePropertyChanges {
             return;
         }
         remaining -= name.length();
-        changes.add(new Change(name, previous, current));
+        changes.add(pair);
     }
 
     private Map<String, Object> retain(RawSide side) {
@@ -139,7 +165,7 @@ final class NativePropertyChanges {
 
     void addTo(Map<String, Object> fields) {
         fields.put("propertyComparison", incomplete ? "incomplete" : changes.isEmpty() ? "unchanged" : "changed");
-        fields.put("changedProperties", changes.stream().map(Change::name).toList());
+        fields.put("changedProperties", changes.stream().map(PropertyPair::name).toList());
         // Internal detail stays in bounded history. NativeActivity projects only requested names.
         // Reserve the budget for names first, then retain bounded value sides.
         // RawSide references are transient and never reach the observation history.

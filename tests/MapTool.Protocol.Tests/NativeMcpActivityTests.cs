@@ -6,6 +6,91 @@ namespace MapTool.Protocol.Tests;
 public partial class NativeMcpServerTests
 {
     [TestMethod]
+    public async Task LargeJsonPropertyIsAvailableOnDemandAndActivityRemainsCompact()
+    {
+        await RunSessionAsync(() => new NativeAdapterProcess(Fixture("""
+            $large = '{"text":"' + ('X' * 262144) + '"}'
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            while ($line = [Console]::ReadLine()) {
+              $r = $line | ConvertFrom-Json
+              $response = @{id=$r.id;success=$true;result=@{}}
+              switch ($r.operation) {
+                'get_observer_status' { $response.result = @{connected=$true} }
+                'get_token_details' {
+                  if ($r.parameters.mapId -cne 'map-fixture' -or $r.parameters.tokenId -cne 'token-a') { exit 1 }
+                  $response.result = @{campaignId='campaign-fixture';mapId='map-fixture';tokenId='token-a';name='Goblin';x=1;y=2;visible=$true;layer='TOKEN';propertyNames=@('HP','LargeJson');properties=@{HP='10';LargeJson=$large};missingProperties=@()}
+                }
+                'get_recent_activity' {
+                  if ($r.parameters.mapId -cne 'map-fixture' -or $r.parameters.tokenId -cne 'token-a') { exit 1 }
+                  $largeCurrent=if ($r.parameters.properties -ccontains 'LargeJson') {@{state='omitted'}} else {@{state='value';value=$large}}
+                  $response.result = @{campaignId='campaign-fixture';mapId='map-fixture';nextCursor='tip';gap=$false;gapReason='none';hasMore=$false;events=@(@{
+                    sequence=2;observedAt='2026-12-21T00:00:00Z';type='token_updated';tokenId='token-a';name='Goblin';x=1;y=2;
+                    propertyComparison='changed';changedProperties=@('HP','LargeJson');propertyChanges=@(
+                      @{name='HP';previous=@{state='value';value='9'};current=@{state='value';value='10'}},
+                      @{name='LargeJson';previous=@{state='omitted'};current=$largeCurrent}
+                    )
+                  })}
+                }
+                'shutdown' {}
+                default { exit 1 }
+              }
+              [Console]::WriteLine(($response | ConvertTo-Json -Compress -Depth 9))
+              if ($r.operation -eq 'shutdown') { break }
+            }
+            """)), async (client, token) =>
+        {
+            await AwaitConnectedAsync(client, token);
+            var args = TokenArguments();
+            var brief = Success(await client.CallToolAsync("get_token", args, cancellationToken: token));
+            Assert.AreEqual(0, brief.GetProperty("properties").EnumerateObject().Count());
+            Assert.AreEqual(2, brief.GetProperty("propertyNames").GetArrayLength());
+            Assert.IsTrue(brief.GetRawText().Length < 1024);
+
+            args["properties"] = new[] { "HP" };
+            var small = Success(await client.CallToolAsync("get_token", args, cancellationToken: token));
+            Assert.AreEqual(1, small.GetProperty("properties").EnumerateObject().Count());
+            Assert.AreEqual("10", small.GetProperty("properties").GetProperty("HP").GetString());
+            Assert.IsTrue(small.GetRawText().Length < 1024);
+
+            args["properties"] = new[] { "LargeJson" };
+            var selected = Success(await client.CallToolAsync("get_token", args, cancellationToken: token));
+            Assert.AreEqual(1, selected.GetProperty("properties").EnumerateObject().Count());
+            string expected = "{\"text\":\"" + new string('X', 256 * 1024) + "\"}";
+            var value = selected.GetProperty("properties").GetProperty("LargeJson").GetString();
+            Assert.AreEqual(expected.Length, value!.Length);
+            Assert.IsTrue(expected == value, "The selected JSON value must be preserved exactly.");
+
+            args.Remove("properties");
+            var metadata = Success(await client.CallToolAsync("get_recent_activity", args, cancellationToken: token));
+            var observation = metadata.GetProperty("events")[0];
+            Assert.AreEqual("changed", observation.GetProperty("propertyComparison").GetString());
+            Assert.AreEqual("LargeJson", observation.GetProperty("changedProperties")[1].GetString());
+            Assert.IsFalse(observation.TryGetProperty("propertyChanges", out _));
+            Assert.IsTrue(metadata.GetRawText().Length < 1024);
+
+            args["properties"] = new[] { "HP" };
+            small = Success(await client.CallToolAsync("get_recent_activity", args, cancellationToken: token));
+            var details = small.GetProperty("events")[0].GetProperty("propertyChanges");
+            Assert.AreEqual(1, details.GetArrayLength());
+            Assert.AreEqual("HP", details[0].GetProperty("name").GetString());
+            Assert.AreEqual("10", details[0].GetProperty("current").GetProperty("value").GetString());
+            Assert.IsTrue(small.GetRawText().Length < 1024);
+
+            args["properties"] = new[] { "LargeJson" };
+            var activity = Success(await client.CallToolAsync("get_recent_activity", args, cancellationToken: token));
+            details = activity.GetProperty("events")[0].GetProperty("propertyChanges");
+            Assert.AreEqual(1, details.GetArrayLength());
+            Assert.AreEqual("LargeJson", details[0].GetProperty("name").GetString());
+            foreach (string side in new[] { "previous", "current" })
+            {
+                Assert.AreEqual("omitted", details[0].GetProperty(side).GetProperty("state").GetString());
+                Assert.IsFalse(details[0].GetProperty(side).TryGetProperty("value", out _));
+            }
+            Assert.IsTrue(activity.GetRawText().Length < 1024);
+        });
+    }
+
+    [TestMethod]
     public async Task ActivityFiltersAndPropertyDetailsAreValidatedAndProjected()
     {
         await RunSessionAsync(() => new NativeAdapterProcess(Fixture("""
