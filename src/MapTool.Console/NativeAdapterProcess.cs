@@ -12,6 +12,8 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     private readonly Process process;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> pending = new();
     private readonly SemaphoreSlim writer = new(1);
+    private readonly List<Task> cancellationWrites = [];
+    private bool disposing;
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task reader;
     private readonly Task diagnostics;
@@ -95,23 +97,69 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
         var id = Guid.NewGuid().ToString("N");
         var response = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!pending.TryAdd(id, response)) throw new InvalidOperationException("Duplicate request ID.");
+        bool sent = false;
         try
         {
             if (terminalFailure is { } failure) throw new IOException("Adapter is unavailable.", failure);
-            await writer.WaitAsync(cancellationToken);
-            try
-            {
-                // Finish an entire line once writing begins, even if the caller cancels.
-                await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new
-                {
-                    id, operation, parameters = parameters ?? new { }
-                }));
-                await process.StandardInput.FlushAsync();
-            }
-            finally { writer.Release(); }
+            await SendRequestAsync(id, operation, parameters, cancellationToken);
+            sent = true;
             return await response.Task.WaitAsync(cancellationToken);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (sent && operation == "preview_movement_path" && pending.TryRemove(id, out _))
+            {
+                // Only signal an outstanding preview whose request was actually written.
+                // The separate acknowledgement cannot reopen the abandoned request.
+                await TryCancelPreviewAsync(id);
+            }
+            throw;
+        }
         finally { pending.TryRemove(id, out _); }
+    }
+
+    private async Task TryCancelPreviewAsync(string requestId)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        Task send;
+        lock (cancellationWrites)
+        {
+            if (disposing || terminalFailure is not null) return;
+            cancellationWrites.RemoveAll(task => task.IsCompleted);
+            var cancelToken = deadline.Token;
+            send = Task.Run(() => SendCancellationSignalAsync(requestId, cancelToken));
+            cancellationWrites.Add(send);
+        }
+
+        // A stuck pipe cannot keep the caller waiting for best-effort cancellation.
+        // If the frame started writing, its task retains the writer gate until completion.
+        try { await send.WaitAsync(deadline.Token); }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task SendCancellationSignalAsync(string requestId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await SendRequestAsync(Guid.NewGuid().ToString("N"), "cancel_movement_path",
+                new { requestId }, cancellationToken);
+        }
+        catch (Exception) { /* The original cancellation remains the caller's outcome. */ }
+    }
+
+    private async Task SendRequestAsync(string id, string operation, object? parameters, CancellationToken cancellationToken)
+    {
+        await writer.WaitAsync(cancellationToken);
+        try
+        {
+            // Finish an entire line once writing begins, even if the caller cancels.
+            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new
+            {
+                id, operation, parameters = parameters ?? new { }
+            }));
+            await process.StandardInput.FlushAsync();
+        }
+        finally { writer.Release(); }
     }
 
     public Task<JsonElement> GetCurrentMapAsync(CancellationToken cancellationToken)
@@ -173,6 +221,7 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        lock (cancellationWrites) disposing = true;
         try
         {
             if (!process.HasExited)
@@ -197,8 +246,22 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
         }
         finally
         {
-            process.Dispose();
-            writer.Dispose();
+            // Close the pipe itself to release any write still in flight, even if the
+            // writer could not complete its flush after child termination.
+            try
+            {
+                if (cancellationWrites.Any(task => !task.IsCompleted))
+                    process.StandardInput.BaseStream?.Dispose();
+            }
+            finally
+            {
+                try { process.Dispose(); }
+                finally
+                {
+                    await Task.WhenAll(cancellationWrites);
+                    writer.Dispose();
+                }
+            }
         }
     }
 }

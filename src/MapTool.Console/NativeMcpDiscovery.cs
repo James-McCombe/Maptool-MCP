@@ -58,6 +58,8 @@ public static partial class NativeMcpServer
 
             check_movement_segment ({"mapId":"MAP","from":{"tokenId":"TOKEN"},"to":{"x":100,"y":200},"mode":"sweep"}) checks the conservative convex hull of translated footprint bounds. Line mode joins centers. Both exclude source-token topology and include grazing. Check status, blocked, contact counts and truncation. Terrain hints and wall modifiers for sight/light/aura do not establish movement legality.
 
+            preview_movement_path ({"mapId":"MAP","tokenId":"TOKEN","to":{"cellX":3,"cellY":4},"includeDetails":true}) previews one route from a snapped square-grid token's current anchor to a destination cell. The GM preview uses native movement policy, barriers, terrain and footprint. It excludes fog. Only success gives a cost in map units. A same-cell route costs zero. The exhausted status means no route was found within the search bounds. Omit includeDetails for a summary. Requested cells include both endpoints and are returned only for complete routes of up to 256 cells. A preview cannot guarantee movement legality or an optimal route.
+
             get_vision_context ({"mapId":"MAP","tokenId":"TOKEN","point":{"x":100,"y":200}}) reports historical fog membership and topology-only geometric sight sampling plus sight and attached light metadata. It cannot establish illumination, player visibility or creature perception.
 
             Treat missing or unavailable results as unknown. Refresh relevant map/token observations when their state changes.

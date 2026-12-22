@@ -95,7 +95,7 @@ public partial class NativeMcpServerTests
             var tools = await client.ListToolsAsync(cancellationToken: token);
             CollectionAssert.AreEquivalent(new[] { "get_status", "list_maps", "get_encounter", "list_tokens", "get_token",
                 "list_token_macros", "inspect_token_macro", "get_recent_activity", "get_recent_chat", "get_map_geometry", "get_token_footprint",
-                "get_distance", "find_tokens_in_area", "check_movement_segment", "get_vision_context" },
+                "get_distance", "find_tokens_in_area", "check_movement_segment", "get_vision_context", "preview_movement_path" },
                 tools.Select(tool => tool.Name).ToArray());
             foreach (var tool in tools)
             {
