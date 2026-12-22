@@ -1,0 +1,224 @@
+--- a/net/rptools/maptool/client/walker/astar/AbstractAStarWalker.java
++++ b/net/rptools/maptool/client/walker/astar/AbstractAStarWalker.java
+@@ -84,6 +84,8 @@
+   private Map<CellPoint, Map<CellPoint, Boolean>> vblBlockedMovesByGoal = new ConcurrentHashMap<>();
+   private Map<CellPoint, Map<CellPoint, Boolean>> fowBlockedMovesByGoal = new ConcurrentHashMap<>();
+   private final Map<CellPoint, List<TerrainModifier>> terrainCells = new HashMap<>();
++  // Non-null only for a fresh, detached, single-leg preview walker.
++  private final PathPreview.Budget previewBudget;
+ 
+   /**
+    * The IDs of all debugging labels, so we can remove them again later. Only access this on the
+@@ -92,10 +94,18 @@
+   private static final List<GUID> debugLabels = new ArrayList<>();
+ 
+   public AbstractAStarWalker(Zone zone) {
++    this(zone, null);
++  }
++
++  protected AbstractAStarWalker(Zone zone, PathPreview.Budget previewBudget) {
+     super(zone);
++    this.previewBudget = previewBudget;
+ 
+     // Get tokens on map that may affect movement
+     for (Token token : zone.getTokensWithTerrainModifiers()) {
++      if (previewBudget != null) {
++        previewBudget.check();
++      }
+       Set<CellPoint> cells = token.getOccupiedCells(zone.getGrid());
+       for (CellPoint cell : cells) {
+         terrainCells
+@@ -106,12 +116,16 @@
+       }
+     }
+ 
+-    new MapToolEventBus().getMainEventBus().register(this);
++    if (previewBudget == null) {
++      new MapToolEventBus().getMainEventBus().register(this);
++    }
+   }
+ 
+   @Override
+   public void close() {
+-    new MapToolEventBus().getMainEventBus().unregister(this);
++    if (previewBudget == null) {
++      new MapToolEventBus().getMainEventBus().unregister(this);
++    }
+   }
+ 
+   private void onTopologyChanged() {
+@@ -189,27 +203,37 @@
+     this.footprint = footprint;
+   }
+ 
+-  @Override
+-  protected List<CellPoint> calculatePath(CellPoint start, CellPoint goal) {
+-    crossX = start.x - goal.x;
+-    crossY = start.y - goal.y;
+-
+-    Queue<AStarCellPoint> openList =
+-        new PriorityQueue<>(Comparator.comparingDouble(AStarCellPoint::fCost));
+-    Map<AStarCellPoint, AStarCellPoint> openSet = new HashMap<>(); // For faster lookups
+-    Set<AStarCellPoint> closedSet = new HashSet<>();
+-
+-    // Current fail safe... bail out after 10 seconds of searching just in case, shouldn't hang UI
+-    // as this is off the AWT thread
+-    long timeOut = System.currentTimeMillis();
+-    double estimatedTimeoutNeeded = 10000;
+-
+-    var startNode = new AStarCellPoint(start, !isInteger(start.distanceTraveledWithoutTerrain));
+-    openList.add(startNode);
+-    openSet.put(startNode, startNode);
+-
+-    AStarCellPoint currentNode = null;
+-
++  /**
++   * Prepare a single restricted GM preview against an exclusively owned detached zone. The
++   * caller supplies the policy and moving-token identity instead of using the desktop view.
++   */
++  List<CellPoint> calculatePreviewPath(
++      CellPoint start,
++      CellPoint goal,
++      TokenFootprint footprint,
++      GUID movingTokenId,
++      Set<Token.TerrainModifierOperation> terrainIgnored,
++      boolean vblBlocksMove,
++      Map<Zone.TopologyType, Area> sourceMasks) {
++    if (previewBudget == null) {
++      throw new IllegalStateException("Preview requires a detached walker");
++    }
++    this.footprint = footprint;
++    this.restrictMovement = true;
++    this.terrainModifiersIgnored = terrainIgnored;
++    var topologyTypes =
++        vblBlocksMove
++            ? EnumSet.allOf(Zone.TopologyType.class)
++            : EnumSet.of(Zone.TopologyType.MBL);
++    previewBudget.check();
++    var masks = zone.getMasks(topologyTypes, movingTokenId);
++    previewBudget.checkPreparedMasks(masks, sourceMasks);
++    this.preparedTopology = new MovementBlockingTopology(zone.getWalls(), masks);
++    previewBudget.check();
++    return calculatePath(start, goal);
++  }
++
++  private void prepareDesktop() {
+     // Get current VBL for map...
+     // Using JTS because AWT Area can only intersect with Area and we want to use simple lines here.
+     // Render VBL to Geometry class once and store.
+@@ -264,10 +288,37 @@
+           }
+           debugLabels.clear();
+         });
+-
+-    // Timeout quicker for GM cause reasons
+-    if (MapTool.getPlayer().isGM()) {
+-      estimatedTimeoutNeeded = estimatedTimeoutNeeded / 2;
++  }
++
++  @Override
++  protected List<CellPoint> calculatePath(CellPoint start, CellPoint goal) {
++    crossX = start.x - goal.x;
++    crossY = start.y - goal.y;
++
++    Queue<AStarCellPoint> openList =
++        new PriorityQueue<>(Comparator.comparingDouble(AStarCellPoint::fCost));
++    Map<AStarCellPoint, AStarCellPoint> openSet = new HashMap<>(); // For faster lookups
++    Set<AStarCellPoint> closedSet = new HashSet<>();
++
++    // Current fail safe... bail out after 10 seconds of searching just in case, shouldn't hang UI
++    // as this is off the AWT thread
++    long timeOut = System.currentTimeMillis();
++    double estimatedTimeoutNeeded = 10000;
++
++    var startNode = new AStarCellPoint(start, !isInteger(start.distanceTraveledWithoutTerrain));
++    openList.add(startNode);
++    openSet.put(startNode, startNode);
++
++    AStarCellPoint currentNode = null;
++
++    if (previewBudget == null) {
++      prepareDesktop();
++      // Timeout quicker for GM cause reasons
++      if (MapTool.getPlayer().isGM()) {
++        estimatedTimeoutNeeded = estimatedTimeoutNeeded / 2;
++      }
++    } else {
++      previewBudget.check();
+     }
+ 
+     Rectangle2D pathfindingBounds = this.getPathfindingBounds(start, goal);
+@@ -277,7 +328,9 @@
+     while (!openList.isEmpty()) {
+       log.debug("Open list has {} elements", openList.size());
+ 
+-      if (System.currentTimeMillis() > timeOut + estimatedTimeoutNeeded) {
++      if (previewBudget != null) {
++        previewBudget.expand();
++      } else if (System.currentTimeMillis() > timeOut + estimatedTimeoutNeeded) {
+         log.info("Timing out after " + estimatedTimeoutNeeded);
+         break;
+       }
+@@ -293,7 +346,9 @@
+       for (AStarCellPoint currentNeighbor :
+           getNeighbors(currentNode, closedSet, pathfindingBounds)) {
+         currentNeighbor.h = hScore(currentNeighbor, goal);
+-        showDebugInfo(currentNeighbor);
++        if (previewBudget == null) {
++          showDebugInfo(currentNeighbor);
++        }
+ 
+         if (openSet.containsKey(currentNeighbor)) {
+           // check if it is cheaper to get here the way that we just came, versus the previous path
+@@ -323,9 +378,16 @@
+         If the token moves, we cancel the thread and restart so we're only calculating the most
+         recent path request. Clearing the list effectively finishes this thread gracefully.
+       */
+-      if (Thread.interrupted()) {
++      if (previewBudget == null && Thread.interrupted()) {
+         log.debug("Pathfinding cancelled");
+         openList.clear();
++      }
++    }
++
++    if (previewBudget != null) {
++      previewBudget.check();
++      if (currentNode == null) {
++        throw new PathPreview.Abort(PathPreview.Status.EXHAUSTED);
+       }
+     }
+ 
+@@ -418,6 +480,9 @@
+ 
+     // Find all the neighbors.
+     for (int[] neighborArray : neighborMap) {
++      if (previewBudget != null) {
++        previewBudget.check();
++      }
+       double terrainMultiplier = 0;
+       double terrainAdder = 0;
+       boolean terrainIsFree = false;
+@@ -592,6 +657,9 @@
+     try {
+       blocksMovement = preparedTopology.intersects(centerRay);
+     } catch (Exception e) {
++      if (previewBudget != null) {
++        throw new PathPreview.Abort(PathPreview.Status.GEOMETRY_ERROR);
++      }
+       log.info("clipped.intersects oh oh: ", e);
+       return true;
+     }
+--- a/net/rptools/maptool/client/walker/astar/AStarSquareEuclideanWalker.java
++++ b/net/rptools/maptool/client/walker/astar/AStarSquareEuclideanWalker.java
+@@ -40,6 +40,10 @@
+   private double diagonalMultiplier = 1;
+ 
+   public AStarSquareEuclideanWalker(Zone zone, WalkerMetric metric) {
+-    super(zone);
++    this(zone, metric, null);
++  }
++
++  AStarSquareEuclideanWalker(Zone zone, WalkerMetric metric, PathPreview.Budget previewBudget) {
++    super(zone, previewBudget);
+ 
+     this.metric = metric;

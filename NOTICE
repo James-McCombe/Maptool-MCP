@@ -6,6 +6,14 @@ Protocol definitions and protocol behavior derive from RPTools MapTool 1.18.9,
 copyright the RPTools.net development team and respective contributors.
 Pinned revision: 0016acbddd8958a588caa0c8faaee862420251e9.
 See third_party/maptool/1.18.9/provenance.md and its accompanying LICENSE.
+
+On 22 December 2026, this project modified two MapTool 1.18.9 A* walker
+classes at the same revision for an isolated native pathfinding proof.
+The changes are recorded in
+src/MapTool.Headless.Java/src/isolatedPathfinding/walker.patch.
+The upstream notices and AGPL-3.0-or-later license apply to that material.
+See the provenance record for affected source paths and modifications.
+
 This is an independent interoperability client, not an official RPTools release.
 
 NuGet dependencies retain their respective licenses and copyright notices:

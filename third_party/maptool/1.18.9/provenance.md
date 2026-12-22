@@ -40,3 +40,19 @@ Generated C# protobuf classes are build artifacts under `obj/`; the vendored
 upstream schemas remain the source of truth. The original C# protocol client,
 available through `--legacy-protocol`, requires no MapTool Java sources or
 executables. The default console uses the [native Java adapter](../../../src/MapTool.Headless.Java/README.md).
+
+## Isolated native pathfinding patch
+
+The 22 December 2026 proof adapts these sources at the pinned revision above.
+
+- `src/main/java/net/rptools/maptool/client/walker/astar/AbstractAStarWalker.java`
+- `src/main/java/net/rptools/maptool/client/walker/astar/AStarSquareEuclideanWalker.java`
+
+The sources carry AGPL-3.0-or-later headers and copyright belongs to the
+RPTools.net development team and the respective contributors. The
+[isolated walker patch](../../../src/MapTool.Headless.Java/src/isolatedPathfinding/walker.patch)
+preserves the original notices and records this project's modifications for
+explicit detached GM inputs, isolated native topology and terrain preparation,
+bounded search and explicit result status. The helper and synthetic fixtures
+are project sources. The patch is applied only by the isolated pathfinding
+test launcher, using the original 1.18.9 JAR and the pinned sources.

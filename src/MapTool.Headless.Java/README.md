@@ -81,6 +81,23 @@ See [Increment 6B.1](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#offline-connec
 `TestLauncher` exercises the exporter and restricted launcher in two offline
 top-level JVM processes, also included in the integrated `Test` action.
 
+## Isolated native pathfinding proof
+
+The isolated pathfinding test launcher requires the pinned standalone
+MapTool JAR, the pinned source checkout or archive, Java 21 JDK, Git
+and Windows PowerShell 5.1 or later. The installed MapTool dependency
+directory is unnecessary for this launcher.
+
+```powershell
+.\src\MapTool.Headless.Java\Test-IsolatedPathfinding.ps1 -UpstreamSource $upstreamSource -JavaHome $javaHome
+```
+
+The launcher builds and tests the isolated native walker adaptation with
+synthetic GM single-leg inputs. Each invocation has fresh build and runtime
+directories. The regular client and host overlays are outside its classpath.
+See the [native pathfinding design](../../docs/NATIVE-PATHFINDING.md) for
+the supported inputs, limits and owner review gate.
+
 ## Restricted probe launcher (increment 6B.2A)
 
 Current authorization covers offline implementation and testing only. The

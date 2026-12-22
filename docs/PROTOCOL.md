@@ -1697,6 +1697,10 @@ segment with no topology contact cannot establish actual movement cost or route
 legality. See the [reuse assessment](REUSE-ASSESSMENT.md#native-capability-register)
 for the native A* adaptation decision.
 
+The [isolated native pathfinding design](NATIVE-PATHFINDING.md) records
+the synthetic GM single-leg preview, pinned compatibility evidence and
+the validation required before connected route queries.
+
 ## Native selection IPC (7.2f)
 
 | Request | Parameters |
