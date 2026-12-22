@@ -10,10 +10,13 @@ unaffiliated with [RPTools](https://github.com/RPTools/maptool).
 
 ## Start here
 
-**Accepted baseline** `9d40d07` includes the restricted 6B.2A probe launcher.
-The owner also accepted the 6B.2B–C live synthetic checks and 6C.1 passive
-PF2E inspection. [Increment 6C.2](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2)
-adds separate test tooling for disposable hosting and socket-free rehearsal.
+**Accepted baseline** `fee2abb` includes [isolated hosting and rehearsal](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2)
+and the reviewed PF2E startup fog-history correction. In the current 6C.3 work,
+the [passive PF2E observer](docs/HEADLESS-RUNTIME-INVESTIGATION.md#isolated-pf2e-passive-observer-6c3ab)
+and [offline ordinary initialization](docs/HEADLESS-RUNTIME-INVESTIGATION.md#offline-pf2e-ordinary-initialization-6c3c)
+passed. [Connected ordinary initialization](docs/HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d)
+stopped on the first outbound update. The outcome is uncertain and fresh
+passive verification remains outstanding. The approved attempt is spent.
 
 | Mode | Established capabilities |
 | --- | --- |
@@ -21,17 +24,16 @@ adds separate test tooling for disposable hosting and socket-free rehearsal.
 | Explicit `--legacy-protocol` | Independent C# TCP client. Snapshot, watch, inspection, targeting, confirmed token/initiative operations and outbound GM chat. |
 | Java `StageOne` | Historical bounded native GM connectivity and observation entry point, still available with the native launcher. |
 | Isolated Java fixtures | Synthetic controlled registration, semantic/presentation callbacks, ordinary-init preflight and rejected native peer dispatch. Includes a supervised in-memory connected-client probe and synchronized model comparison. |
-| Restricted probe launcher | Test-source launcher for one fixed synthetic archive, with separate export, observer, runner and fresh verification entry points. Live use awaits separate owner authorization. |
+| Restricted probe launcher | Test-source launcher for one fixed synthetic archive, with separate export, observer, runner and fresh verification entry points. Each live use requires owner authorization. |
 
 The Increment 5 integration passed 33 native Java scenario processes and
 408 C# tests with a clean Release build. The subsequent M1, H1 and M2
 corrections received targeted Java validation recorded in the [changelog](CHANGELOG.md).
 Earlier native live validation established one distinct GM connection, matching
 campaign data and independent selection. The ordinary native adapter reports
-`executionReady: false`. The limited 6C.2 assignment covers only the reviewed
-disposable copies and their specified ordinary startup effects. Connected
-headless PF2E initialization (6C.3), gameplay, peer execution and campaign
-saves remain outside this assignment.
+`executionReady: false`. The isolated PF2E tests are limited to the pinned
+disposable copy and reviewed ordinary startup effects. They exclude first
+initialization, deferred UI delivery, peer macro execution, gameplay and saving.
 Shell approval confers no campaign permissions.
 
 | Need | Read |

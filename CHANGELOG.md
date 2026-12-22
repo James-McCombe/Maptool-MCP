@@ -1,5 +1,33 @@
 # Milestone history and validation
 
+## Native runtime increment 6C.3 — Isolated PF2E validation paused
+
+Starting from `fee2abb`, the [passive observer](docs/HEADLESS-RUNTIME-INVESTIGATION.md#isolated-pf2e-passive-observer-6c3ab)
+passed on a disposable PF2E host after the network guard correction. The host
+returned to its settled baseline, both processes exited, TCP closed and the
+campaign hashes matched. The [offline rehearsal](docs/HEADLESS-RUNTIME-INVESTIGATION.md#offline-pf2e-ordinary-initialization-6c3c)
+verified 23 writes across 22 properties, exact enabled-source restoration
+and reuse of 50 GM buttons and one campaign button. It withheld the deferred
+UI call before queueing.
+
+Through 6C.3C, the isolated helper checks and 21 Java scenarios passed.
+The Release build had zero warnings and errors. All 408 C# tests passed.
+The standard Java suite passed both before and after the shared D changes.
+
+For 6C.3D, restoring LF line endings resolved the host patch failure. The
+host now compares datastore properties by name across snapshots and checks
+each transfer separately. The supervisor checks the fresh observer's imported
+state and preserves available runner progress on failure. Independent review
+found no remaining blocker before the run. The isolated helper checks and
+all 25 Java scenarios passed after these corrections.
+
+The single [connected initialization](docs/HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d)
+attempt stopped at the first outbound update after the execution grant.
+The runner reported one armed write, zero wire writes and an uncertain
+outcome. The host reported a departure failure. Fresh observation did not
+run. Both campaign hashes matched, owned processes exited, TCP connections
+closed and temporary files were removed. No retry or restoration occurred.
+
 ## Native runtime increment 6B.2A — Restricted probe launcher and exporter
 
 The restricted test-source launcher provides separate supervised observation,

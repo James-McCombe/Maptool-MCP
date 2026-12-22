@@ -122,7 +122,10 @@ public final class NativeRegistrationTests {
     }
 
     static NativeFixtureClient startFixture(String scenario) throws Exception {
-        var client = new NativeFixtureClient();
+        return startFixture(scenario, new NativeFixtureClient());
+    }
+
+    static NativeFixtureClient startFixture(String scenario, NativeFixtureClient client) throws Exception {
         MapTool.initializeStageOne(client);
         EventQueue.invokeAndWait(() -> {
             client.getPlayer().setRole(Player.Role.GM);

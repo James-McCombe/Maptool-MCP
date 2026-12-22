@@ -17,6 +17,7 @@ import net.rptools.maptool.model.gamedata.DataStoreManager;
 import net.rptools.maptool.model.gamedata.MTScriptDataConversion;
 import net.rptools.maptool.model.gamedata.data.DataType;
 import net.rptools.maptool.model.gamedata.data.DataValue;
+import net.rptools.maptool.model.library.Library;
 import net.rptools.maptool.model.library.LibraryManager;
 import net.rptools.maptool.model.library.addon.AddOnLibrary;
 import net.rptools.parser.ParserException;
@@ -54,6 +55,11 @@ public final class NativeExecution {
         AddOnLibrary library() { return library; }
 
         private boolean connectedProbe() { return approvedCampaignId != null; }
+
+        private NativeRehearsalClient rehearsalFixture() {
+            return client instanceof NativeRehearsalClient fixture && fixture.rehearsal() != null
+                    ? fixture : null;
+        }
 
         private int fixtureAttempts() {
             return client instanceof NativeFixtureClient fixture ? fixture.attempts().size() : 0;
@@ -95,7 +101,29 @@ public final class NativeExecution {
 
         void trackDispatch(NativeDispatch.Attempt attempt) { dispatchAttempts.add(attempt); }
 
-        boolean localOnlyProbe() { return authorization.connectedProbe(); }
+        boolean localOnlyProbe() { return authorization.connectedProbe() && !rehearsal(); }
+
+        boolean rehearsal() { return authorization.rehearsalFixture() != null; }
+
+        private void requireRehearsalPhase() {
+            if (activeCallback.get() != this || !"onInit MTScript".equals(phase)
+                    || authorization.scope != Scope.ORDINARY_ONLY || !rehearsal())
+                throw new IllegalStateException("Rehearsal effect is outside ordinary MTScript initialization");
+            requireDispatchPrerequisites();
+            if (scriptDataFailure != null) throw new CompletionException(scriptDataFailure);
+        }
+
+        void withholdRehearsalFunction(String name, List<Object> arguments, boolean deferred,
+                                       Collection<String> targets) {
+            requireRehearsalPhase();
+            if (dispatchAttempts.size() != 1 || !deferred || !List.copyOf(targets).equals(List.of("self")))
+                throw new IllegalStateException("Rehearsal only permits one deferred self-call request");
+            authorization.rehearsalFixture().rehearsal().withholdFunction(name, arguments, deferred, targets);
+        }
+
+        void retainRehearsalFailure(RuntimeException failure) {
+            if (scriptDataFailure == null) scriptDataFailure = failure;
+        }
 
         void requireDispatchPrerequisites() {
             if (state != State.INITIALIZING || !registrationVerified)
@@ -120,7 +148,8 @@ public final class NativeExecution {
             if (state != State.INITIALIZING) throw new IllegalStateException("Initialization no longer eligible");
             if (scriptDataFailure != null) throw new CompletionException(scriptDataFailure);
             requirePrerequisites(authorization);
-            if (!dispatchAttempts.isEmpty()) throw new IllegalStateException("Native peer execution attempted");
+            if (dispatchAttempts.stream().anyMatch(attempt -> attempt.state() != NativeDispatch.State.WITHHELD))
+                throw new IllegalStateException("Native peer execution attempted");
             if (authorization.fixtureAttempts() != initialAttempts)
                 throw new IllegalStateException("Outbound fixture command attempted");
             if (presentation.stream().anyMatch(NativePresentation.Observation::blocksReadiness))
@@ -290,6 +319,23 @@ public final class NativeExecution {
 
     /** Complete only native script writes whose future can settle without a queued EDT callback. */
     public static void completeScriptDataWrite(Supplier<CompletableFuture<?>> start) throws ParserException {
+        completeScriptDataWrite(null, null, null, null, start);
+    }
+
+    /** Carries the native datastore address into the opt-in rehearsal's pre-write gate. */
+    public static void completeScriptDataWrite(String type, String namespace, String property,
+                                               Supplier<CompletableFuture<?>> start) throws ParserException {
+        completeScriptDataWrite(type, namespace, property, null, start);
+    }
+
+    /** A library-property write uses the resolved native library object, including legacy token libraries. */
+    public static void completeScriptDataWrite(Library library, String property,
+                                               Supplier<CompletableFuture<?>> start) throws ParserException {
+        completeScriptDataWrite(null, null, property, library, start);
+    }
+
+    private static void completeScriptDataWrite(String type, String namespace, String property, Library library,
+                                                Supplier<CompletableFuture<?>> start) throws ParserException {
         var initialization = activeCallback.get();
         if (initialization == null) {
             start.get(); // Preserve the ordinary native asynchronous call.
@@ -299,12 +345,29 @@ public final class NativeExecution {
         // and refuse further writes through these call sites even if the interpreter resumes.
         if (initialization.scriptDataFailure != null)
             throw new ParserException(initialization.scriptDataFailure);
+        var rehearsal = initialization.authorization.rehearsalFixture();
         try {
             requirePrerequisites(initialization.authorization);
             if (initialization.localOnlyProbe())
                 throw new IllegalStateException("Connected synthetic probe does not authorize datastore writes");
+            if (rehearsal != null) {
+                initialization.requireRehearsalPhase();
+                if (!initialization.dispatchAttempts.isEmpty())
+                    throw new IllegalStateException("Rehearsal write after deferred self-call request");
+                if (library != null) {
+                    if (library != initialization.authorization.library())
+                        throw new IllegalStateException("Rehearsal write targets an unauthorized library");
+                    type = "addon:";
+                    namespace = initialization.authorization.reference.namespace().toLowerCase(Locale.ROOT);
+                }
+                if (!"addon:".equals(type) || property == null || property.equals("internal:needsInit")
+                        || !initialization.authorization.reference.namespace().toLowerCase(Locale.ROOT).equals(namespace))
+                    throw new IllegalStateException("Rehearsal write targets an unauthorized datastore property");
+                rehearsal.beforeWrite(type, namespace, property);
+            }
             start.get().get(5, TimeUnit.SECONDS);
             requirePrerequisites(initialization.authorization);
+            if (rehearsal != null) rehearsal.afterWrite();
         } catch (TimeoutException | InterruptedException error) {
             initialization.scriptDataFailure = error;
             initialization.uncertain = true;
@@ -317,6 +380,8 @@ public final class NativeExecution {
                     && cause.getCause() != null) cause = cause.getCause();
             initialization.scriptDataFailure = cause;
             throw new ParserException(cause);
+        } finally {
+            if (rehearsal != null) rehearsal.cancelPendingWrite();
         }
     }
 
@@ -329,6 +394,8 @@ public final class NativeExecution {
                                    Set<NativeAddOns.Reference> approved, Scope scope) {
         if (client == null || parameters == null || approved == null || scope == null)
             throw new IllegalArgumentException("Complete library authorization is required");
+        if (client.rehearsal() != null && scope != Scope.ORDINARY_ONLY)
+            throw new IllegalStateException("Rehearsal authorizes ordinary initialization only");
         requireContext(client);
         invalidateStale();
         requireContext(client);
@@ -373,6 +440,26 @@ public final class NativeExecution {
         return authorization;
     }
 
+    /** One pinned, supervised ordinary initializer in the isolated PF2E runner. */
+    static Authorization authorizeConnectedRehearsal(NativeConnectedFixtureClient client, String approvedCampaignId) {
+        requireConnectedRehearsalContext(client, approvedCampaignId, false);
+        invalidateStale();
+        requireConnectedRehearsalContext(client, approvedCampaignId, false);
+        var reference = NativeConnectedFixtureClient.PF2E_REFERENCE;
+        var parameters = new JsonObject();
+        parameters.addProperty("namespace", reference.namespace());
+        parameters.addProperty("assetKey", reference.assetKey());
+        var library = NativeLibraryAssets.prepared(parameters);
+        if (!NativeConnectedFixtureClient.PF2E_ARCHIVE_SHA256.equals(
+                NativeConnectedFixtureClient.sha256(NativeLibraryAssets.verifiedArchive(parameters)))
+                || new LibraryManager().addOnLibraryExists(reference.namespace()) || !initializations.isEmpty())
+            throw new IllegalStateException("Connected rehearsal library authorization unavailable");
+        client.grantRehearsal();
+        var authorization = new Authorization(client, reference, library, Scope.ORDINARY_ONLY, approvedCampaignId);
+        initializations.put(authorization, new Initialization(authorization));
+        return authorization;
+    }
+
     static State state(Authorization authorization) {
         var initialization = initializations.get(authorization);
         return initialization == null ? State.STALE : initialization.state();
@@ -380,7 +467,8 @@ public final class NativeExecution {
 
     static boolean executionReady(Authorization authorization) {
         invalidateStale();
-        return !freshJvmRequired && state(authorization) == State.READY;
+        return authorization != null && authorization.rehearsalFixture() == null && !freshJvmRequired
+                && state(authorization) == State.READY;
     }
 
     static void invalidateStale() {
@@ -405,9 +493,12 @@ public final class NativeExecution {
 
     static void requirePrerequisites(Authorization authorization) {
         if (authorization == null) throw new IllegalArgumentException("Missing library authorization");
-        if (authorization.connectedProbe())
-            requireConnectedContext((NativeConnectedFixtureClient) authorization.client, authorization.approvedCampaignId);
-        else requireContext((NativeFixtureClient) authorization.client);
+        if (authorization.connectedProbe()) {
+            var client = (NativeConnectedFixtureClient) authorization.client;
+            if (authorization.rehearsalFixture() != null)
+                requireConnectedRehearsalContext(client, authorization.approvedCampaignId, true);
+            else requireConnectedContext(client, authorization.approvedCampaignId);
+        } else requireContext((NativeFixtureClient) authorization.client);
         if (!initializations.containsKey(authorization)
                 || authorization.generation != StageOne.campaignGeneration()
                 || authorization.campaign != authorization.client.getCampaign())
@@ -438,6 +529,21 @@ public final class NativeExecution {
                 || client.getPlayerList().stream().noneMatch(player ->
                         player.getName().equals(client.getPlayer().getName()) && player.isGM()))
             throw new IllegalStateException("Connected synthetic probe execution prerequisites unavailable");
+    }
+
+    private static void requireConnectedRehearsalContext(NativeConnectedFixtureClient client,
+                                                          String approvedCampaignId, boolean granted) {
+        requireRuntimeContext(client);
+        if (!"client".equals(System.getProperty("isolated.mode")) || approvedCampaignId == null
+                || !approvedCampaignId.equals(client.getCampaign().getId().toString())
+                || !client.rehearsalCampaignMatches() || client.rehearsal() == null
+                || client.rehearsalGranted() != granted
+                || !NativeConnectedFixtureClient.PF2E_RUNNER.equals(client.getPlayer().getName())
+                || client.getState() != MapToolClient.State.Connected || !client.getConnection().isAlive()
+                || !client.clean() || !client.assetRequested() || !client.assetCompletelyReceived()
+                || !client.rosterMatches() || !NativeAddOns.isOnlyReference(NativeConnectedFixtureClient.PF2E_REFERENCE)
+                || !NativeConnectedFixtureClient.PF2E_REFERENCE.equals(client.expectedReference()))
+            throw new IllegalStateException("Connected rehearsal execution prerequisites unavailable");
     }
 
     private static void requireRuntimeContext(MapToolClient client) {

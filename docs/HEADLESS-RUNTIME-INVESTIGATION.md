@@ -32,11 +32,16 @@ or macro execution IPC.
 | Offline connected-client startup, fixed ordinary probe and model comparison | [Increment 6B.1](#offline-connected-client-harness-increment-6b1) |
 | Restricted live probe entry points and fixed archive export, offline validation only | [Increment 6B.2A](#restricted-live-probe-launcher-increment-6b2a) |
 | Isolated hosting and socket-free PF2E rehearsal | [Increment 6C.2](#isolated-native-host-and-rehearsal-boundary-6c2) |
+| Isolated PF2E host admission and guarded passive observer | [Increment 6C.3A–B](#isolated-pf2e-passive-observer-6c3ab) |
+| Offline ordinary initialization and effect checks | [Increment 6C.3C](#offline-pf2e-ordinary-initialization-6c3c) |
+| Isolated connected ordinary initialization, uncertain outcome and owner review pending | [Increment 6C.3D](#connected-pf2e-ordinary-initialization-6c3d) |
 
 The owner accepted 6B.2B–C and the read-only 6C.1 PF2E inspection.
 The [6C.2 assignment](#isolated-native-host-and-rehearsal-boundary-6c2)
-limits ordinary initialization to isolated fixtures. It does not extend to
-connected headless framework initialization, gameplay or peer delivery.
+limits ordinary initialization to isolated fixtures. The subsequent 6C.3D
+assignment covers one connected ordinary initialization of the pinned
+disposable PF2E fixture and a fresh passive observer. Gameplay and peer
+execution remain outside the authorized scope.
 The earlier R1-R5 review requirements concern the synthetic registration
 implementation and are distinct from the legacy C# Milestone 6.4 F1-F9
 reliability audit. See the [validation history](../CHANGELOG.md).
@@ -1671,6 +1676,214 @@ rejected payload. The flag stayed false, both GM and campaign macro inventories
 were unchanged and no peer dispatch occurred. This verifies the rejection
 boundary. It does not establish completion or connected compatibility.
 
+### Isolated PF2E passive observer (6C.3A–B)
+
+The opt-in `Invoke-IsolatedPf2ePassive.ps1` pairs the pinned disposable
+`pf2eTestCampaign.cmpgn` host with one native headless GM observer and requires
+explicit owner approval for live validation. The 6C.2 host-only action and
+its socket-free rehearsal retain their previous scope. The supervisor uses
+the existing host preflight, startup transition and settled baseline checks,
+with a separate fresh temporary root for each Java process.
+
+`IsolatedHost` arms admission only after the supervisor verifies readiness
+and exclusive ownership of the ephemeral IPv4 loopback listener. The native
+host overlay gates authentication, admitted peer delivery and inbound server
+commands. It permits only the single expected GM `sixc-observer`, its native
+heartbeat and one request for the pinned PF2E archive. The host checks the
+roster, admission and departure counts, the actual native campaign and game
+data sent to the peer, and the final settled host snapshot. It continues to
+block the deferred PF2E UI self-call. The `IsolatedNetworkGuard` permits the
+observer's single synchronous native connection to the assigned port and
+denies observer listeners and other socket access. Disposable credentials
+travel through child standard input.
+
+`IsolatedPf2eClient` runs the real native StageOne client startup against
+that desktop host. Its `NativeConnectedFixtureClient.PassiveFixture` profile
+checks the expected native GM identity, two-GM roster, campaign identity,
+game data and `ca.pz2e` 0.16.0 archive reference. The native wire campaign
+and game data digests must agree with the host's transfer. The guarded
+transport admits the corresponding native asset header and chunks, checks
+their complete digest, and uses `NativeLibraryAssets` passive preparation
+to verify the received archive. The observer requires the native Boolean
+false initialization flag, absence of registration and matching local
+snapshots before preparation, after preparation and after the receiver exits.
+It has no synthetic runner grant. This exercises a real native server and
+client connection with a deliberately restricted test transport, beyond the
+socket-free rehearsal and controlled synthetic library scenarios.
+
+The supervisor monitors the owned TCP pair and ordered report events during
+the bounded observation (default five seconds, range 1–15). The separate
+startup, transfer and shutdown deadlines follow the established bounded
+native lifecycle approach. It requires confirmed observer departure before
+host shutdown and checks process exit, live TCP closure, unchanged source
+and copy hashes and disposable stage cleanup. The Java Security Manager
+guard remains test-only and cannot sandbox arbitrary native code. The passive
+action leaves connected registration, callback execution and gameplay outside
+its scope. Use the [launcher instructions](../src/MapTool.Headless.Java/README.md#isolated-pf2e-passive-observer-6c3ab)
+for the approved fixture only.
+
+The first 6C.3B passive attempt stopped before observer readiness. The
+host passed its startup transition, settled baseline and listener ownership
+checks. The observer reported `native-connect (rejected)`. This generic
+failure category does not distinguish a local guard failure, socket setup
+or native handshake startup. That attempt did not verify authentication
+or campaign transfer. No headless registration or initialization ran. Both processes
+exited, their live TCP endpoints closed, source and copy hashes matched
+and the supervisor removed the disposable run files.
+
+The authorized 6C.3B diagnostic repeat reproduced the same accepted host
+transition and stopped at `socket-open` with a `SecurityException` in
+`IsolatedNetworkGuard.checkConnect` (line 131 at the time). The numeric
+loopback check had passed. The guard rejected the thread or port check,
+which also rejects a call after the one-shot permission has been consumed.
+The report preserves the first connection failure separately from cleanup
+and omits exception text. It does not record the check count or which
+operand failed. Process exit, TCP closure, file hashes and cleanup passed
+again. Neither observer readiness nor headless initialization was reached.
+
+Both attempts preceded the guard correction. The pinned `clientserver`
+`SocketConnection.open` calls `new Socket(hostName, port)`, while
+`java.net.Socket.connect` and the default `java.net.SocksSocketImpl.connect`
+both check the destination. The corrected guard permits the nested checks
+for one native connection to the assigned IPv4 loopback listener, then
+closes client access. It does not authorize proxy-based or alternate
+`Socket` construction paths, nor alternate socket factories.
+
+Offline `IsolationTests` now include real JDK `Socket` constructor checks
+with an irreversible restriction that throws at the second permission
+check before any TCP connection is made. Only this offline constructor
+test requires the reviewed Microsoft OpenJDK `21.0.13.1+2-LTS` build.
+
+The single 6C.3B passive run after correction passed. The same reviewed
+host transition was accepted. The observer confirmed the native two-GM
+roster, matching campaign and game data, the complete pinned archive,
+the false initialization flag and no headless registration. After five
+seconds of observation and a verified departure, the host again had one
+GM. Its final state, macro inventory and callback counts matched the
+settled baseline. Both processes exited, TCP endpoints closed, source
+and copy hashes matched and the supervisor removed both run directories.
+
+### Offline PF2E ordinary initialization (6C.3C)
+
+The [opt-in rehearsal](../src/MapTool.Headless.Java/README.md#offline-pf2e-ordinary-initialization-6c3c)
+uses the saved PF2E fixture and a fresh socket-free `NativeFixtureClient`.
+The 6C.2 default still rejects the first write. In the new mode,
+`NativeExecution` checks the target before each ordinary MTScript write.
+The fixture pairs it with exactly one native `updateData` notification,
+which can arrive on a worker thread. The native store has already applied
+the value. The fixture neither reapplies it nor transmits it.
+
+`Pf2eEffects` checks 23 writes to 22 properties, including exact restoration
+of `pz2e_enabledSources`. In this fixture `pz2e_enabledSources` and
+`pz2e_publications` are JSON array text in native string values. The other
+20 are JSON objects. This distinction follows
+`MTScriptDataConversion.parseMTScriptString` and matters for typed comparisons.
+The final datastore and campaign must preserve unrelated state and the
+native Boolean false flag.
+
+The pinned `MacroFunctions` and `Campaign.saveMacroButtonProperty` paths
+change local GM and campaign panels. The rehearsal checks generated labels,
+markers, indices and groups and preserves unrelated buttons. A reused button
+can already have the expected contents. `NativeDispatch` records and withholds
+the single deferred, argument-free `ca.pz2e.updateUI` self-call before
+queueing. Local completion leaves `executionReady` false and establishes
+neither server propagation nor UI completion.
+
+The 6C.3C rehearsal completed on the pinned disposable save. All 23 native
+writes were verified, the prior enabled sources were restored exactly,
+50 GM buttons and one campaign button were reused and none were created.
+The one expected self-call was withheld. No presentation observation or
+rejected fixture command was recorded. The flag stayed false, the runtime
+remained healthy and the source and copy hashes matched after shutdown.
+
+### Connected PF2E ordinary initialization (6C.3D)
+
+The initial isolated D build failed while applying the host
+patch because of CRLF line endings. Converting the patch to LF resolved that
+application check (`git apply --check` passed against the staged pinned
+sources). A subsequent Windows PowerShell `Test-IsolatedCampaign.ps1` run
+confirmed patch restoration, passed the helper checks and all 25 isolated
+Java scenarios exited with code 0. The standard suite had passed earlier,
+before the focused corrections described below.
+
+The [opt-in ordinary launcher](../src/MapTool.Headless.Java/README.md#connected-pf2e-ordinary-initialization-6c3d)
+reuses the isolated host and admits the native headless GM `sixc-runner`.
+`NativeConnectedFixtureClient` pairs each approved local MTScript write
+with its native `updateData` notification and permits only the resulting
+exact wire frame. The supervisor grants ordinary execution once, after
+verifying the pinned archive, native datastore, false initialization flag
+and owned TCP pair against the settled hosted baseline.
+
+In the pinned source, `ServerCommandClientImpl.updateData` constructs the
+native `UpdateDataMsg` envelope. `ServerMessageHandler` forwards this message
+through `sendToClients` excluding its sender. `ClientMessageHandler.handle(UpdateDataMsg)`
+imports the value through `GameDataImporter` into the remote-update store.
+The isolated host overlays guard the native server and desktop handler paths
+and verify the native typed value after the stock importer completes. Each
+of the 23 writes must be accepted by the server, delivered to the desktop
+and confirmed by the importer in the same order.
+
+`IsolatedPf2eWrites` requires exact encoded baseline values and the reviewed
+write sequence for 22 distinct properties. Both `pz2e_enabledSources` frames
+must equal the settled baseline value. The 19 static imports, including
+the first enabled-source write, may occur in varying library enumeration
+order, with `image_dict` first, then the static imports, followed by
+`pz2e_glossary`, `pz2e_themes` and final restoration of enabled sources.
+The normalized native datastore fingerprint sorts property enumeration while
+preserving the native types, raw JSON and remaining fields.
+
+The runner verifies reuse of 50 local GM and one local campaign button,
+with no creation, and withholds the single deferred `ca.pz2e.updateUI` call
+before queueing. After verified runner departure and TCP closure, the host
+must settle to its original campaign and datastore baseline. The supervisor
+then admits a fresh passive `sixc-observer` and verifies its campaign and
+data wire payloads, normalized native imported datastore against the settled
+host, stable local snapshots, archive, false flag and absence of registration
+before final host comparison and shutdown. No general
+execution authority is granted and `executionReady` stays false. Failures or
+uncertain outcomes terminate the attempt without retry or restoration.
+
+Three focused corrections followed source review.
+
+- The D host and supervisor compare normalized native datastore snapshots
+  across writes. In the pinned `MemoryDataStore`, `getProperties` returns
+  `Set.copyOf(values.values())`, `setData` replaces property values and
+  `toDto(type, namespace)` iterates the returned set. Its enumeration order
+  is unspecified and may change across equivalent snapshots. The correction
+  normalizes only the property enumeration order, preserving native typed
+  values and raw JSON. Individual update frames remain exact, and the actual
+  native handshake payload and receiver wire digests must agree for each
+  transfer.
+- The fresh passive verifier uses ordinary-observation mode to compare its
+  normalized imported datastore against the settled host, alongside its
+  native wire fingerprints and stable local model checks.
+- On host failure, the supervisor preserves bounded, sanitized runner
+  progress from already-flushed report records.
+
+Independent read-only review after these corrections identified no material
+blocker to the single owner-authorized connected attempt.
+
+The attempt exited with code 1. The host transition was accepted for all 37
+reviewed paths, and the runner's baseline, native datastore, archive,
+native Boolean false flag and owned TCP pair were verified before the
+supervisor sent `RUN`. The runner then reported `ordinary-initialization`
+(`outbound`) failure with `nativeState STALE`, `nativeFinished true` and
+`uncertain true`. Its retained progress recorded `armedWrites=1`,
+`wireWrites=0`, `acceptedWrites=1` and `completedWrites=0`. The host
+reported `observer departure failed` during the runner phase.
+
+There is no confirmed ordinary completion or fresh observer verification.
+The cause and actual effects are unknown. In particular, possible JSON
+object key enumeration differences in `image_dict` remain an unverified
+risk. The reported counters establish neither the cause of the failure nor
+the authoritative outcome of the attempted write. The exact-frame
+requirement remains in effect.
+
+All owned Java processes exited and TCP endpoints closed. The source and
+disposable campaign file hashes matched and temporary run files were
+removed. No retry or restoration was attempted. The single authorization
+has been consumed and further work is paused for owner review.
+
 ### Remaining questions
 
 - Passive built-in and library-token tracking without load callbacks is
@@ -1695,8 +1908,8 @@ boundary. It does not establish completion or connected compatibility.
 
 The specification originated in a documentation-only investigation.
 Completed passive runtime and controlled synthetic registration increments are
-recorded above and in the changelog. See the 6C.2 section for the current
-test boundary. The original conditional scope
+recorded above and in the changelog. See the 6C.2 and 6C.3D sections for the
+isolated test boundaries. The original conditional scope
 for real PF2E initialization requires a verified
 exact archive, disposable target campaign, explicitly permitted effects and
 recipients, baseline and authoritative post-state comparisons, independent

@@ -1862,7 +1862,7 @@
  import net.rptools.maptool.model.gamedata.DataStore;
  import net.rptools.maptool.model.gamedata.DataStoreManager;
  import net.rptools.maptool.model.gamedata.MTScriptDataConversion;
-@@ -92,10 +93,11 @@
+@@ -92,10 +93,12 @@
            String type = parameters.get(0).toString();
            String namespace = parameters.get(1).toString();
            String name = parameters.get(2).toString();
@@ -1870,6 +1870,7 @@
 -          dataStore.setProperty(
 -              type, namespace, new MTScriptDataConversion().parseMTScriptString(name, value));
 +          NativeExecution.completeScriptDataWrite(
++              type, namespace, name,
 +              () -> dataStore.setProperty(type, namespace,
 +                  NativeExecution.parseScriptDataValue(name, value)));
            return "";
@@ -1888,7 +1889,7 @@
  import net.rptools.maptool.model.Grid;
  import net.rptools.maptool.model.Token;
  import net.rptools.maptool.model.TokenFootprint;
-@@ -550,14 +551,15 @@
+@@ -550,14 +551,16 @@
                            I18N.getText(
                                "macro.function.tokenProperty.unknownLibToken",
                                functionName,
@@ -1902,6 +1903,7 @@
 +      // The pinned library implementations resolve inline on the EDT. Add-on data uses
 +      // the memory store, and token-library data runs inline on the Swing thread.
 +      NativeExecution.completeScriptDataWrite(
++          library, property,
 +          () -> library
 +              .getLibraryData()
 +              .thenCompose(libData ->
@@ -1928,7 +1930,7 @@
 -      sendExecFunction(execName, execArgs, targets);
 -    }
 +    NativeDispatch.dispatch(
-+        "execFunction", defer, targets, () -> sendExecFunction(execName, execArgs, targets));
++        "execFunction", execName, execArgs, defer, targets, () -> sendExecFunction(execName, execArgs, targets));
    }
 --- a/net/rptools/maptool/client/functions/MacroLinkFunction.java
 +++ b/net/rptools/maptool/client/functions/MacroLinkFunction.java

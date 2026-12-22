@@ -373,13 +373,123 @@ The host blocks the deferred PF2E UI self-call before dispatch. Readiness
 measures stable host observations for the bounded window (`-RunSeconds`
 defaults to 30), without establishing full framework or overlay completion.
 
-Without `-CompareHostCopy`, the rehearsal entry point runs the approved
-ordinary callback on the verified saved PF2E fixture. It stages a separate
+With neither optional mode selected, the rehearsal still expects a controlled
+rejection on the first `image_dict` write. It stages a separate
 fresh disposable copy and does not consume or export running host state.
 Approval for 6C.2 A-D covers only verified ordinary startup, in-memory
 datastore behavior, button handling and UI callbacks. It excludes first-init,
 gameplay, external or peer delivery, saving, personal servers and 6C.3.
 Any other campaign, actions or effects require separate authorization.
+
+## Isolated PF2E passive observer (6C.3A–B)
+
+The separate opt-in launcher pairs the isolated PF2E host with one native
+headless GM observer, `sixc-observer`. Run it only with explicit approval
+for connected passive validation of the pinned disposable
+`pf2eTestCampaign.cmpgn` fixture. The existing 6C.2 host action retains its
+host-only behavior.
+
+```powershell
+.\src\MapTool.Headless.Java\Invoke-IsolatedPf2ePassive.ps1 @native -ObservationSeconds 5
+```
+
+The launcher reuses the Java 21 build, static preflight and reviewed host
+startup checks. The host and observer have separate fresh temporary roots.
+It checks host readiness and listener ownership before arming one observer
+admission. Both processes use the test-only Java network guard. The observer
+can open one connection to the assigned IPv4 loopback port and has no
+listener access. Fresh disposable credentials pass through child standard
+input. The launcher checks the owned TCP pair, ordered readiness and
+departure evidence, process exit, connection closure and unchanged campaign
+file hashes.
+
+The observer uses the native StageOne client with a guarded fixture
+transport. It checks the received campaign, game data and GM roster, then
+requests the single approved `ca.pz2e` 0.16.0 asset and verifies the complete
+archive against the host digest using passive preparation. The observer
+checks the native Boolean initialization flag and absence of registration,
+and compares its snapshots before preparation and through shutdown. The
+connected observation defaults to five seconds (range 1–15). Startup and
+asset transfer have separate bounded deadlines. The host compares its
+final state against the same settled startup baseline used in 6C.2.
+
+If startup reports `native-connect (rejected)`, retain the reported stage
+and category along with any `connectionFailure` or `cleanupFailure` details.
+These diagnostics identify a connection or cleanup subphase, an allowlisted
+exception type, a known code location and an optional cause. A line of zero
+means source line information is unavailable. Cleanup evidence is secondary
+to the original failure. Messages, stack traces, credentials and campaign
+payloads are excluded, and malformed diagnostic details are suppressed.
+Verify process and TCP cleanup, stop after the failed attempt and obtain
+owner approval before another connected run.
+
+The test-only transport constrains native wire traffic and has no ordinary
+client execution grant. The host continues to run the approved startup
+callbacks and blocks the deferred PF2E UI self-call. Connected framework
+registration, execution, gameplay and peer effects remain outside this
+passive action. The Java guard provides limited test isolation and requires
+trusted pinned inputs. See the [runtime implementation notes](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#isolated-pf2e-passive-observer-6c3ab).
+
+The guard admits the nested JDK destination checks for one native
+connection to the assigned loopback listener and then closes client access.
+It blocks proxies, alternate socket constructors and socket factory replacement.
+The offline `IsolationTests` client case calls the real JDK socket constructor
+and forces it to stop before dialing. Only that case requires Microsoft
+OpenJDK `21.0.13.1+2-LTS`, the build verified to make both checks before
+opening a TCP connection.
+
+## Offline PF2E ordinary initialization (6C.3C)
+
+With explicit approval, run the ordinary callback on a fresh disposable copy
+of the pinned PF2E save. This action and `-CompareHostCopy` are mutually exclusive.
+
+```powershell
+.\src\MapTool.Headless.Java\Invoke-IsolatedRehearsal.ps1 @native -OrdinaryInitialization
+```
+
+The socket-free fixture checks the framework writes, enabled-source restoration,
+generated buttons and preservation of unrelated state. It withholds the one
+expected deferred UI request before scheduling. Completion grants no further
+execution. Stop on any failure or uncertain outcome. The synthetic tests run
+under `Test-IsolatedCampaign.ps1 @native`. See the
+[effect checks](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#offline-pf2e-ordinary-initialization-6c3c).
+
+## Connected PF2E ordinary initialization (6C.3D)
+
+The isolated test suite passed before the single authorized connected run.
+That attempt stopped with an uncertain outbound failure after the ordinary
+grant. The fresh verifier was never reached. Process and TCP cleanup, file
+hash checks and removal of temporary files passed. The attempt authorization
+has been consumed. Work is paused for owner review, with no retry or
+restoration performed. See the
+[runtime findings](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d).
+
+The separate opt-in launcher requires explicit approval for one connected
+ordinary initialization against the isolated host of the pinned disposable
+`pf2eTestCampaign.cmpgn` fixture, followed by fresh passive verification.
+The command below records usage for an expressly authorized future attempt.
+Use the pinned build paths from the [build instructions](#build-and-test).
+
+```powershell
+.\src\MapTool.Headless.Java\Invoke-IsolatedPf2eOrdinary.ps1 @native -ObservationSeconds 5
+```
+
+The host, `sixc-runner` and `sixc-observer` use three fresh temporary roots.
+After readiness, baseline, archive, native Boolean false flag and owned TCP
+pair checks, the supervisor grants the runner one ordinary callback. The
+guard admits 23 exact native updates matching the settled host baseline,
+including both enabled-source writes. It requires 50 reused local GM buttons,
+one reused local campaign button and one deferred UI self-call withheld before
+queueing.
+
+After runner exit, TCP closure and settled host comparison, a fresh passive
+observer checks the campaign and game data received over the native wire,
+its own stable model, absence of registration and normalized imported
+datastore equality with the settled host. Observation defaults to five
+seconds (range 1–15). Final host state, file hashes, process exit, TCP closure
+and cleanup must also pass. Stop on failure or uncertainty. Once granted, the
+callback cannot be retried and restoration is outside this action. The scope grants no general
+execution authority. See the [native propagation and effect checks](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d).
 
 ## Troubleshooting and evidence boundaries
 

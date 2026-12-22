@@ -65,6 +65,30 @@ public final class Pf2eRehearsalTests {
         check(!Pf2eRehearsal.expectedRejection(NativeExecution.State.FAILED, true, false, PHASE, expected, write,
                 true, observations, true, true, false), "runtime failure");
 
+        check(Pf2eRehearsal.ordinaryComplete(NativeExecution.State.READY, "complete", true, false,
+                false, true, true, true, true, 0), "ordinary completion accepted");
+        check(!Pf2eRehearsal.ordinaryComplete(NativeExecution.State.FAILED, "complete", true, false,
+                false, true, true, true, true, 0), "ordinary failure rejected");
+        check(!Pf2eRehearsal.ordinaryComplete(NativeExecution.State.READY, PHASE, true, false,
+                false, true, true, true, true, 0), "ordinary phase incomplete");
+        check(!Pf2eRehearsal.ordinaryComplete(NativeExecution.State.READY, "complete", false, false,
+                false, true, true, true, true, 0), "ordinary unfinished");
+        check(!Pf2eRehearsal.ordinaryComplete(NativeExecution.State.READY, "complete", true, true,
+                false, true, true, true, true, 0), "ordinary outcome uncertain");
+        check(!Pf2eRehearsal.ordinaryComplete(NativeExecution.State.READY, "complete", true, false,
+                true, true, true, true, true, 0), "ordinary execution grant leaked");
+        check(!Pf2eRehearsal.ordinaryComplete(NativeExecution.State.READY, "complete", true, false,
+                false, false, true, true, true, 0), "ordinary flag changed");
+        check(!Pf2eRehearsal.ordinaryComplete(NativeExecution.State.READY, "complete", true, false,
+                false, true, false, true, true, 0), "ordinary runtime unhealthy");
+        check(!Pf2eRehearsal.ordinaryComplete(NativeExecution.State.READY, "complete", true, false,
+                false, true, true, false, true, 0), "ordinary fixture attempt rejected");
+        check(!Pf2eRehearsal.ordinaryComplete(NativeExecution.State.READY, "complete", true, false,
+                false, true, true, true, false, 0), "ordinary withholding requirement");
+        check(!Pf2eRehearsal.ordinaryComplete(NativeExecution.State.READY, "complete", true, false,
+                false, true, true, true, true, 1), "ordinary presentation rejected");
+        check(!Pf2eRehearsal.expectedWithholding(List.of()), "missing withheld UI dispatch");
+
         String secret = "synthetic hidden message and path";
         Throwable failure = new IllegalArgumentException(secret);
         failure.setStackTrace(new StackTraceElement[] {
@@ -78,6 +102,9 @@ public final class Pf2eRehearsalTests {
                 && diagnostic.get("firstApplicationFrame").getAsString()
                         .equals("net.rptools.maptool.headless.NativeFixtureClient#testOrigin")
                 && !diagnostic.toString().contains(secret), "diagnostic free of messages, source paths and later frames");
+        var ordinaryDiagnostic = Pf2eRehearsal.ordinaryFailureDiagnostic(new ExecutionException(failure), PHASE);
+        check(ordinaryDiagnostic.get("firstApplicationLine").getAsInt() == 2
+                && !ordinaryDiagnostic.toString().contains(secret), "ordinary diagnostic captures safe location only");
         failure.setStackTrace(new StackTraceElement[] {
                 new StackTraceElement("net.rptools." + "x".repeat(200), "origin", secret, 1)
         });
@@ -104,6 +131,7 @@ public final class Pf2eRehearsalTests {
                 && Pf2eRehearsal.preparationDisposition(untrusted, false).equals("preparation-failed"),
                 "malformed transfer status is sanitized and rejected");
 
+        Pf2eEffectsTests.run();
         System.out.println("PF2E_REHEARSAL_SYNTHETIC_TESTS_OK");
     }
 

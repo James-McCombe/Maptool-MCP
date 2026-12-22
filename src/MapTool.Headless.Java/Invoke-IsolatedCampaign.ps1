@@ -63,13 +63,7 @@ function Assert-IsolatedRegularFile($Item, [bool] $AllowCloudPlaceholder) {
     # byte-copy and both SHA checks still apply, and Java preflight independently pins its hash.
 }
 
-function New-IsolatedCampaignStage([string] $FixtureDirectory, [string] $Name, [string] $TemporaryDirectory) {
-    if ($Name -cnotin @('TestCampaign.cmpgn', 'pf2eTestCampaign.cmpgn')) {
-        throw 'Only the two designated test campaign filenames are permitted'
-    }
-    $source = Get-Item -LiteralPath (Join-Path $FixtureDirectory $Name) -Force
-    if ($source.Name -cne $Name) { throw 'Unexpected designated campaign filename' }
-    Assert-IsolatedRegularFile $source $true
+function New-IsolatedEmptyStage([string] $TemporaryDirectory) {
     $parent = Get-IsolatedParentPath $TemporaryDirectory
     if ($parent -match '(?i)(^|[\\/])OneDrive[^\\/]*([\\/]|$)') {
         throw 'The temporary directory must be outside OneDrive'
@@ -77,6 +71,19 @@ function New-IsolatedCampaignStage([string] $FixtureDirectory, [string] $Name, [
     Assert-PlainDirectory $parent
     $root = Join-Path $parent ('maptool-isolated-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $root | Out-Null
+    return [pscustomobject]@{ Root = $root; Parent = $parent; ActiveProcess = $null }
+}
+
+function New-IsolatedCampaignStage([string] $FixtureDirectory, [string] $Name, [string] $TemporaryDirectory) {
+    if ($Name -cnotin @('TestCampaign.cmpgn', 'pf2eTestCampaign.cmpgn')) {
+        throw 'Only the two designated test campaign filenames are permitted'
+    }
+    $source = Get-Item -LiteralPath (Join-Path $FixtureDirectory $Name) -Force
+    if ($source.Name -cne $Name) { throw 'Unexpected designated campaign filename' }
+    Assert-IsolatedRegularFile $source $true
+    $empty = New-IsolatedEmptyStage $TemporaryDirectory
+    $parent = $empty.Parent
+    $root = $empty.Root
     try {
         $copyDirectory = Join-Path $root 'campaign'
         New-Item -ItemType Directory -Path $copyDirectory | Out-Null
@@ -130,8 +137,10 @@ function ConvertTo-WindowsArgument([string] $Value) {
     return '"' + ($Value -replace '(\\+)$', '$1$1') + '"'
 }
 
-function Start-IsolatedJava($Build, $Stage, [string] $Mode, [string] $MainClass, [string[]] $Arguments) {
-    if ($Mode -cnotin @('offline', 'host', 'rehearsal')) { throw 'Invalid isolated process mode' }
+function Start-IsolatedJava($Build, $Stage, [string] $Mode, [string] $MainClass, [string[]] $Arguments, [int] $Port = 0) {
+    if ($Mode -cnotin @('offline', 'host', 'rehearsal', 'client')) { throw 'Invalid isolated process mode' }
+    if (($Mode -ceq 'client' -and ($Port -lt 1 -or $Port -gt 65535)) -or
+        ($Mode -cne 'client' -and $Port -ne 0)) { throw 'Invalid isolated client port' }
     $processRoot = Join-Path $Stage.Root $Mode
     $processData = Join-Path $processRoot 'data'
     $processHome = Join-Path $processRoot 'home'
@@ -147,13 +156,14 @@ function Start-IsolatedJava($Build, $Stage, [string] $Mode, [string] $MainClass,
         '-Djava.security.manager=net.rptools.maptool.headless.IsolatedNetworkGuard',
         "-Disolated.mode=$guardMode", "-Disolated.root=$($Stage.Root)", '-Dfile.encoding=UTF-8'
     )
-    if ($Mode -ceq 'rehearsal') {
+    if ($Mode -cin @('rehearsal', 'client')) {
         $logConfig = Join-Path $processRoot 'log4j2.xml'
         [IO.File]::WriteAllText($logConfig, '<Configuration status="OFF"><Appenders/><Loggers><Root level="off"/></Loggers></Configuration>', [Text.UTF8Encoding]::new($false))
         $argumentsToJava += @('-Djava.awt.headless=true', '-Dmaptool.stageOne=true', "-Dlog4j.configurationFile=$logConfig")
     }
+    if ($Mode -ceq 'client') { $argumentsToJava += @("-Disolated.port=$Port", '-Djava.net.preferIPv4Stack=true') }
     $classpath = $Build.ClassPath
-    if ($Mode -in @('host', 'rehearsal')) {
+    if ($Mode -cin @('host', 'rehearsal', 'client')) {
         # Match the Java 21 XStream campaign converters used by the pinned desktop
         # launch (MapTool 1.18.9 build.gradle, default JVM arguments).
         $argumentsToJava += @(
@@ -263,7 +273,7 @@ function Invoke-IsolatedPreflight($Build, $Stage) {
     }
 }
 
-function Read-IsolatedHostReport([string] $Report, [switch] $Complete) {
+function Read-IsolatedHostReport([string] $Report, [switch] $Complete, [ValidateSet('type', 'status')] [string] $RecordProperty = 'type') {
     if (!(Test-Path -LiteralPath $Report)) {
         if ($Complete) { throw 'The isolated host report is missing' }
         return
@@ -282,7 +292,7 @@ function Read-IsolatedHostReport([string] $Report, [switch] $Complete) {
         if (!$lines[$index]) { throw 'Invalid empty host report record' }
         try { $record = ConvertFrom-Json -InputObject $lines[$index] }
         catch { throw 'Invalid JSON in the isolated host report' }
-        if (!$record.type) { throw 'Invalid isolated host report record' }
+        if (!$record.$RecordProperty) { throw 'Invalid isolated report record' }
         $record
     }
 }
@@ -299,7 +309,7 @@ function Assert-IsolatedHostReportHealthy($Records, [string] $Name) {
     }
     $mismatch = $Records | Where-Object type -eq 'baselineMismatch' | Select-Object -First 1
     if ($mismatch) {
-        $fields = @($mismatch.changedFields | Where-Object { $_ -cin @('campaignSha256', 'gameDataSha256',
+        $fields = @($mismatch.changedFields | Where-Object { $_ -cin @('campaignSha256', 'gameDataSha256', 'normalizedGameDataSha256',
             'campaignButtons', 'gmButtons', 'pendingCallbacks', 'completedCallbacks', 'blockedPeerCount',
             'deferredSelfBlockedCount') })
         throw "Host baseline mismatch. Changed fields [$($fields -join ',')]."
@@ -549,7 +559,7 @@ function Write-IsolatedTransitionEvidence($Record) {
     }
 }
 
-function Assert-IsolatedReadinessEvidence($Records, $Stage, [string] $Name) {
+function Assert-IsolatedReadinessEvidence($Records, $Stage, [string] $Name, [switch] $Ordinary) {
     Assert-IsolatedHostReportHealthy $Records $Name
     $preflight = Get-IsolatedReportRecord $Records 'campaignPreflight'
     if ($preflight.sha256 -ine $Stage.Hash) { throw 'The host did not confirm the preflight campaign hash' }
@@ -571,9 +581,19 @@ function Assert-IsolatedReadinessEvidence($Records, $Stage, [string] $Name) {
     if ($transition.loadedCampaignSha256 -cne $loaded.campaignSha256 -or $transition.hostedCampaignSha256 -cne $baseline.campaignSha256) {
         throw 'The transition record does not identify the loaded and hosted baselines'
     }
-    Assert-IsolatedBaselineMatch $loaded $baseline @('gameDataSha256', 'campaignButtons',
+    $dataField = if ($Ordinary) { 'normalizedGameDataSha256' } else { 'gameDataSha256' }
+    if ($Ordinary) {
+        foreach ($record in @($loaded, $baseline, $ready)) {
+            foreach ($field in @('gameDataSha256', $dataField)) {
+                if ($record.$field -isnot [string] -or $record.$field -cnotmatch '\A[0-9A-Fa-f]{64}\z') {
+                    throw 'The ordinary host reported an invalid datastore digest'
+                }
+            }
+        }
+    }
+    Assert-IsolatedBaselineMatch $loaded $baseline @($dataField, 'campaignButtons',
         'gmButtons', 'pendingCallbacks', 'completedCallbacks', 'blockedPeerCount', 'quietPeriodMs', 'deferredSelfBlockedCount')
-    Assert-IsolatedBaselineMatch $baseline $ready @('campaignSha256', 'gameDataSha256', 'completedCallbacks', 'blockedPeerCount', 'deferredSelfBlockedCount')
+    Assert-IsolatedBaselineMatch $baseline $ready @('campaignSha256', $dataField, 'completedCallbacks', 'blockedPeerCount', 'deferredSelfBlockedCount')
     $deferred = @($Records | Where-Object type -eq 'deferredSelfBlocked')
     $expectedDeferred = if ($Name -ceq 'pf2eTestCampaign.cmpgn') { 1 } else { 0 }
     if ($deferred.Count -ne $expectedDeferred -or $baseline.deferredSelfBlockedCount -ne $expectedDeferred -or $ready.address -cne '127.0.0.1') {
@@ -582,9 +602,10 @@ function Assert-IsolatedReadinessEvidence($Records, $Stage, [string] $Name) {
     return $baseline
 }
 
-function Assert-IsolatedCompletionEvidence($Records, $Stage, [string] $Name, $ReadyBaseline) {
-    $validated = Assert-IsolatedReadinessEvidence $Records $Stage $Name
-    $fields = @('campaignSha256', 'gameDataSha256', 'campaignButtons', 'gmButtons', 'pendingCallbacks',
+function Assert-IsolatedCompletionEvidence($Records, $Stage, [string] $Name, $ReadyBaseline, [switch] $Ordinary) {
+    $validated = Assert-IsolatedReadinessEvidence $Records $Stage $Name -Ordinary:$Ordinary
+    $dataField = if ($Ordinary) { 'normalizedGameDataSha256' } else { 'gameDataSha256' }
+    $fields = @('campaignSha256', $dataField, 'campaignButtons', 'gmButtons', 'pendingCallbacks',
         'completedCallbacks', 'blockedPeerCount', 'quietPeriodMs', 'deferredSelfBlockedCount')
     Assert-IsolatedBaselineMatch $ReadyBaseline $validated $fields
     $final = Get-IsolatedReportRecord $Records 'finalBaseline'
@@ -592,6 +613,9 @@ function Assert-IsolatedCompletionEvidence($Records, $Stage, [string] $Name, $Re
     $sequence = @($Records | Where-Object type -cin @('ready', 'finalBaseline', 'shutdown') | ForEach-Object type)
     if (($sequence -join ',') -cne 'ready,finalBaseline,shutdown') { throw 'The host reported an invalid shutdown sequence' }
     Assert-IsolatedBaseline $final
+    if ($Ordinary -and ($final.$dataField -isnot [string] -or $final.$dataField -cnotmatch '\A[0-9A-Fa-f]{64}\z')) {
+        throw 'The ordinary host reported an invalid final datastore digest'
+    }
     Assert-IsolatedBaselineMatch $ReadyBaseline $final $fields
 }
 

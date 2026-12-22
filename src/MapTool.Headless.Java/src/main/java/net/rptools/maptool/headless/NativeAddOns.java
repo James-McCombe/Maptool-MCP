@@ -42,8 +42,8 @@ public final class NativeAddOns {
                 var details = entry.getDetails();
                 put(details.getNamespace(), details.getVersion(), entry.getMd5Hash());
             }
-            if (MapTool.getClient() instanceof NativeConnectedFixtureClient
-                    && !isOnlyReference(NativeProbeLibrary.reference()))
+            if (MapTool.getClient() instanceof NativeConnectedFixtureClient fixture
+                    && !isOnlyReference(fixture.expectedReference()))
                 StageOne.fail("Connected fixture requires the exact original add-on advertisement");
             NativeLibraryAssets.referencesChanged();
         });

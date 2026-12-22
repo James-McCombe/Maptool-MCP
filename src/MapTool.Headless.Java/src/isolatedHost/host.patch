@@ -301,7 +301,7 @@
    public void showPointer(String player, Pointer pointer) {
 --- a/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java
 +++ b/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java
-@@ -70,6 +70,14 @@
+@@ -70,6 +70,15 @@
      try {
        var msg = Message.parseFrom(message);
        var msgType = msg.getMessageTypeCase();
@@ -309,16 +309,17 @@
 +        net.rptools.maptool.isolatedhost.IsolatedHost.blockedPeer("serverInbound");
 +        return;
 +      }
-+      // The isolated host never authenticates remote clients.
 +      if (!"local-server".equals(id)) {
-+        net.rptools.maptool.isolatedhost.IsolatedHost.abort("unexpected nonlocal protocol message");
++        net.rptools.maptool.isolatedhost.IsolatedHost.requireObserverMessage(id, message, msg);
++      } else {
++        net.rptools.maptool.isolatedhost.IsolatedHost.requireHostOutgoing(message, msg);
 +      }
  
        log.debug("from " + id + " got: " + msgType);
  
 --- a/src/main/java/net/rptools/maptool/client/ClientMessageHandler.java
 +++ b/src/main/java/net/rptools/maptool/client/ClientMessageHandler.java
-@@ -101,6 +101,10 @@
+@@ -101,6 +101,11 @@
      try {
        var msg = Message.parseFrom(message);
        var msgType = msg.getMessageTypeCase();
@@ -326,36 +327,67 @@
 +        net.rptools.maptool.isolatedhost.IsolatedHost.blockedPeer("clientInbound");
 +        return;
 +      }
++      net.rptools.maptool.isolatedhost.IsolatedHost.requireHostIncoming(msg);
        log.debug("{} got: {}", id, msgType);
  
        switch (msgType) {
+@@ -178,6 +183,7 @@
+       }
+       log.debug(id + " handled: " + msgType);
+     } catch (Exception e) {
++      net.rptools.maptool.isolatedhost.IsolatedHost.hostMessageFailed(e);
+       log.error(e);
+     }
+   }
+@@ -451,6 +457,7 @@
+   private void handle(UpdateDataMsg msg) {
+     try {
+       var dataStore = new DataStoreManager().getDefaultDataStoreForRemoteUpdate();
+       new GameDataImporter(dataStore).importData(msg.getType(), msg.getNamespace(), msg.getValue());
++      net.rptools.maptool.isolatedhost.IsolatedHost.hostDataImported(msg);
+     } catch (ExecutionException | InterruptedException e) {
+       MapTool.showError("data.error.receivingUpdate", e);
 --- a/src/main/java/net/rptools/maptool/server/MapToolServer.java
 +++ b/src/main/java/net/rptools/maptool/server/MapToolServer.java
-@@ -225,22 +225,8 @@
+@@ -225,6 +225,7 @@
    }
  
    private void connectionAdded(Connection conn) {
--    var handshake =
--        new ServerHandshake(
--            this, conn, playerDatabase, config != null && config.getUseEasyConnect());
--
--    handshake.whenComplete(
--        (player, error) -> {
--          if (error != null) {
++    net.rptools.maptool.isolatedhost.IsolatedHost.claimObserver(conn);
+     var handshake =
+         new ServerHandshake(
+             this, conn, playerDatabase, config != null && config.getUseEasyConnect());
+@@ -232,10 +233,10 @@
+     handshake.whenComplete(
+         (player, error) -> {
+           if (error != null) {
 -            log.error("Client closing: bad handshake", error);
--            releaseClientConnection(conn);
--          } else {
++            net.rptools.maptool.isolatedhost.IsolatedHost.abort("observer native handshake failed", error);
+             releaseClientConnection(conn);
+           } else {
 -            log.debug("About to add new client");
--            addRemoteConnection(conn, player);
--          }
--        });
--    // Make sure the client is allowed
--    handshake.startHandshake();
-+    conn.close();
-+    net.rptools.maptool.isolatedhost.IsolatedHost.rejectRemoteConnection();
++            net.rptools.maptool.isolatedhost.IsolatedHost.requireObserverInstallation(conn, player);
+             addRemoteConnection(conn, player);
+           }
+         });
+@@ -279,7 +280,9 @@
+     installConnection(conn, connPlayer);
+ 
+     var msg2 = SetCampaignMsg.newBuilder().setCampaign(campaign.toDto());
++    net.rptools.maptool.isolatedhost.IsolatedHost.requireObserverCampaign(msg2.getCampaign());
+     sendMessage(conn.getId(), Message.newBuilder().setSetCampaignMsg(msg2).build());
++    net.rptools.maptool.isolatedhost.IsolatedHost.observerInstalled();
    }
  
-   private void installConnection(Connection conn, Player player) {
+   public void bootPlayer(String playerId) {
+@@ -313,6 +316,7 @@
+           new String[] {connection.getId()},
+           Message.newBuilder().setPlayerDisconnectedMsg(msg).build());
+     }
++    net.rptools.maptool.isolatedhost.IsolatedHost.observerReleased(connection, player);
+   }
+ 
+   public void addAssetProducer(String connectionId, AssetProducer producer) {
 --- a/clientserver/src/main/java/net/rptools/clientserver/simple/server/SocketServer.java
 +++ b/clientserver/src/main/java/net/rptools/clientserver/simple/server/SocketServer.java
 @@ -38,7 +38,8 @@
@@ -470,3 +502,21 @@
    }
  
    /**
+--- a/src/main/java/net/rptools/maptool/server/ServerHandshake.java
++++ b/src/main/java/net/rptools/maptool/server/ServerHandshake.java
+@@ -178,6 +178,7 @@
+   @Override
+   public void handleMessage(String id, byte[] message) {
+     try {
++      net.rptools.maptool.isolatedhost.IsolatedHost.requireObserverHandshake(id, message);
+       var handshakeMsg = HandshakeMsg.parseFrom(message);
+       var msgType = handshakeMsg.getMessageTypeCase();
+ 
+@@ -325,6 +326,7 @@
+             .setServerPolicyDto(server.getPolicy().toDto())
+             .setGameDataDto(new DataStoreManager().toDto().get())
+             .setAddOnLibraryListDto(new LibraryManager().addOnLibrariesToDto().get());
++    net.rptools.maptool.isolatedhost.IsolatedHost.requireObserverSuccess(player, connectionSuccessfulMsg.build());
+     var handshakeMsg =
+         HandshakeMsg.newBuilder().setConnectionSuccessfulMsg(connectionSuccessfulMsg).build();
+     sendMessage(State.Success, handshakeMsg);

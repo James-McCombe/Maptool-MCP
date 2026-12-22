@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $hostSource = Join-Path $PSScriptRoot 'src/isolatedHost'
 $patch = Join-Path $hostSource 'host.patch'
-$expected = 'E5A3D4914FF4395FAEFF085B58C8C7177CAA29AB1411A52AF89B119E872A88AF'
+$expected = 'E3C4E7602007C08EBDBBEB73CD11C7E451D5614E19616A618EDD96AE90DC7EE5'
 if ($Rehearsal) {
     # Use the existing passive adapter patch alone in a separate output directory.
     $patch = Join-Path $PSScriptRoot 'native-stage-one.patch'

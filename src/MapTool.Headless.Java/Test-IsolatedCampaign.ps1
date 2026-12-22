@@ -6,7 +6,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $nativeBuildPaths = @{ JavaHome = $JavaHome; MapToolApp = $MapToolApp; UpstreamSource = $UpstreamSource }
-. (Join-Path $PSScriptRoot 'Invoke-IsolatedCampaign.ps1')
+. (Join-Path $PSScriptRoot 'Invoke-IsolatedPf2eOrdinary.ps1')
+. (Join-Path $PSScriptRoot 'IsolatedRehearsalReport.ps1')
 
 function Assert([bool] $Condition, [string] $Message) {
     if (!$Condition) { throw $Message }
@@ -16,6 +17,76 @@ function Assert-Rejected([scriptblock] $Operation, [string] $Message) {
     $rejected = $false
     try { & $Operation | Out-Null } catch { $rejected = $true }
     Assert $rejected $Message
+}
+
+function Assert-OrdinaryReportRejected([string] $Json, [int] $ExitCode = 0, [string] $Preserved = '') {
+    $message = $null
+    try { ConvertFrom-OrdinaryRehearsalReport $Json $ExitCode | Out-Null }
+    catch { $message = $_.Exception.Message }
+    Assert ($message -is [string] -and ($message.StartsWith('Ordinary rehearsal stopped without verified completion.') -or
+        $message.StartsWith('Ordinary initialization result was malformed.'))) 'Unexpected ordinary rehearsal acceptance or unsanitized exception'
+    Assert (!$message.Contains('synthetic-private')) 'Ordinary rehearsal failure forwarded private report contents'
+    if ($Preserved) { Assert ($message.Contains($Preserved)) 'Ordinary rehearsal failure lost bounded diagnostic evidence' }
+}
+
+function Test-OrdinaryRehearsalReport {
+    $valid = [ordered]@{
+        outcome = 'ordinary-complete'; stage = 'complete'; mode = 'ordinary-initialization'; nativeState = 'READY'
+        callbackPhase = 'complete'; nativeFinished = $true; uncertain = $false; dispatchAttempts = 1; withheldUiDispatch = $true
+        fixtureAttempts = 0; presentationObservations = 0; nativeInitializationFlagFalse = $true; executionReady = $false
+        effectsVerified = $true; campaignCopyUnchanged = $true; runtimeHealthy = $true; transportAlive = $false
+        effects = [ordered]@{
+            begun = $true; failed = $false; failureStage = 'none'; acceptedWrites = 23; completedWrites = 23
+            distinctProperties = 22; withheldSelfCalls = 1; verified = $true
+            createdGmButtons = 10; reusedGmButtons = 40; createdCampaignButtons = 0; reusedCampaignButtons = 1
+        }
+    }
+    $json = ConvertTo-Json -InputObject $valid -Depth 5 -Compress
+    $confirmed = ConvertFrom-OrdinaryRehearsalReport $json 0
+    Assert ($confirmed.outcome -ceq 'ordinary-complete' -and $confirmed.effects.reusedGmButtons -eq 40) 'Valid ordinary rehearsal report rejected'
+    Assert-OrdinaryReportRejected $json 1
+    Assert-OrdinaryReportRejected '[{"synthetic-private":true}]'
+    Assert-OrdinaryReportRejected '{"synthetic-private":'
+    Assert-OrdinaryReportRejected ('{"synthetic-private":"' + ('x' * 17000) + '"}')
+    # ConvertFrom-Json can collapse duplicate member names. A successful report must preserve the exact structure.
+    Assert-OrdinaryReportRejected ('{"nativeFinished":false,' + $json.Substring(1))
+    Assert-OrdinaryReportRejected ($json.Replace('"fixtureAttempts":0', '"fixtureAttempts":0.0'))
+    Assert-OrdinaryReportRejected ($json.Replace('"effects":', '"Effects":'))
+
+    foreach ($wrong in @(
+        @{ name = 'nativeFinished'; value = 'true' }, @{ name = 'uncertain'; value = 0 },
+        @{ name = 'fixtureAttempts'; value = '0' }, @{ name = 'fixtureAttempts'; value = -1 },
+        @{ name = 'nativeState'; value = @('READY') },
+        @{ name = 'nativeInitializationFlagFalse'; value = $null }, @{ name = 'stage'; value = 'synthetic-private' },
+        @{ name = 'mode'; value = [pscustomobject]@{ hidden = 'synthetic-private' } },
+        @{ name = 'effects'; value = @($valid.effects) }, @{ name = 'synthetic-private'; value = 'synthetic-private' }
+    )) {
+        $bad = ConvertFrom-Json -InputObject $json
+        if ($wrong.name -eq 'synthetic-private') { $bad | Add-Member -NotePropertyName $wrong.name -NotePropertyValue $wrong.value }
+        else { $bad.($wrong.name) = $wrong.value }
+        Assert-OrdinaryReportRejected (ConvertTo-Json -InputObject $bad -Depth 6 -Compress)
+    }
+    foreach ($wrong in @(
+        @{ name = 'verified'; value = 'true' }, @{ name = 'acceptedWrites'; value = '23' },
+        @{ name = 'distinctProperties'; value = 99999 }, @{ name = 'createdGmButtons'; value = 11 },
+        @{ name = 'failureStage'; value = 'synthetic-private' }, @{ name = 'synthetic-private'; value = 'synthetic-private' }
+    )) {
+        $bad = ConvertFrom-Json -InputObject $json
+        if ($wrong.name -eq 'synthetic-private') { $bad.effects | Add-Member -NotePropertyName $wrong.name -NotePropertyValue $wrong.value }
+        else { $bad.effects.($wrong.name) = $wrong.value }
+        Assert-OrdinaryReportRejected (ConvertTo-Json -InputObject $bad -Depth 6 -Compress)
+    }
+
+    $failure = '{"outcome":"failed","stage":"ordinary-initialization","callbackPhase":"onInit MTScript",' +
+        '"nativeState":"FAILED","fixtureAttempts":1,"effects":{"failureStage":"write-order","acceptedWrites":3,' +
+        '"completedWrites":"synthetic-private","synthetic-private":true},"failure":{"class":"java.lang.IllegalStateException",' +
+        '"phase":"onInit MTScript","firstApplicationFrame":"net.rptools.maptool.headless.Pf2eEffects#require",' +
+        '"firstApplicationLine":123,"message":"synthetic-private","preparation":{"transferState":"failed",' +
+        '"transferReason":"synthetic-private"}}}'
+    Assert-OrdinaryReportRejected $failure 1 '"failureStage":"write-order"'
+    Assert-OrdinaryReportRejected $failure 1 'net.rptools.maptool.headless.Pf2eEffects#require'
+    Assert-OrdinaryReportRejected $failure 1 '"firstApplicationLine":123'
+    Assert-OrdinaryReportRejected ($failure.Replace('Pf2eEffects#require', 'Pf2eEffects#synthetic-private')) 1 '"acceptedWrites":3'
 }
 
 function Invoke-IsolatedJavaTest($Build, [string] $Mode, [string] $MainClass, [string[]] $Arguments,
@@ -29,7 +100,8 @@ function Invoke-IsolatedJavaTest($Build, [string] $Mode, [string] $MainClass, [s
             $report = Join-Path $stage.Root 'desktop.jsonl'
             $Arguments = @($stage.Copy, $report, 'desktop-check')
         }
-        $child = Start-IsolatedJava $Build $stage $Mode $MainClass $Arguments
+        $port = if ($Mode -ceq 'client') { 61789 } else { 0 }
+        $child = Start-IsolatedJava $Build $stage $Mode $MainClass $Arguments -Port $port
         if ($desktop) {
             $child.Process.StandardInput.WriteLine((New-IsolatedPassword))
             $child.Process.StandardInput.WriteLine((New-IsolatedPassword))
@@ -113,6 +185,15 @@ try {
     Assert-Rejected { Remove-IsolatedCampaignStage $fixtures $testRoot } 'Cleanup accepted a directory without an owned run name'
     Assert (Test-Path -LiteralPath $fixtures) 'Unsafe cleanup modified the fixture directory'
 
+    $emptyStage = New-IsolatedEmptyStage $temporary
+    try {
+        Assert (@(Get-ChildItem -LiteralPath $emptyStage.Root -Force).Count -eq 0) 'The observer stage must start empty'
+        Assert (!$emptyStage.PSObject.Properties['Copy']) 'The observer stage must not hold a campaign copy'
+    } finally { Remove-IsolatedCampaignStage $emptyStage.Root $emptyStage.Parent }
+    Assert-Rejected { New-IsolatedEmptyStage $syncDirectory } 'An observer stage accepted a synchronized directory'
+    Assert-Rejected { Start-IsolatedJava $null $null 'client' 'unused' @() } 'A client launch without a port was accepted'
+    Assert-Rejected { Start-IsolatedJava $null $null 'host' 'unused' @() -Port 61789 } 'A host launch with client port settings was accepted'
+
     $first = New-IsolatedPassword
     $second = New-IsolatedPassword
     Assert ($first -cmatch '^[0-9A-F]{64}$' -and $second -cmatch '^[0-9A-F]{64}$' -and $first -cne $second) 'Generated credentials are invalid or reused'
@@ -132,6 +213,43 @@ try {
     Assert ($listeners[1].Address -ceq '[::]') 'IPv6 listener parsing failed'
     Assert ($listeners[2].ProcessId -eq 456) 'Conflicting listener owner was omitted'
 
+    $pairLines = @(
+        ' TCP    127.0.0.1:41234    0.0.0.0:0        LISTENING     123'
+        ' TCP    127.0.0.1:41234    127.0.0.1:43210 ESTABLISHED   123'
+        ' TCP    127.0.0.1:43210    127.0.0.1:41234 ESTABLISHED   456'
+        ' TCP    127.0.0.1:43211    127.0.0.1:41235 ESTABLISHED   789'
+    )
+    $pair = @(Select-IsolatedPairTcpRows $pairLines 123 456 41234)
+    Assert ($pair.Count -eq 3) 'TCP pair parsing selected unrelated traffic or missed a reciprocal row'
+    Assert-IsolatedPairTcpState $pair 123 456 41234 'Connected'
+    Assert-Rejected { Assert-IsolatedPairTcpState $pair[0..1] 123 456 41234 'Connected' } 'A single TCP connection row was accepted as the complete pair'
+    Assert-Rejected { Assert-IsolatedPairTcpState $pair 123 456 41234 'Unconnected' } 'A connected observer was accepted before admission'
+    $badPair = $pair[2].PSObject.Copy()
+    $badPair.ProcessId = 789
+    Assert-Rejected { Assert-IsolatedPairTcpState @($pair[0], $pair[1], $badPair) 123 456 41234 'Connected' } 'A foreign connection owner was accepted'
+    $badPair.ProcessId = 456
+    $badPair.LocalPort++
+    Assert-Rejected { Assert-IsolatedPairTcpState @($pair[0], $pair[1], $badPair) 123 456 41234 'Connected' } 'Unmatched reciprocal TCP endpoints were accepted'
+    $badPair.LocalPort--
+    $badPair.LocalAddress = '[::1]'
+    Assert-Rejected { Assert-IsolatedPairTcpState @($pair[0], $pair[1], $badPair) 123 456 41234 'Connected' } 'An unexpected IPv6 connection was accepted'
+    $third = @(Select-IsolatedPairTcpRows ($pairLines + ' TCP    127.0.0.1:45454    127.0.0.1:41234 ESTABLISHED   789') 123 456 41234)
+    Assert ($third.Count -eq 4) 'TCP ownership parser omitted an unexpected connection to the host port'
+    Assert-Rejected { Assert-IsolatedPairTcpState $third 123 456 41234 'Connected' } 'A third connection to the host was accepted'
+    $timeWait = $pair[2].PSObject.Copy()
+    $timeWait.ProcessId = 0
+    $timeWait.State = 'TIME_WAIT'
+    Assert-IsolatedPairTcpState @($pair[0], $timeWait) 123 456 41234 'Departed'
+    Assert-IsolatedPairTcpState @($timeWait) 123 456 41234 'Closed'
+    Assert-Rejected { Assert-IsolatedPairTcpState $pair 123 456 41234 'Closed' } 'Live endpoints were accepted as closed'
+    Assert-Rejected { Assert-IsolatedPairTcpState @($pair[0], $pair[1]) 123 456 41234 'Departed' } 'An active host-side client socket was accepted as departed'
+    $retired = $timeWait.PSObject.Copy()
+    $retired.LocalPort = 42222
+    Assert-IsolatedPairTcpState ($pair + $retired) 123 456 41234 'Connected' 42222
+    Assert-Rejected { Assert-IsolatedPairTcpState ($pair + $retired) 123 456 41234 'Connected' 42223 } 'An unrelated TIME_WAIT pair was accepted during fresh admission'
+    $retired.ProcessId = 789
+    Assert-Rejected { Assert-IsolatedPairTcpState ($pair + $retired) 123 456 41234 'Connected' 42222 } 'An active owner was hidden by retired-pair filtering'
+
     $report = Join-Path $testRoot 'synthetic-report.jsonl'
     [IO.File]::WriteAllText($report, "{`"type`":`"ready`",`"port`":41234}`n{`"type`":")
     $records = @(Read-IsolatedHostReport $report)
@@ -141,6 +259,8 @@ try {
     Assert (@(Read-IsolatedHostReport $report).Count -eq 2) 'The completed shutdown record was not read'
     [IO.File]::AppendAllText($report, "malformed`n")
     Assert-Rejected { Read-IsolatedHostReport $report } 'A malformed completed report was accepted'
+
+    Test-OrdinaryRehearsalReport
 
     $digest = 'A' * 64
     $dataDigest = 'B' * 64
@@ -184,6 +304,242 @@ try {
     $records = @([pscustomobject]@{ type = 'campaignPreflight'; sha256 = $digest }, $flag, $flag, $loaded, $deferred, $flag, $baseline, $transition, $ready)
     $stageHash = [pscustomobject]@{ Hash = $digest }
     Assert ((Assert-IsolatedReadinessEvidence $records $stageHash 'pf2eTestCampaign.cmpgn').type -ceq 'hostBaseline') 'Expected PF2E readiness evidence failed validation'
+
+    $ready | Add-Member -NotePropertyName hostName -NotePropertyValue 'codex-host-12345678-1111-4444-8888-1234567890ab'
+    $ready | Add-Member -NotePropertyName campaignIdSha256 -NotePropertyValue ('D' * 64)
+    $ready | Add-Member -NotePropertyName archiveSha256 -NotePropertyValue ('E' * 64)
+    Assert-IsolatedPassiveReady $ready
+    $admitted = [pscustomobject]@{ type = 'clientAdmitted'; name = 'sixc-observer'; role = 'GM'; rosterCount = 2;
+        wireCampaignSha256 = $digest; wireGameDataSha256 = $dataDigest }
+    $armed = [pscustomobject]@{ type = 'admissionArmed' }
+    $departed = [pscustomobject]@{ type = 'clientDeparted'; name = 'sixc-observer'; rosterCount = 1; assetRequestCount = 1 }
+    $passiveRecords = @([pscustomobject]@{ type = 'starting' }) + $records + @($armed, $admitted)
+    Assert-IsolatedPassiveHostEvents $passiveRecords 3
+    Assert-Rejected { Assert-IsolatedPassiveHostEvents $passiveRecords 2 } 'Premature client admission was accepted'
+    Assert-Rejected { Assert-IsolatedPassiveHostEvents ($records + @($admitted, $armed)) 3 } 'Out-of-order admission was accepted'
+    Assert-Rejected { Assert-IsolatedPassiveHostEvents ($passiveRecords + [pscustomobject]@{ type = 'unexpectedDialog' }) 6 } 'Unexpected host event was accepted'
+    $observerReady = [pscustomobject]@{ status = 'ready'; username = 'sixc-observer'; role = 'GM'; rosterCount = 2;
+        campaignIdSha256 = $ready.campaignIdSha256; archiveSha256 = $ready.archiveSha256;
+        wireCampaignSha256 = $digest; wireGameDataSha256 = $dataDigest; archiveVerified = $true;
+        nativeFlagFalse = $true; noRegistration = $true; rosterVerified = $true }
+    $observerStopped = [pscustomobject]@{ status = 'stopped'; unchanged = $true; clientClosed = $true; noRegistration = $true }
+    Assert-IsolatedPassiveClientEvents @($observerReady) 1
+    Assert-IsolatedPassiveClientEvents @($observerReady, $observerStopped) 2
+    Assert-Rejected { Assert-IsolatedPassiveClientEvents @($observerStopped) 2 } 'Out-of-order observer stop was accepted'
+    Assert-Rejected { Assert-IsolatedPassiveClientEvents @($observerReady, $observerStopped) 1 } 'Premature observer stop was accepted'
+    Assert-Rejected { Assert-IsolatedPassiveClientEvents @($observerReady, [pscustomobject]@{ status = 'failed' }) 2 } 'Observer failure event was accepted'
+    $malformedFailure = [pscustomobject]@{ status = 'failed'; stage = @('native-connect', 'private text'); category = @('rejected', 'private text') }
+    $failureText = try { Assert-IsolatedPassiveClientEvents @($malformedFailure) 1 } catch { $_.Exception.Message }
+    Assert ($failureText -ceq 'Passive observer reported failure at unknown (unknown).') 'Malformed failure disclosed unapproved stage or category'
+    $connectFailureJson = '{"status":"failed","stage":"native-connect","category":"rejected","connectionFailure":{"subphase":"socket-open","exceptionType":"IOException","frame":"SocketConnection.open","line":42,"cause":{"exceptionType":"ConnectException","frame":"Socket.connect","line":101}},"cleanupFailure":{"subphase":"client-cleanup","exceptionType":"IllegalStateException","frame":"NativeConnectedFixtureClient$Guard.finishClose","line":0}}'
+    $connectFailure = ConvertFrom-Json -InputObject $connectFailureJson
+    $primaryMessage = 'Passive observer reported failure at native-connect (rejected).'
+    $failureText = try { Assert-IsolatedPassiveClientEvents @($connectFailure) 1 } catch { $_.Exception.Message }
+    Assert ($failureText -ceq ($primaryMessage + ' connectionFailure: socket-open, IOException at SocketConnection.open:42 (cause ConnectException at Socket.connect:101). cleanupFailure: client-cleanup, IllegalStateException at NativeConnectedFixtureClient$Guard.finishClose:0.')) 'Expected connection and cleanup diagnostics were omitted or changed'
+    $malformedConnectionFailures = @(
+        $connectFailureJson.Replace('"socket-open"', '"private text"')
+        $connectFailureJson.Replace('"socket-open"', '["socket-open"]')
+        $connectFailureJson.Replace('"IOException"', '"private text"')
+        $connectFailureJson.Replace('"Socket.connect"', '"C:\\private\\data"')
+        $connectFailureJson.Replace('"line":42', '"line":"42"')
+        $connectFailureJson.Replace('"line":42', '"line":42.5')
+        $connectFailureJson.Replace('"line":42', '"line":true')
+        $connectFailureJson.Replace('"line":42', '"line":-1')
+        $connectFailureJson.Replace('"line":42', '"line":2147483648')
+        $connectFailureJson.Replace('"SocketConnection.open"', '"unknown"')
+        $connectFailureJson.Replace('"line":101', '"line":101,"message":"private text"')
+        $connectFailureJson.Replace('"line":0', '"line":0,"message":"private text"')
+        $connectFailureJson.Replace('"line":0', '"line":null')
+        $connectFailureJson.Replace('"line":0', '"unrecognized":0')
+        $connectFailureJson.Replace('"cause":{"exceptionType":"ConnectException","frame":"Socket.connect","line":101}', '"cause":"private text"')
+    )
+    foreach ($badJson in $malformedConnectionFailures) {
+        $badFailure = ConvertFrom-Json -InputObject $badJson
+        $failureText = try { Assert-IsolatedPassiveClientEvents @($badFailure) 1 } catch { $_.Exception.Message }
+        Assert ($failureText -ceq $primaryMessage) 'Malformed connection diagnostics replaced or leaked into the primary failure'
+    }
+    $connectFailure.PSObject.Properties.Remove('cleanupFailure')
+    $connectFailure.connectionFailure.PSObject.Properties.Remove('cause')
+    $connectFailure.connectionFailure.frame = 'unknown'
+    $connectFailure.connectionFailure.line = 0
+    $failureText = try { Assert-IsolatedPassiveClientEvents @($connectFailure) 1 } catch { $_.Exception.Message }
+    Assert ($failureText -ceq ($primaryMessage + ' connectionFailure: socket-open, IOException at unknown:0.')) 'Valid optional and unknown diagnostic fields were not handled'
+    Assert-IsolatedPassiveClientReady $ready $admitted $observerReady
+    $observerReady.wireCampaignSha256 = $dataDigest
+    Assert-Rejected { Assert-IsolatedPassiveClientReady $ready $admitted $observerReady } 'Mismatched client campaign transfer was accepted'
+    $observerReady.wireCampaignSha256 = $digest
+    $observerReady.nativeFlagFalse = 'true'
+    Assert-Rejected { Assert-IsolatedPassiveClientReady $ready $admitted $observerReady } 'A string initialization flag verification was accepted'
+    $observerReady.nativeFlagFalse = $true
+    $observerReady.archiveSha256 = $digest
+    Assert-Rejected { Assert-IsolatedPassiveClientReady $ready $admitted $observerReady } 'Unapproved observer archive identity was accepted'
+    $observerReady.archiveSha256 = $ready.archiveSha256
+    Assert-IsolatedPassiveClientStopped $observerStopped $departed
+    $departed.rosterCount = 2
+    Assert-Rejected { Assert-IsolatedPassiveClientStopped $observerStopped $departed } 'A host with a remaining observer was accepted'
+    $departed.rosterCount = 1
+    $observerStopped.unchanged = $false
+    Assert-Rejected { Assert-IsolatedPassiveClientStopped $observerStopped $departed } 'Changed passive client state was accepted'
+
+    # Connected ordinary supervision requires the runner's grant, independent application,
+    # verified departure, settled host and a separately admitted passive observer in order.
+    foreach ($record in @($loaded, $baseline, $ready)) {
+        $record | Add-Member -NotePropertyName normalizedGameDataSha256 -NotePropertyValue $dataDigest
+    }
+    $runnerArmed = [pscustomobject]@{ type = 'admissionArmed'; name = 'sixc-runner' }
+    $runnerAdmitted = $admitted.PSObject.Copy(); $runnerAdmitted.name = 'sixc-runner'
+    $grant = [pscustomobject]@{ type = 'runnerArmed'; name = 'sixc-runner' }
+    $appliedHost = [pscustomobject]@{ type = 'runnerWritesApplied'; name = 'sixc-runner'; serverWriteCount = 23; desktopWriteCount = 23; importedWriteCount = 23 }
+    $runnerDeparted = $appliedHost.PSObject.Copy(); $runnerDeparted.type = 'clientDeparted'
+    $runnerDeparted | Add-Member -NotePropertyName rosterCount -NotePropertyValue 1
+    $runnerDeparted | Add-Member -NotePropertyName assetRequestCount -NotePropertyValue 1
+    $settled = $baseline.PSObject.Copy(); $settled.type = 'runnerFinalBaseline'
+    $verified = $appliedHost.PSObject.Copy(); $verified.type = 'runnerWritesVerified'
+    $verified | Add-Member -NotePropertyName initializationFlagFalse -NotePropertyValue $true
+    $verified | Add-Member -NotePropertyName normalizedGameDataSha256 -NotePropertyValue $dataDigest
+    $observerArmed = [pscustomobject]@{ type = 'admissionArmed'; name = 'sixc-observer' }
+    $ordinaryShutdown = $appliedHost.PSObject.Copy(); $ordinaryShutdown.type = 'shutdown'
+    $ordinaryShutdown.PSObject.Properties.Remove('name')
+    foreach ($field in @('admissionCount', 'assetRequestCount', 'departureCount')) {
+        $ordinaryShutdown | Add-Member -NotePropertyName $field -NotePropertyValue 2
+    }
+    $ordinaryFinal = $baseline.PSObject.Copy(); $ordinaryFinal.type = 'finalBaseline'
+    $ordinaryRecords = @([pscustomobject]@{ type = 'starting' }) + $records + @($runnerArmed, $runnerAdmitted, $grant,
+        $appliedHost, $runnerDeparted, $settled, $verified, $observerArmed, $admitted, $departed, $ordinaryFinal, $ordinaryShutdown)
+    Assert (@(Get-IsolatedOrdinaryHostEvents $ordinaryRecords 13).Count -eq 13) 'Valid ordinary host event sequence rejected'
+    # Equivalent native snapshots can enumerate properties differently, whereas each
+    # individual native transfer digest must still match exactly at both boundaries.
+    $loaded.gameDataSha256 = $digest
+    Assert ((Assert-IsolatedReadinessEvidence $records $stageHash 'pf2eTestCampaign.cmpgn' -Ordinary).type -ceq 'hostBaseline') 'Ordinary startup rejected equivalent enumeration'
+    Assert-Rejected { Assert-IsolatedReadinessEvidence $records $stageHash 'pf2eTestCampaign.cmpgn' } 'Earlier passive startup accepted a raw digest difference'
+    $loaded.normalizedGameDataSha256 = $digest
+    Assert-Rejected { Assert-IsolatedReadinessEvidence $records $stageHash 'pf2eTestCampaign.cmpgn' -Ordinary } 'Ordinary startup accepted changed normalized data'
+    $loaded.normalizedGameDataSha256 = $dataDigest
+    $loaded.gameDataSha256 = $dataDigest
+    $ordinaryFinal.gameDataSha256 = $digest
+    Assert-IsolatedCompletionEvidence $ordinaryRecords $stageHash 'pf2eTestCampaign.cmpgn' $baseline -Ordinary
+    Assert-Rejected { Assert-IsolatedCompletionEvidence $ordinaryRecords $stageHash 'pf2eTestCampaign.cmpgn' $baseline } 'Earlier completion accepted a raw digest difference'
+    $ordinaryFinal.normalizedGameDataSha256 = $digest
+    Assert-Rejected { Assert-IsolatedCompletionEvidence $ordinaryRecords $stageHash 'pf2eTestCampaign.cmpgn' $baseline -Ordinary } 'Ordinary completion accepted changed normalized data'
+    $ordinaryFinal.normalizedGameDataSha256 = $dataDigest
+    Assert-Rejected { Get-IsolatedOrdinaryHostEvents $ordinaryRecords 4 } 'Premature runner writes were accepted'
+    Assert-Rejected { Get-IsolatedOrdinaryHostEvents @($ordinaryRecords | Where-Object type -cne 'runnerArmed') 13 } 'Missing ordinary grant was accepted'
+    Assert-Rejected { Get-IsolatedOrdinaryHostEvents @($ordinaryRecords | Where-Object type -cne 'runnerWritesVerified') 13 } 'Missing settled host verification was accepted'
+    Assert-Rejected { Get-IsolatedOrdinaryHostEvents ($ordinaryRecords + $ordinaryShutdown) 13 } 'Duplicate ordinary host completion was accepted'
+    foreach ($field in @('serverWriteCount', 'desktopWriteCount', 'importedWriteCount')) {
+        foreach ($bad in @(22, 24, '23', $true)) {
+            $appliedHost.$field = $bad
+            Assert-Rejected { Get-IsolatedOrdinaryHostEvents $ordinaryRecords 13 } 'Wrong host application evidence was accepted'
+        }
+        $appliedHost.$field = 23
+    }
+    $verified.initializationFlagFalse = 'true'
+    Assert-Rejected { Get-IsolatedOrdinaryHostEvents $ordinaryRecords 13 } 'An untyped settled flag was accepted'
+    $verified.initializationFlagFalse = $true
+    $observerArmed.name = 'sixc-runner'
+    Assert-Rejected { Get-IsolatedOrdinaryHostEvents $ordinaryRecords 13 } 'A second runner was accepted in the passive observer slot'
+    $observerArmed.name = 'sixc-observer'
+    $ordinaryFailure = [pscustomobject]@{ type = 'failure'; reason = 'synthetic-private'; errorType = 'synthetic-private' }
+    $failureText = try { Get-IsolatedOrdinaryHostEvents ($ordinaryRecords + $ordinaryFailure) 13 | Out-Null } catch { $_.Exception.Message }
+    Assert ($failureText -ceq 'Isolated ordinary host reported failure.') 'Ordinary host failure emitted private or unknown evidence'
+
+    $runnerReady = $observerReady.PSObject.Copy(); $runnerReady.username = 'sixc-runner'
+    $runnerReady | Add-Member -NotePropertyName nativeGameDataSha256 -NotePropertyValue $dataDigest
+    Assert-IsolatedOrdinaryRunnerReady $ready $runnerAdmitted $runnerReady
+    $runnerReady.nativeGameDataSha256 = $digest
+    Assert-Rejected { Assert-IsolatedOrdinaryRunnerReady $ready $runnerAdmitted $runnerReady } 'Runner with mismatched live datastore was eligible for grant'
+    $runnerReady.nativeGameDataSha256 = $dataDigest
+    $runnerAdmitted.wireGameDataSha256 = $digest
+    Assert-Rejected { Assert-IsolatedOrdinaryRunnerReady $ready $runnerAdmitted $runnerReady } 'Runner mismatched transfer digest was accepted'
+    $runnerReady.wireGameDataSha256 = $digest
+    Assert-IsolatedOrdinaryRunnerReady $ready $runnerAdmitted $runnerReady
+    $appliedRunner = [pscustomobject]@{ status = 'applied'; nativeState = 'READY'; nativeFinished = $true; uncertain = $false;
+        presentationObservations = 0; dispatchAttempts = 1; wireWrites = 23; registered = $true; executionReady = $false;
+        nativeFlagFalse = $true; nativeGameDataSha256 = $dataDigest; effects = [pscustomobject]@{ begun = $true; failed = $false;
+            failureStage = 'none'; verified = $true; acceptedWrites = 23; completedWrites = 23; distinctProperties = 22;
+            withheldSelfCalls = 1; createdGmButtons = 0; reusedGmButtons = 50; createdCampaignButtons = 0; reusedCampaignButtons = 1 } }
+    $runnerStopped = [pscustomobject]@{ status = 'stopped'; clientClosed = $true; verified = $true; registered = $true }
+    Assert-IsolatedPassiveClientEvents @($runnerReady, $appliedRunner, $runnerStopped) 3 -Ordinary
+    Assert-Rejected { Assert-IsolatedPassiveClientEvents @($runnerReady, $runnerStopped) 3 -Ordinary } 'Missing runner application was accepted'
+    Assert-Rejected { Assert-IsolatedPassiveClientEvents @($runnerReady, $appliedRunner) 1 -Ordinary } 'Runner application before grant was accepted'
+    $ordinaryFailure = [pscustomobject]@{ status = 'failed'; stage = 'ordinary-effects-verification'; category = 'synthetic-private' }
+    $failureText = try { Assert-IsolatedPassiveClientEvents @($runnerReady, $ordinaryFailure) 2 -Ordinary } catch { $_.Exception.Message }
+    Assert ($failureText -ceq 'Ordinary runner reported failure at ordinary-effects-verification (unknown).') 'Runner diagnostic leaked unapproved category'
+    $ordinaryFailure | Add-Member -NotePropertyName ordinaryProgress -NotePropertyValue ([pscustomobject]@{
+        nativeState = 'FAILED'; nativeFinished = $true; uncertain = 'synthetic-private'; armedWrites = 3; wireWrites = 24
+        effects = [pscustomobject]@{ failureStage = 'write-value'; acceptedWrites = 2; completedWrites = 'synthetic-private';
+            verified = $false; unexpected = 'synthetic-private'; createdGmButtons = -1 }
+    })
+    $failureText = try { Assert-IsolatedPassiveClientEvents @($runnerReady, $ordinaryFailure) 2 -Ordinary } catch { $_.Exception.Message }
+    Assert ($failureText.Contains('"nativeState":"FAILED"') -and $failureText.Contains('"armedWrites":3') -and
+        $failureText.Contains('"acceptedWrites":2') -and $failureText.Contains('"failureStage":"write-value"') -and
+        !$failureText.Contains('synthetic-private') -and !$failureText.Contains('wireWrites') -and
+        !$failureText.Contains('completedWrites') -and !$failureText.Contains('createdGmButtons')) 'Runner failure did not safely project bounded progress'
+    $diagnostic = @(Format-IsolatedOrdinaryRecordedRunnerEvidence @($runnerReady, $ordinaryFailure)) -join ' '
+    Assert ($diagnostic.Contains('Runner recorded readiness.') -and $diagnostic.Contains($failureText) -and
+        !$diagnostic.Contains('synthetic-private')) 'Host failure diagnostics omitted or leaked recorded runner evidence'
+    $diagnostic = @(Format-IsolatedOrdinaryRecordedRunnerEvidence @($runnerReady, $appliedRunner, $ordinaryFailure)) -join ' '
+    Assert ($diagnostic.Contains('Runner recorded application.') -and $diagnostic.Contains('"wireWrites":23') -and
+        $diagnostic.Contains($failureText)) 'Host failure diagnostics omitted recorded runner application'
+    Assert ((Format-IsolatedOrdinaryRecordedRunnerEvidence @($runnerReady, $ordinaryFailure, $ordinaryFailure)) -ceq
+        'Recorded runner evidence was malformed.') 'Malformed multiple runner failures were accepted for diagnostics'
+    $hostFailureReport = Join-Path $testRoot 'synthetic-d-host-failure.jsonl'
+    $runnerFailureReport = Join-Path $testRoot 'synthetic-d-runner-failure.jsonl'
+    [IO.File]::WriteAllText($hostFailureReport, "{`"type`":`"failure`",`"reason`":`"runner write rejected before forwarding`"}`n")
+    $runnerJson = @($runnerReady, $ordinaryFailure) | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress -Depth 6 }
+    [IO.File]::WriteAllText($runnerFailureReport, ($runnerJson -join "`n") + "`n")
+    $failedSession = [pscustomobject]@{ Host = [pscustomobject]@{ Process = [pscustomobject]@{ HasExited = $false } }
+        HostReport = $hostFailureReport; ClientReport = $runnerFailureReport }
+    $diagnostic = (& {
+        try { Wait-IsolatedOrdinaryPhase $failedSession 5 2 1 'Connected' -Runner }
+        catch { $_.Exception.Message }
+    } 6>&1 | Out-String -Width 4096)
+    Assert ($diagnostic.Contains('Isolated ordinary host reported runner write rejected before forwarding.') -and
+        $diagnostic.Contains('Runner recorded readiness.') -and $diagnostic.Contains($failureText) -and
+        !$diagnostic.Contains('synthetic-private')) 'Host phase failure masked runner evidence or replaced the primary failure'
+    Assert-IsolatedOrdinaryRunnerApplied $ready $appliedRunner
+    foreach ($field in @('nativeFinished', 'registered', 'nativeFlagFalse')) {
+        $appliedRunner.$field = 'true'
+        Assert-Rejected { Assert-IsolatedOrdinaryRunnerApplied $ready $appliedRunner } 'An untyped runner verification flag was accepted'
+        $appliedRunner.$field = $true
+    }
+    $appliedRunner.uncertain = $true
+    Assert-Rejected { Assert-IsolatedOrdinaryRunnerApplied $ready $appliedRunner } 'Uncertain runner completion was accepted'
+    $appliedRunner.uncertain = $false
+    $appliedRunner.effects.reusedGmButtons = 49
+    Assert-Rejected { Assert-IsolatedOrdinaryRunnerApplied $ready $appliedRunner } 'Incomplete local runner button inventory was accepted'
+    $appliedRunner.effects.createdGmButtons = 1
+    Assert-Rejected { Assert-IsolatedOrdinaryRunnerApplied $ready $appliedRunner } 'Unexpected new runner button was accepted'
+    $appliedRunner.effects.createdGmButtons = 0
+    $appliedRunner.effects.reusedGmButtons = 50
+    $settled.gameDataSha256 = $digest
+    Assert-IsolatedOrdinarySettlement $ready $baseline $settled $verified
+    $settled.normalizedGameDataSha256 = $digest
+    Assert-Rejected { Assert-IsolatedOrdinarySettlement $ready $baseline $settled $verified } 'Changed normalized runner settlement was accepted'
+    $settled.normalizedGameDataSha256 = $dataDigest
+    $settled.gmButtons++
+    Assert-Rejected { Assert-IsolatedOrdinarySettlement $ready $baseline $settled $verified } 'Changed host button inventory was accepted after runner execution'
+    $settled.gmButtons--
+    $verified.normalizedGameDataSha256 = $digest
+    Assert-Rejected { Assert-IsolatedOrdinarySettlement $ready $baseline $settled $verified } 'Changed host datastore was accepted after runner departure'
+    $verified.normalizedGameDataSha256 = $dataDigest
+    $observerReady | Add-Member -NotePropertyName nativeGameDataSha256 -NotePropertyValue $dataDigest
+    $admitted.wireGameDataSha256 = $digest
+    $observerReady.wireGameDataSha256 = $digest
+    Assert-IsolatedOrdinaryObserverReady $ready $settled $admitted $observerReady
+    Assert-Rejected { Assert-IsolatedPassiveClientReady $ready $admitted $observerReady } 'Earlier passive observation accepted a raw digest difference'
+    $observerReady.wireGameDataSha256 = $dataDigest
+    Assert-Rejected { Assert-IsolatedOrdinaryObserverReady $ready $settled $admitted $observerReady } 'Fresh observer mismatched transfer digest was accepted'
+    $observerReady.wireGameDataSha256 = $digest
+    foreach ($bad in @($null, $digest, 'private text')) {
+        $observerReady.nativeGameDataSha256 = $bad
+        Assert-Rejected { Assert-IsolatedOrdinaryObserverReady $ready $settled $admitted $observerReady } 'Fresh observer invalid or changed native datastore was accepted'
+    }
+    $observerReady.nativeGameDataSha256 = @($dataDigest)
+    Assert-Rejected { Assert-IsolatedOrdinaryObserverReady $ready $settled $admitted $observerReady } 'Fresh observer nonstring native datastore digest was accepted'
+    $observerReady.nativeGameDataSha256 = $dataDigest
+    $admitted.wireGameDataSha256 = $dataDigest
+    $observerReady.wireGameDataSha256 = $dataDigest
     Assert-IsolatedTransitionRecord (ConvertFrom-Json -InputObject (ConvertTo-Json -InputObject $transition -Depth 5)) 'pf2eTestCampaign.cmpgn'
     $fogOutput = (Write-IsolatedTransitionEvidence $transition 6>&1 | Out-String -Width 4096)
     Assert ($fogOutput.Contains('source: active=3, orphan=4') -and $fogOutput.Contains('active SHA-256=' + $fogEvidence.sourceActiveDigest) -and
@@ -366,9 +722,20 @@ try {
         Invoke-IsolatedJavaTest $hostBuild 'offline' 'net.rptools.maptool.headless.IsolationTests' @('offline') 'PASS isolation offline' $fixtures $temporary
         Invoke-IsolatedJavaTest $hostBuild 'offline' 'net.rptools.maptool.headless.CampaignPreflightTests' @() 'CAMPAIGN_PREFLIGHT_SYNTHETIC_TESTS_OK' $fixtures $temporary
         Invoke-IsolatedJavaTest $hostBuild 'offline' 'net.rptools.maptool.headless.HostTransitionTests' @() 'HOST_TRANSITION_TESTS_OK' $fixtures $temporary
+        Invoke-IsolatedJavaTest $hostBuild 'offline' 'net.rptools.maptool.isolatedhost.IsolatedHost$ObserverPolicyTests' @() 'PASS isolated observer wire policy' $fixtures $temporary
+        Invoke-IsolatedJavaTest $hostBuild 'offline' 'net.rptools.maptool.headless.IsolatedPf2eWritesTests' @() 'PF2E_WRITES_TESTS_OK' $fixtures $temporary
 
         $rehearsalBuild = & $builder @nativeBuildPaths -Rehearsal
+        Invoke-IsolatedJavaTest $rehearsalBuild 'client' 'net.rptools.maptool.headless.IsolationTests' @('client') 'PASS isolation client' $fixtures $temporary
+        foreach ($scenario in @('pure', 'success', 'wrong-campaign', 'wrong-roster', 'bad-flag', 'bad-archive',
+            'raw-write', 'local-write', 'raw-asset', 'late-write',
+            'runner-before-grant', 'runner-raw-write', 'runner-unprepared-grant')) {
+            Invoke-IsolatedJavaTest $rehearsalBuild 'client' 'net.rptools.maptool.headless.IsolatedPf2eClientTests' @($scenario) "PASS IsolatedPf2eClient $scenario" $fixtures $temporary
+        }
         Invoke-IsolatedJavaTest $rehearsalBuild 'rehearsal' 'net.rptools.maptool.headless.Pf2eRehearsalTests' @() 'PF2E_REHEARSAL_SYNTHETIC_TESTS_OK' $fixtures $temporary
+        foreach ($scenario in @('success', 'early-write', 'immediate-dispatch')) {
+            Invoke-IsolatedJavaTest $rehearsalBuild 'rehearsal' 'net.rptools.maptool.headless.NativeRehearsalTests' @($scenario) "PASS native rehearsal $scenario" $fixtures $temporary
+        }
         Invoke-IsolatedJavaTest $rehearsalBuild 'rehearsal' 'net.rptools.maptool.headless.HostCopyCheckTests' @() 'HOST_COPY_CHECK_TESTS_OK' $fixtures $temporary
     }
     Assert (@(Get-ChildItem -LiteralPath $temporary -Force).Count -eq 0) 'Disposable session directories remain after tests'

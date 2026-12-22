@@ -4,13 +4,21 @@ package net.rptools.maptool.headless;
 import java.awt.EventQueue;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.CodedOutputStream;
 import net.rptools.clientserver.ActivityListener;
 import net.rptools.clientserver.simple.DisconnectHandler;
 import net.rptools.clientserver.simple.MessageHandler;
@@ -21,6 +29,8 @@ import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.client.MapToolClient;
 import net.rptools.maptool.model.player.LocalPlayer;
 import net.rptools.maptool.model.player.Player;
+import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
+import net.rptools.maptool.model.gamedata.proto.GameDataValueDto;
 import net.rptools.maptool.server.ClientHandshake;
 import net.rptools.maptool.server.ServerCommand;
 import net.rptools.maptool.server.proto.ClientAuthMsg;
@@ -28,15 +38,21 @@ import net.rptools.maptool.server.proto.ClientInitMsg;
 import net.rptools.maptool.server.proto.GetAssetMsg;
 import net.rptools.maptool.server.proto.HandshakeMsg;
 import net.rptools.maptool.server.proto.HeartbeatMsg;
+import net.rptools.maptool.server.proto.UpdateDataMsg;
 import net.rptools.maptool.server.proto.Message;
 import net.rptools.maptool.server.proto.AuthTypeEnum;
 import net.rptools.maptool.server.proto.RoleDto;
 import net.rptools.maptool.util.cipher.CipherUtil;
 
-/** Fixed synthetic session with a restricted bidirectional protocol boundary. */
-final class NativeConnectedFixtureClient extends MapToolClient {
+/** Restricted bidirectional protocol boundary for isolated test sessions. */
+final class NativeConnectedFixtureClient extends MapToolClient implements NativeRehearsalClient {
     static final String RUNNER = "sixb-runner";
     static final String OBSERVER = "sixb-observer";
+    static final String PF2E_RUNNER = "sixc-runner";
+    static final NativeAddOns.Reference PF2E_REFERENCE = new NativeAddOns.Reference(
+            "ca.pz2e", "0.16.0", "c6708ef88cbd167a4f45a29d880d75b4");
+    // Derived from the add-on asset in the byte-pinned pf2eTestCampaign.cmpgn.
+    static final String PF2E_ARCHIVE_SHA256 = "5908e915bdd4065eec9cbceb04d67a4bf68c8ab4c09452b3794285beebb267af";
 
     private final Guard guard;
     private final ServerCommand commands;
@@ -44,20 +60,51 @@ final class NativeConnectedFixtureClient extends MapToolClient {
     private boolean startupSelfAnnouncementRepeated;
 
     NativeConnectedFixtureClient(LocalPlayer player, Connection connection, String expectedGm, String expectedPlayer) {
-        this(player, new Guard(player, connection), expectedGm, expectedPlayer);
+        this(player, new Guard(player, connection, null, null), expectedGm, expectedPlayer);
+    }
+
+    // A separate passive test profile. It is never eligible for the synthetic runner grant.
+    record PassiveFixture(NativeAddOns.Reference reference, String campaignIdSha256, String archiveSha256) {
+        PassiveFixture {
+            Objects.requireNonNull(reference);
+            if (!validDigest(campaignIdSha256) || !validDigest(archiveSha256))
+                throw new IllegalArgumentException("Invalid isolated fixture digests");
+        }
+    }
+
+    NativeConnectedFixtureClient(LocalPlayer player, Connection connection, String expectedGm, PassiveFixture fixture) {
+        this(player, new Guard(player, connection, Objects.requireNonNull(fixture), null), expectedGm, (String) null);
+    }
+
+    /** Only the isolated ordinary runner supplies an effect and raw-frame verifier. */
+    record ConnectedRehearsal(PassiveFixture fixture, NativeFixtureClient.Rehearsal effects, Consumer<byte[]> verifyFrame) {
+        ConnectedRehearsal {
+            Objects.requireNonNull(fixture);
+            Objects.requireNonNull(effects);
+            Objects.requireNonNull(verifyFrame);
+            if (!PF2E_REFERENCE.equals(fixture.reference()) || !PF2E_ARCHIVE_SHA256.equals(fixture.archiveSha256()))
+                throw new IllegalArgumentException("Connected rehearsal is restricted to the pinned PF2E add-on");
+        }
+    }
+
+    NativeConnectedFixtureClient(LocalPlayer player, Connection connection, String expectedGm, ConnectedRehearsal fixture) {
+        this(player, new Guard(player, connection, fixture.fixture(), fixture), expectedGm, (String) null);
+        if (!expectedGm.matches("codex-host-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+            throw new IllegalArgumentException("Connected rehearsal host identity rejected");
     }
 
     private NativeConnectedFixtureClient(LocalPlayer player, Guard guard, String expectedGm, String expectedPlayer) {
         super(player, guard);
         this.guard = guard;
         guard.client = this;
-        if (expectedGm == null || expectedGm.isBlank() || expectedPlayer == null || expectedPlayer.isBlank()
-                || expectedGm.equalsIgnoreCase(expectedPlayer) || expectedGm.equalsIgnoreCase(player.getName())
-                || expectedPlayer.equalsIgnoreCase(player.getName())) {
+        if (expectedGm == null || expectedGm.isBlank() || expectedGm.equalsIgnoreCase(player.getName())
+                || (guard.passive == null && (expectedPlayer == null || expectedPlayer.isBlank()
+                || expectedGm.equalsIgnoreCase(expectedPlayer) || expectedPlayer.equalsIgnoreCase(player.getName())))) {
             throw new IllegalArgumentException("Distinct synthetic roster names required");
         }
-        expectedRoster = Map.of(player.getName(), Player.Role.GM, expectedGm, Player.Role.GM,
-                expectedPlayer, Player.Role.PLAYER);
+        expectedRoster = guard.passive == null
+                ? Map.of(player.getName(), Player.Role.GM, expectedGm, Player.Role.GM, expectedPlayer, Player.Role.PLAYER)
+                : Map.of(player.getName(), Player.Role.GM, expectedGm, Player.Role.GM);
         var nativeCommands = super.getServerCommand();
         commands = (ServerCommand) Proxy.newProxyInstance(ServerCommand.class.getClassLoader(),
                 new Class<?>[]{ServerCommand.class}, (proxy, method, args) -> {
@@ -70,11 +117,17 @@ final class NativeConnectedFixtureClient extends MapToolClient {
                             nativeCommands.heartbeat((String) args[0]);
                         }
                         case "getAsset" -> {
-                            if (!guard.runner || !(args[0] instanceof MD5Key key)
+                            if (!guard.mayFetchAsset() || !(args[0] instanceof MD5Key key)
                                     || !guard.assetKey.equals(key.toString())) throw guard.reject();
                             guard.assetCommand.set(true);
                             try { nativeCommands.getAsset(key); }
                             finally { guard.assetCommand.remove(); }
+                        }
+                        case "updateData" -> {
+                            if (args == null || args.length != 3 || !(args[0] instanceof String type)
+                                    || !(args[1] instanceof String namespace) || !(args[2] instanceof GameDataValueDto value))
+                                throw guard.reject();
+                            guard.updateData(nativeCommands, type, namespace, value);
                         }
                         default -> throw guard.reject();
                     }
@@ -99,6 +152,78 @@ final class NativeConnectedFixtureClient extends MapToolClient {
     boolean clean() { return guard.clean && StageOne.failure.get() == null; }
 
     boolean assetRequested() { return guard.assetRequested; }
+
+    NativeAddOns.Reference expectedReference() { return guard.reference; }
+
+    String wireCampaignSha256() { return guard.wireCampaignSha256; }
+
+    String wireGameDataSha256() { return guard.wireGameDataSha256; }
+
+    boolean assetCompletelyReceived() { return guard.assetComplete; }
+
+    String failureCategory() { return guard.failureCategory; }
+
+    @Override public NativeFixtureClient.Rehearsal rehearsal() {
+        return guard.rehearsal == null ? null : guard.rehearsal.effects();
+    }
+
+    @Override public void beforeWrite(String type, String namespace, String property) {
+        guard.beforeWrite(type, namespace, property);
+    }
+
+    @Override public void afterWrite() { guard.afterWrite(); }
+    @Override public void cancelPendingWrite() { guard.cancelPendingWrite(); }
+
+    boolean rehearsalCampaignMatches() {
+        return guard.rehearsal != null && guard.passive.campaignIdSha256().equals(sha256(
+                getCampaign().getId().toString().getBytes(StandardCharsets.UTF_8)));
+    }
+
+    void grantRehearsal() { guard.grantRehearsal(); }
+    boolean rehearsalGranted() { return guard.rehearsalGranted; }
+    int rehearsalArmedWrites() { return guard.rehearsalArmedWrites; }
+    int rehearsalWrites() { return guard.rehearsalWrites; }
+
+    boolean verifyAssembledArchive(Path file, long size) throws IOException {
+        if (guard.passive == null) {
+            byte[] expected = NativeProbeLibrary.archive();
+            return size == expected.length && Arrays.equals(expected, Files.readAllBytes(file));
+        }
+        return guard.passive.archiveSha256().equals(sha256(Files.readAllBytes(file)));
+    }
+
+    static String sha256(byte[] bytes) {
+        return HexFormat.of().formatHex(digest().digest(bytes));
+    }
+
+    static String wireDigest(com.google.protobuf.MessageLite message) throws IOException {
+        byte[] bytes = new byte[message.getSerializedSize()];
+        var output = CodedOutputStream.newInstance(bytes);
+        output.useDeterministicSerialization();
+        message.writeTo(output);
+        output.checkNoSpaceLeft();
+        return sha256(bytes);
+    }
+
+    private static MessageDigest digest() {
+        try { return MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    private static boolean validDigest(String value) {
+        return value != null && value.matches("[0-9a-f]{64}");
+    }
+
+    static boolean ordinaryData(DataStoreDto data, String namespace) {
+        if (!data.getDataStoreType().equals("default")) return false;
+        var matches = data.getDataList().stream().filter(value -> value.getType().equals("addon:")
+                && value.getNamespace().equals(namespace)).toList();
+        if (matches.size() != 1) return false;
+        var flags = matches.getFirst().getValuesList().stream()
+                .filter(value -> value.getName().equals("internal:needsInit")).toList();
+        return flags.size() == 1 && flags.getFirst().getValueCase() == GameDataValueDto.ValueCase.BOOLEAN_VALUE
+                && !flags.getFirst().getBooleanValue();
+    }
 
     boolean rosterMatches() {
         if (!EventQueue.isDispatchThread()) throw new IllegalStateException("Roster check must run on EDT");
@@ -130,13 +255,26 @@ final class NativeConnectedFixtureClient extends MapToolClient {
         private final Connection delegate;
         private final String username;
         private final boolean runner;
+        private final PassiveFixture passive;
+        private final ConnectedRehearsal rehearsal;
+        private final NativeAddOns.Reference reference;
         private final String assetKey;
         private final byte[] probeArchive;
         private final byte[] heartbeatFrame;
         private final byte[] assetFrame;
+        private final MessageDigest receivedDigest;
         private final ThreadLocal<Boolean> nativeStart = new ThreadLocal<>();
         private final ThreadLocal<Boolean> nativeHandshake = new ThreadLocal<>();
         private final ThreadLocal<Boolean> assetCommand = new ThreadLocal<>();
+        // The datastore worker issues its native command synchronously; only that exact
+        // invocation may transmit the armed frame, once, on the same thread.
+        private final ThreadLocal<byte[]> writeCommand = new ThreadLocal<>();
+        private record WriteTarget(String type, String namespace, String property) {}
+        private WriteTarget pendingWrite;
+        private boolean writeAccepted;
+        private volatile boolean rehearsalGranted;
+        private volatile int rehearsalArmedWrites;
+        private volatile int rehearsalWrites;
         private volatile NativeConnectedFixtureClient client;
         private volatile boolean clean = true;
         private volatile boolean assetRequested;
@@ -152,30 +290,50 @@ final class NativeConnectedFixtureClient extends MapToolClient {
         private boolean campaignReceived;
         private boolean assetHeaderReceived;
         private int assetBytesReceived;
+        private long assetSize;
+        private volatile boolean assetComplete;
+        private volatile String wireCampaignSha256;
+        private volatile String wireGameDataSha256;
+        private volatile String failureCategory;
+        private String incomingKind = "inbound-frame";
         private final Map<DisconnectHandler, DisconnectHandler> disconnectHandlers = new HashMap<>();
 
-        Guard(LocalPlayer player, Connection delegate) {
+        Guard(LocalPlayer player, Connection delegate, PassiveFixture passive, ConnectedRehearsal rehearsal) {
             this.delegate = Objects.requireNonNull(delegate);
+            this.passive = passive;
+            this.rehearsal = rehearsal;
             username = player.getName();
-            runner = RUNNER.equals(username);
-            if (!Boolean.getBoolean("maptool.stageOne") || (!runner && !OBSERVER.equals(username))
+            runner = passive == null && RUNNER.equals(username);
+            if (!Boolean.getBoolean("maptool.stageOne") || (passive == null ? !runner && !OBSERVER.equals(username)
+                    : !"client".equals(System.getProperty("isolated.mode"))
+                        || !(rehearsal == null ? "sixc-observer" : PF2E_RUNNER).equals(username))
                     || !username.equals(delegate.getId()))
                 throw new IllegalArgumentException("Fixed synthetic fixture identity required");
-            assetKey = NativeProbeLibrary.assetKey();
-            probeArchive = NativeProbeLibrary.archive();
+            reference = passive == null ? NativeProbeLibrary.reference() : passive.reference();
+            assetKey = reference.assetKey();
+            probeArchive = passive == null ? NativeProbeLibrary.archive() : null;
+            receivedDigest = passive == null ? null : digest();
             heartbeatFrame = Message.newBuilder().setHeartbeatMsg(
                     HeartbeatMsg.newBuilder().setData(delegate.getId())).build().toByteArray();
             assetFrame = Message.newBuilder().setGetAssetMsg(
                     GetAssetMsg.newBuilder().setAssetId(assetKey)).build().toByteArray();
         }
 
+        boolean mayFetchAsset() { return runner || passive != null; }
+
         private IllegalStateException reject() {
+            if (failureCategory == null) failureCategory = "outbound";
             clean = false;
             StageOne.fail("Connected fixture outbound traffic rejected");
             return new IllegalStateException("Connected fixture outbound traffic rejected");
         }
 
         private void rejectInbound() {
+            rejectInbound(incomingKind);
+        }
+
+        private void rejectInbound(String category) {
+            if (failureCategory == null) failureCategory = category;
             clean = false;
             StageOne.fail("Connected fixture inbound traffic rejected");
         }
@@ -185,9 +343,62 @@ final class NativeConnectedFixtureClient extends MapToolClient {
                 throw reject();
         }
 
+        synchronized void grantRehearsal() {
+            requireConnected();
+            if (!EventQueue.isDispatchThread() || rehearsal == null || rehearsalGranted || !assetComplete
+                    || closing || !client.rehearsalCampaignMatches() || !client.rosterMatches())
+                throw reject();
+            rehearsalGranted = true;
+        }
+
+        synchronized void beforeWrite(String type, String namespace, String property) {
+            requireConnected();
+            if (!EventQueue.isDispatchThread() || rehearsal == null || !rehearsalGranted
+                    || pendingWrite != null || rehearsalWrites >= 23 || closing)
+                throw reject();
+            try { rehearsal.effects().beforeWrite(type, namespace, property); }
+            catch (RuntimeException failure) { throw reject(); }
+            pendingWrite = new WriteTarget(type, namespace, property);
+            writeAccepted = false;
+            rehearsalArmedWrites++;
+        }
+
+        synchronized void updateData(ServerCommand nativeCommands, String type, String namespace, GameDataValueDto value) {
+            requireConnected();
+            if (!rehearsalGranted || pendingWrite == null || closing || writeAccepted || writeCommand.get() != null
+                    || !new WriteTarget(type, namespace, value.getName()).equals(pendingWrite))
+                throw reject();
+            try {
+                rehearsal.effects().acceptWrite(type, namespace, value);
+                writeCommand.set(Message.newBuilder().setUpdateDataMsg(UpdateDataMsg.newBuilder()
+                        .setType(type).setNamespace(namespace).setValue(value)).build().toByteArray());
+                nativeCommands.updateData(type, namespace, value);
+                if (writeCommand.get() != null || !writeAccepted) throw reject();
+            } catch (RuntimeException failure) {
+                throw reject();
+            } finally {
+                writeCommand.remove();
+            }
+        }
+
+        synchronized void afterWrite() {
+            requireConnected();
+            if (!EventQueue.isDispatchThread() || pendingWrite == null || !writeAccepted || closing)
+                throw reject();
+            try { rehearsal.effects().afterWrite(); }
+            catch (RuntimeException failure) { throw reject(); }
+            cancelPendingWrite();
+        }
+
+        synchronized void cancelPendingWrite() {
+            pendingWrite = null;
+            writeAccepted = false;
+        }
+
         @Override public synchronized void sendMessage(Object channel, byte[] bytes) {
             if (!clean || channel != null || bytes == null || !isAlive()) throw reject();
             byte[] frame = bytes.clone();
+            boolean writeFrame = false;
             if (client.getState() == State.Started) {
                 if (!validHandshake(frame)) throw reject();
                 handshakeFrames++;
@@ -197,13 +408,25 @@ final class NativeConnectedFixtureClient extends MapToolClient {
                 // HeartbeatTask uses the concrete native command implementation internally,
                 // so its wire frame must also be accepted without crossing our command proxy.
                 if (!Arrays.equals(frame, heartbeatFrame)) {
-                    if (!runner || !campaignReceived || assetRequested || !Boolean.TRUE.equals(assetCommand.get())
-                            || !Arrays.equals(frame, assetFrame)) throw reject();
-                    assetRequested = true;
+                    var armedFrame = writeCommand.get();
+                    if (armedFrame != null) {
+                        if (rehearsal == null || !rehearsalGranted || closing || pendingWrite == null || writeAccepted
+                                || !Arrays.equals(frame, armedFrame)) throw reject();
+                        writeCommand.remove();
+                        try { rehearsal.verifyFrame().accept(frame.clone()); }
+                        catch (RuntimeException failure) { throw reject(); }
+                        writeAccepted = true;
+                        writeFrame = true;
+                    } else {
+                        if (!mayFetchAsset() || !campaignReceived || assetRequested || !Boolean.TRUE.equals(assetCommand.get())
+                                || !Arrays.equals(frame, assetFrame)) throw reject();
+                        assetRequested = true;
+                    }
                 }
             }
             try { delegate.sendMessage(null, frame); }
             catch (RuntimeException failure) { throw reject(); }
+            if (writeFrame) rehearsalWrites++;
         }
 
         private boolean validHandshake(byte[] bytes) {
@@ -245,6 +468,7 @@ final class NativeConnectedFixtureClient extends MapToolClient {
         private synchronized void receive(String id, byte[] bytes) {
             if (delegate instanceof SocketConnection) nativeReceiver = Thread.currentThread();
             if (!clean || StageOne.failure.get() != null) return;
+            incomingKind = "inbound-frame";
             if (!username.equals(id) || bytes == null || activeHandler == null) {
                 rejectInbound();
                 return;
@@ -253,6 +477,7 @@ final class NativeConnectedFixtureClient extends MapToolClient {
             try {
                 var handler = activeHandler;
                 if (handler instanceof ClientHandshake) {
+                    incomingKind = "inbound-handshake";
                     if (closing || !validIncomingHandshake(frame)) {
                         rejectInbound();
                         return;
@@ -261,18 +486,19 @@ final class NativeConnectedFixtureClient extends MapToolClient {
                     try { handler.handleMessage(id, frame); }
                     finally { nativeHandshake.remove(); }
                 } else {
+                    incomingKind = "inbound-application";
                     if (!successReceived || !validIncomingApplication(frame)) {
                         rejectInbound();
                         return;
                     }
                     handler.handleMessage(id, frame);
                 }
-            } catch (InvalidProtocolBufferException | RuntimeException | LinkageError failure) {
+            } catch (IOException | RuntimeException | LinkageError failure) {
                 rejectInbound();
             }
         }
 
-        private boolean validIncomingHandshake(byte[] frame) throws InvalidProtocolBufferException {
+        private boolean validIncomingHandshake(byte[] frame) throws IOException {
             var message = HandshakeMsg.parseFrom(frame);
             if (!exactFrame(message, frame)) return false;
             if (handshakeFrames == 1 && !challengeReceived && message.hasUseAuthTypeMsg()) {
@@ -292,18 +518,22 @@ final class NativeConnectedFixtureClient extends MapToolClient {
                         || !result.getGameDataDto().getDataStoreType().equals("default")
                         || libraries.getLibrariesCount() != 1) return false;
                 var entry = libraries.getLibraries(0);
-                var reference = NativeProbeLibrary.reference();
                 if (!entry.getDetails().getNamespace().equals(reference.namespace())
                         || !entry.getDetails().getVersion().equals(reference.version())
                         || !entry.getMd5Hash().equals(reference.assetKey())) return false;
+                if (passive != null) {
+                    if (!ordinaryData(result.getGameDataDto(), reference.namespace())) return false;
+                    wireGameDataSha256 = wireDigest(result.getGameDataDto());
+                }
                 successReceived = true;
                 return true;
             }
             return false;
         }
 
-        private boolean validIncomingApplication(byte[] frame) throws InvalidProtocolBufferException {
+        private boolean validIncomingApplication(byte[] frame) throws IOException {
             var message = Message.parseFrom(frame);
+            incomingKind = "inbound-" + message.getMessageTypeCase().name();
             if (!exactFrame(message, frame)) return false;
             switch (message.getMessageTypeCase()) {
                 case PLAYER_CONNECTED_MSG -> {
@@ -321,6 +551,12 @@ final class NativeConnectedFixtureClient extends MapToolClient {
                 case SET_CAMPAIGN_MSG -> {
                     if (closing || campaignReceived || !repeatedSelf || !message.getSetCampaignMsg().hasCampaign())
                         return false;
+                    if (passive != null) {
+                        var campaign = message.getSetCampaignMsg().getCampaign();
+                        if (!passive.campaignIdSha256().equals(sha256(campaign.getId().getBytes(StandardCharsets.UTF_8))))
+                            return false;
+                        wireCampaignSha256 = wireDigest(campaign);
+                    }
                     campaignReceived = true;
                     return true;
                 }
@@ -329,10 +565,12 @@ final class NativeConnectedFixtureClient extends MapToolClient {
                     return roster.contains(status.getPlayer()) && validStatusMap(status.getZoneGuid());
                 }
                 case START_ASSET_TRANSFER_MSG -> {
-                    if (closing || !runner || !assetRequested || assetHeaderReceived
+                    if (closing || !mayFetchAsset() || !assetRequested || assetHeaderReceived
                             || !message.getStartAssetTransferMsg().hasHeader()) return false;
                     var header = message.getStartAssetTransferMsg().getHeader();
-                    if (!assetKey.equals(header.getId()) || header.getSize() != probeArchive.length) return false;
+                    if (!assetKey.equals(header.getId()) || (passive == null ? header.getSize() != probeArchive.length
+                            : header.getSize() <= 0 || header.getSize() > 64L * 1024 * 1024)) return false;
+                    assetSize = header.getSize();
                     assetHeaderReceived = true;
                     return true;
                 }
@@ -341,11 +579,20 @@ final class NativeConnectedFixtureClient extends MapToolClient {
                     var chunk = message.getUpdateAssetTransferMsg().getChunk();
                     var data = chunk.getData();
                     if (!assetKey.equals(chunk.getId()) || data.isEmpty()
-                            || data.size() > probeArchive.length - assetBytesReceived) return false;
-                    for (int i = 0; i < data.size(); i++) {
-                        if (data.byteAt(i) != probeArchive[assetBytesReceived + i]) return false;
+                            || data.size() > assetSize - assetBytesReceived) return false;
+                    if (passive == null) {
+                        for (int i = 0; i < data.size(); i++) {
+                            if (data.byteAt(i) != probeArchive[assetBytesReceived + i]) return false;
+                        }
+                    } else {
+                        receivedDigest.update(data.asReadOnlyByteBuffer());
                     }
                     assetBytesReceived += data.size();
+                    if (assetBytesReceived == assetSize) {
+                        if (passive != null && !passive.archiveSha256().equals(HexFormat.of().formatHex(receivedDigest.digest())))
+                            return false;
+                        assetComplete = true;
+                    }
                     return true;
                 }
                 // The native server ignores heartbeat requests. Peer actions and all
@@ -377,7 +624,7 @@ final class NativeConnectedFixtureClient extends MapToolClient {
 
         synchronized void beginClose() {
             if (closing) return;
-            if (opened && !delegate.isAlive()) rejectInbound();
+            if (opened && !delegate.isAlive()) rejectInbound("disconnect-before-close");
             closing = true;
         }
 
@@ -389,21 +636,21 @@ final class NativeConnectedFixtureClient extends MapToolClient {
             synchronized (this) { receiver = nativeReceiver; }
             if (receiver != null && receiver != Thread.currentThread()) {
                 try {
-                    if (!receiver.join(java.time.Duration.ofSeconds(5))) rejectInbound();
+                    if (!receiver.join(java.time.Duration.ofSeconds(5))) rejectInbound("receiver-close-timeout");
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
-                    rejectInbound();
+                    rejectInbound("receiver-close-interrupted");
                 }
             }
         }
 
         @Override public void close() {
-            if (!closing) rejectInbound();
+            if (!closing) rejectInbound("unexpected-close");
             if (opened) delegate.close();
         }
         @Override public boolean isAlive() {
             boolean alive = opened && delegate.isAlive();
-            if (opened && !alive && !closing) rejectInbound();
+            if (opened && !alive && !closing) rejectInbound("disconnect");
             return alive;
         }
         @Override public String getId() { return delegate.getId(); }
@@ -420,7 +667,7 @@ final class NativeConnectedFixtureClient extends MapToolClient {
 
         @Override public void addDisconnectHandler(DisconnectHandler handler) {
             DisconnectHandler wrapped = ignored -> {
-                if (!closing) rejectInbound();
+                if (!closing) rejectInbound("disconnect");
                 handler.handleDisconnect(this);
             };
             disconnectHandlers.put(handler, wrapped);

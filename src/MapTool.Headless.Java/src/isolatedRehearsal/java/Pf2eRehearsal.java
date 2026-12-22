@@ -39,9 +39,7 @@ import net.rptools.maptool.util.PersistenceUtil;
 
 /** One-process offline rehearsal using only the original reviewed PF2e campaign bytes. */
 public final class Pf2eRehearsal {
-    private static final long PROCESS_DEADLINE_NANOS = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
-    private static final long PREPARATION_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(55);
-    private static final long CALLBACK_RESERVE_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final String ORDINARY_MODE = "ordinary-initialization";
     private static final String NAMESPACE = "ca.pz2e";
     private static final String VERSION = "0.16.0";
     private static final String ASSET = "c6708ef88cbd167a4f45a29d880d75b4";
@@ -66,6 +64,11 @@ public final class Pf2eRehearsal {
             "advertised identity changed or session closed");
     private static volatile String stage = "guard";
     private static volatile PreparationStatus lastPreparation = new PreparationStatus("not-started", "", false, false);
+    private static boolean ordinary;
+    private static long processDeadline;
+    private static volatile NativeFixtureClient ordinaryClient;
+    private static volatile Pf2eEffects ordinaryEffects;
+    private static volatile NativeExecution.Initialization ordinaryInitialization;
     private static boolean reportWritten;
 
     private Pf2eRehearsal() {}
@@ -74,8 +77,11 @@ public final class Pf2eRehearsal {
         Path report;
         try {
             IsolatedNetworkGuard.requireMode("offline");
-            require(args.length == 2 && GraphicsEnvironment.isHeadless()
+            require((args.length == 2 || (args.length == 3 && ORDINARY_MODE.equals(args[2])))
+                    && GraphicsEnvironment.isHeadless()
                     && Boolean.getBoolean("maptool.stageOne"));
+            ordinary = args.length == 3;
+            processDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(ordinary ? 300 : 90);
             report = Path.of(args[1]).toAbsolutePath().normalize();
             Path root = Path.of(System.getProperty("isolated.root"));
             require(report.startsWith(root) && report.getFileName().toString().endsWith(".json")
@@ -90,9 +96,9 @@ public final class Pf2eRehearsal {
         System.setOut(new PrintStream(OutputStream.nullOutputStream()));
         System.setErr(new PrintStream(OutputStream.nullOutputStream()));
         Thread.ofVirtual().start(() -> {
-            try { TimeUnit.NANOSECONDS.sleep(PROCESS_DEADLINE_NANOS - System.nanoTime()); }
+            try { TimeUnit.NANOSECONDS.sleep(processDeadline - System.nanoTime()); }
             catch (InterruptedException ignored) { return; }
-            var result = result("uncertain-timeout");
+            var result = ordinary ? ordinaryProgress("uncertain-timeout") : result("uncertain-timeout");
             if (stage.equals("static-library-preparation")) {
                 result.add("failure", preparationDiagnostic(lastPreparation, "process deadline exceeded"));
             }
@@ -104,11 +110,12 @@ public final class Pf2eRehearsal {
         try {
             JsonObject result = run(Path.of(args[0]));
             boolean written = writeReport(report, result);
-            // A controlled outbound rejection is a completed diagnostic, not readiness.
-            exit = written && result.get("outcome").getAsString().equals("controlled-rejection") ? 0 : 1;
+            String expected = ordinary ? "ordinary-complete" : "controlled-rejection";
+            exit = written && result.get("outcome").getAsString().equals(expected) ? 0 : 1;
         } catch (Throwable error) {
-            var failed = result("failed");
-            var diagnostic = failureDiagnostic(error, "none");
+            var failed = ordinary ? ordinaryProgress("failed") : result("failed");
+            var diagnostic = ordinary ? ordinaryFailureDiagnostic(error, ordinaryInitialization == null
+                    ? "none" : ordinaryInitialization.phase()) : failureDiagnostic(error, "none");
             if (stage.equals("static-library-preparation")) {
                 diagnostic.add("preparation", preparationDiagnostic(lastPreparation, "preparation exception"));
             }
@@ -123,7 +130,12 @@ public final class Pf2eRehearsal {
         require(path.toAbsolutePath().normalize().startsWith(Path.of(System.getProperty("isolated.root")))
                 && path.getFileName().toString().equals("pf2eTestCampaign.cmpgn"));
         CampaignPreflight.verify(path);
-        var client = new NativeFixtureClient();
+        var effects = ordinary ? new Pf2eEffects() : null;
+        var client = ordinary ? new NativeFixtureClient(effects) : new NativeFixtureClient();
+        if (ordinary) {
+            ordinaryEffects = effects;
+            ordinaryClient = client;
+        }
         stage = "passive-runtime";
         MapTool.initializeStageOne(client);
 
@@ -180,8 +192,8 @@ public final class Pf2eRehearsal {
         var parameters = new JsonObject();
         parameters.addProperty("namespace", NAMESPACE);
         parameters.addProperty("assetKey", ASSET);
-        long deadline = Math.min(System.nanoTime() + PREPARATION_WINDOW_NANOS,
-                PROCESS_DEADLINE_NANOS - CALLBACK_RESERVE_NANOS);
+        long deadline = Math.min(System.nanoTime() + TimeUnit.SECONDS.toNanos(ordinary ? 130 : 55),
+                processDeadline - TimeUnit.SECONDS.toNanos(ordinary ? 140 : 30));
         EventQueue.invokeAndWait(() -> {
             lastPreparation = readPreparationStatus(parameters, archive.length);
             NativeLibraryAssets.header(AssetTransferHeaderDto.newBuilder().setId(ASSET).setName("reviewed-addon")
@@ -199,7 +211,7 @@ public final class Pf2eRehearsal {
             String disposition = preparationDisposition(status, System.nanoTime() >= deadline);
             if (disposition.equals("ready")) break;
             if (!disposition.equals("waiting")) {
-                var failed = result(disposition);
+                var failed = ordinary ? ordinaryProgress(disposition) : result(disposition);
                 String reason = disposition.equals("preparation-timeout")
                         ? "preparation deadline exceeded" : "transfer did not reach verified readiness";
                 failed.add("failure", preparationDiagnostic(status, reason));
@@ -208,6 +220,8 @@ public final class Pf2eRehearsal {
             Thread.sleep(100);
             EventQueue.invokeAndWait(() -> lastPreparation = readPreparationStatus(parameters, archive.length));
         }
+
+        if (ordinary) return ordinaryInitialization(path, client, effects, persisted.campaign, parameters);
 
         stage = "ordinary-initialization";
         var existingButtons = new AtomicReference<ButtonInventory>();
@@ -272,6 +286,123 @@ public final class Pf2eRehearsal {
         } catch (Exception postcondition) {
             summary.add("postconditionFailure", failureDiagnostic(postcondition, initialization.phase()));
         }
+        return summary;
+    }
+
+    private static JsonObject ordinaryInitialization(Path path, NativeFixtureClient client, Pf2eEffects effects,
+                                                      Campaign campaign, JsonObject parameters) throws Exception {
+        stage = "ordinary-effects-baseline";
+        var baseline = settledData();
+        var grant = new AtomicReference<NativeExecution.Authorization>();
+        EventQueue.invokeAndWait(() -> {
+            require(client.attempts().isEmpty() && StageOne.failure.get() == null && client.getCampaign() == campaign);
+            var identity = new NativeAddOns.Reference(NAMESPACE, VERSION, ASSET);
+            require(NativeAddOns.isOnlyReference(identity));
+            var authorization = NativeExecution.authorize(client, parameters, Set.of(identity),
+                    NativeExecution.Scope.ORDINARY_ONLY);
+            grant.set(authorization);
+            effects.begin(baseline, campaign);
+            stage = "ordinary-initialization";
+            ordinaryInitialization = NativeExecution.initialize(authorization);
+        });
+        var initialization = ordinaryInitialization;
+        try {
+            initialization.await(120, TimeUnit.SECONDS);
+        } catch (TimeoutException error) {
+            var failed = ordinaryProgress("uncertain-timeout");
+            failed.add("failure", ordinaryFailureDiagnostic(error, initialization.phase()));
+            return failed;
+        } catch (ExecutionException error) {
+            var failed = ordinaryProgress("failed");
+            failed.add("failure", ordinaryFailureDiagnostic(error, initialization.phase()));
+            return failed;
+        }
+
+        stage = "ordinary-effects-verification";
+        // Only a native completion may reach verification. Drain queued work before
+        // sampling the actual in-memory store, never the original serialized input.
+        var after = settledData();
+        boolean flagFalse = initializedFlag();
+        var executionReady = new AtomicReference<Boolean>();
+        var observations = new AtomicReference<Integer>();
+        EventQueue.invokeAndWait(() -> {
+            executionReady.set(NativeExecution.executionReady(grant.get()));
+            observations.set(initialization.presentation().size());
+            require(ordinaryComplete(initialization.state(), initialization.phase(), initialization.nativeFinished(),
+                    initialization.uncertain(), executionReady.get(), flagFalse, StageOne.failure.get() == null,
+                    client.attempts().isEmpty(), expectedWithholding(initialization.dispatchAttempts()), observations.get()));
+            require(client.getCampaign() == campaign && NativeAddOns.isOnlyReference(
+                    new NativeAddOns.Reference(NAMESPACE, VERSION, ASSET)));
+            effects.verify(after, campaign);
+        });
+
+        var summary = ordinaryProgress("unexpected-result");
+        summary.addProperty("presentationObservations", observations.get());
+        summary.addProperty("nativeInitializationFlagFalse", flagFalse);
+        summary.addProperty("executionReady", executionReady.get());
+        require(summary.getAsJsonObject("effects").get("verified").getAsBoolean());
+        summary.addProperty("effectsVerified", true);
+        CampaignPreflight.verify(path);
+        summary.addProperty("campaignCopyUnchanged", true);
+
+        stage = "ordinary-cleanup";
+        EventQueue.invokeAndWait(NativeLibraryAssets::close);
+        NativeLibraryAssets.awaitVerificationCleanup();
+        client.close();
+        EventQueue.invokeAndWait(() -> {});
+        require(StageOne.failure.get() == null && client.attempts().isEmpty()
+                && expectedWithholding(initialization.dispatchAttempts()) && !client.getConnection().isAlive());
+        summary.addProperty("runtimeHealthy", true);
+        summary.addProperty("transportAlive", false);
+        summary.addProperty("outcome", "ordinary-complete");
+        summary.addProperty("stage", "complete");
+        return summary;
+    }
+
+    private static DataStoreDto settledData() throws Exception {
+        EventQueue.invokeAndWait(() -> {});
+        var first = new DataStoreManager().toDto().get(5, TimeUnit.SECONDS);
+        EventQueue.invokeAndWait(() -> {});
+        var second = new DataStoreManager().toDto().get(5, TimeUnit.SECONDS);
+        require(first.equals(second));
+        return second;
+    }
+
+    static boolean expectedWithholding(List<NativeDispatch.Attempt> dispatches) {
+        if (dispatches.size() != 1) return false;
+        var dispatch = dispatches.getFirst();
+        return dispatch.state() == NativeDispatch.State.WITHHELD && "execFunction".equals(dispatch.operation())
+                && "ca.pz2e.updateUI".equals(dispatch.name()) && dispatch.deferred()
+                && EXPECTED_PHASE.equals(dispatch.phase()) && dispatch.targets().equals(List.of("self"));
+    }
+
+    static boolean ordinaryComplete(NativeExecution.State state, String phase, boolean finished, boolean uncertain,
+                                    boolean executionReady, boolean flagFalse, boolean runtimeHealthy,
+                                    boolean noAttempts, boolean expectedWithholding, int observations) {
+        return state == NativeExecution.State.READY && "complete".equals(phase) && finished && !uncertain
+                && !executionReady && flagFalse && runtimeHealthy && noAttempts && expectedWithholding && observations == 0;
+    }
+
+    /** Aggregate only. This path is safe to use before cleanup, including when the EDT is blocked. */
+    private static JsonObject ordinaryProgress(String outcome) {
+        var summary = result(outcome);
+        summary.addProperty("mode", ORDINARY_MODE);
+        var initialization = ordinaryInitialization;
+        if (initialization != null) {
+            summary.addProperty("nativeState", initialization.state().name());
+            summary.addProperty("callbackPhase", safePhase(initialization.phase()));
+            summary.addProperty("nativeFinished", initialization.nativeFinished());
+            summary.addProperty("uncertain", initialization.uncertain() || outcome.equals("uncertain-timeout"));
+            var dispatches = initialization.dispatchAttempts();
+            summary.addProperty("dispatchAttempts", dispatches.size());
+            summary.addProperty("withheldUiDispatch", expectedWithholding(dispatches));
+        } else {
+            summary.addProperty("uncertain", outcome.equals("uncertain-timeout"));
+        }
+        var client = ordinaryClient;
+        if (client != null) summary.addProperty("fixtureAttempts", client.attempts().size());
+        var effects = ordinaryEffects;
+        if (effects != null) summary.add("effects", effects.summary());
         return summary;
     }
 
@@ -351,6 +482,21 @@ public final class Pf2eRehearsal {
             }
         }
         diagnostic.addProperty("firstApplicationFrame", "none");
+        return diagnostic;
+    }
+
+    static JsonObject ordinaryFailureDiagnostic(Throwable failure, String phase) {
+        var diagnostic = failureDiagnostic(failure, phase);
+        for (int depth = 0; depth < 16 && failure.getCause() != null; depth++) failure = failure.getCause();
+        for (var frame : failure.getStackTrace()) {
+            if (!frame.getClassName().startsWith("net.rptools.") || !safeSymbol(frame.getClassName())
+                    || !safeSymbol(frame.getMethodName())) continue;
+            if (frame.getClassName().equals(Pf2eRehearsal.class.getName()) && frame.getMethodName().equals("require"))
+                continue;
+            diagnostic.addProperty("firstApplicationFrame", frame.getClassName() + "#" + frame.getMethodName());
+            if (frame.getLineNumber() > 0) diagnostic.addProperty("firstApplicationLine", frame.getLineNumber());
+            break;
+        }
         return diagnostic;
     }
 
