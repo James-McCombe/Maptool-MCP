@@ -1,0 +1,72 @@
+# Separate from the client overlay. No host classes enter a normal native build.
+param(
+    [Parameter(Mandatory)] [string] $JavaHome,
+    [Parameter(Mandatory)] [string] $MapToolApp,
+    [Parameter(Mandatory)] [string] $UpstreamSource,
+    [switch] $Rehearsal
+)
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+$hostSource = Join-Path $PSScriptRoot 'src/isolatedHost'
+$patch = Join-Path $hostSource 'host.patch'
+$expected = 'E5A3D4914FF4395FAEFF085B58C8C7177CAA29AB1411A52AF89B119E872A88AF'
+if ($Rehearsal) {
+    # Use the existing passive adapter patch alone in a separate output directory.
+    $patch = Join-Path $PSScriptRoot 'native-stage-one.patch'
+    $UpstreamSource = Join-Path $UpstreamSource 'src/main/java'
+    $expected = 'E28B1274D3F550BEA7B5D1979FBB01DC1B1748C347B3438D66E6D49EAD7D49C3'
+}
+$jar = Join-Path $repo 'MapTool-1.18.9.jar'
+$java = (Resolve-Path -LiteralPath (Join-Path $JavaHome 'bin/java.exe')).Path
+$javac = (Resolve-Path -LiteralPath (Join-Path $JavaHome 'bin/javac.exe')).Path
+if ((Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash -ne
+        '23CAD5DC002750980ADB3398A77A5F3F71A4FEA4E6533E102D87C3A7CD1D12F9') {
+    throw 'Unexpected MapTool JAR'
+}
+$version = & $javac -version
+if ($LASTEXITCODE -ne 0 -or $version -notmatch '^javac 21(\.|$)') { throw 'Java 21 JDK required' }
+$buildPath = 'artifacts/isolated-host/' + [Guid]::NewGuid().ToString('N')
+$output = Join-Path $repo $buildPath
+$sources = Join-Path $output 'upstream'
+$classes = Join-Path $output 'classes'
+New-Item -ItemType Directory -Path $sources, $classes | Out-Null
+$hash = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
+try {
+    foreach ($header in (Get-Content -LiteralPath $patch | Where-Object { $_.StartsWith('--- a/') })) {
+        $relative = $header.Substring(6)
+        if ($relative -cnotmatch '^((clientserver/)?src/main/java/)?net/rptools/(\w+/)+\w+\.java$') {
+            throw 'Unexpected overlay path'
+        }
+        $target = Join-Path $sources $relative
+        New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
+        $content = [IO.File]::ReadAllText((Join-Path $UpstreamSource $relative)).Replace("`r`n", "`n")
+        $bytes = [Text.Encoding]::UTF8.GetBytes($content)
+        $hash.AppendData($bytes)
+        [IO.File]::WriteAllBytes($target, $bytes)
+    }
+    if ([BitConverter]::ToString($hash.GetHashAndReset()).Replace('-', '') -ne $expected) {
+        throw 'Overlay source does not match the pinned upstream revision'
+    }
+} finally { $hash.Dispose() }
+Push-Location $repo
+try {
+    & git apply --no-index "--directory=$buildPath/upstream" $patch
+    if ($LASTEXITCODE -ne 0) { throw 'Host overlay did not apply' }
+} finally { Pop-Location }
+$deps = Get-ChildItem -LiteralPath $MapToolApp -File -Filter '*.jar' |
+    Where-Object Name -ne 'MapTool.jar' | ForEach-Object FullName
+$classpath = (@($classes, $jar) + @($deps)) -join ';'
+$roots = @($sources, (Join-Path $hostSource 'java'))
+if ($Rehearsal) {
+    $roots += @('src/main/java','src/test/java','src/isolatedRehearsal/java') |
+        ForEach-Object { Join-Path $PSScriptRoot $_ }
+}
+$files = Get-ChildItem -LiteralPath $roots -Recurse -Filter '*.java' |
+    Where-Object { !$Rehearsal -or $_.Name -cne 'IsolatedHost.java' } | ForEach-Object FullName
+# The native classpath and full source paths together exceed Windows' command limit.
+$sourceList = Join-Path $output 'sources.args'
+$quoted = $files | ForEach-Object { '"' + $_.Replace('\', '/') + '"' }
+[IO.File]::WriteAllLines($sourceList, [string[]]$quoted, [Text.UTF8Encoding]::new($false))
+& $javac '-proc:none' '-encoding' 'UTF-8' '-cp' $classpath '-d' $classes "@$sourceList"
+if ($LASTEXITCODE -ne 0) { throw 'Isolated host compilation failed' }
+[pscustomobject]@{ JavaExe = $java; ClassPath = $classpath }

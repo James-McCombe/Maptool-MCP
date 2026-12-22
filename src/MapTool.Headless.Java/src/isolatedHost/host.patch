@@ -1,0 +1,472 @@
+--- a/src/main/java/net/rptools/maptool/client/MapTool.java
++++ b/src/main/java/net/rptools/maptool/client/MapTool.java
+@@ -254,8 +254,7 @@
+   public static void showMessage(
+       String message, String titleKey, int messageType, Object... params) {
+     String title = I18N.getText(titleKey, params);
+-    JOptionPane.showMessageDialog(
+-        clientFrame, "<html>" + I18N.getText(message, params), title, messageType);
++    net.rptools.maptool.isolatedhost.IsolatedHost.abort("unexpected application message", new Exception());
+   }
+ 
+   /**
+@@ -277,7 +276,7 @@
+       Object[] messages, String titleKey, int messageType, Object... params) {
+     String title = I18N.getText(titleKey, params);
+     JList list = new JList(messages);
+-    JOptionPane.showMessageDialog(clientFrame, list, title, messageType);
++    net.rptools.maptool.isolatedhost.IsolatedHost.abort("unexpected application message", new Exception());
+   }
+ 
+   /**
+@@ -317,10 +316,12 @@
+   public static void showError(String msgKey, Throwable t) {
++    net.rptools.maptool.isolatedhost.IsolatedHost.applicationMessage(msgKey, t);
+     String msg = generateMessage(msgKey, t);
+     log.error(I18N.getText(msgKey), t);
+     showMessage(msg, "msg.title.messageDialogError", JOptionPane.ERROR_MESSAGE);
+   }
+ 
+   public static void showError(String msgKey, Throwable t, Object... params) {
++    net.rptools.maptool.isolatedhost.IsolatedHost.applicationMessage(msgKey, t);
+     String msg = generateMessage(msgKey, t, params);
+     log.error(I18N.getText(msgKey, params), t);
+     showMessage(msg, "msg.title.messageDialogError", JOptionPane.ERROR_MESSAGE);
+@@ -350,4 +351,5 @@
+   public static void showWarning(String msgKey, Throwable t) {
++    net.rptools.maptool.isolatedhost.IsolatedHost.applicationMessage(msgKey, t);
+     String msg = generateMessage(msgKey, t);
+     log.warn(msgKey, t);
+     showMessage(msg, "msg.title.messageDialogWarning", JOptionPane.WARNING_MESSAGE);
+@@ -407,7 +409,8 @@
+   public static int confirmImpl(String title, int buttons, String message, Object... params) {
+     String msg = I18N.getText(message, params);
+     log.debug(message);
+-    return JOptionPane.showConfirmDialog(clientFrame, msg, title, buttons);
++    net.rptools.maptool.isolatedhost.IsolatedHost.abort("unexpected application confirmation");
++    return JOptionPane.CANCEL_OPTION;
+   }
+ 
+   /**
+@@ -1315,33 +1315,7 @@
+   }
+ 
+   private static void postInitialize() {
+-    // Check to see if there is an autosave file from MT crashing
+-    boolean recover = getAutoSaveManager().check();
+-
+-    if (!recover) {
+-      File campaignFile;
+-      // if not loading auto-save, load campaign from command-line arguments
+-      if (!loadCampaignOnStartPath.isEmpty()) {
+-        campaignFile = new File(loadCampaignOnStartPath);
+-        if (campaignFile.exists()) {
+-          AppActions.loadCampaign(campaignFile);
+-        }
+-      }
+-      // alternately load MRU campaign if preference set
+-      else if (AppPreferences.loadMruCampaignAtStart.get()) {
+-        try {
+-          campaignFile = AppStatePersisted.getMruCampaigns().getFirst();
+-          if (campaignFile.exists()) {
+-            AppActions.loadCampaign(campaignFile);
+-          }
+-        } catch (NoSuchElementException nse) {
+-          log.info("MRU Campaign not loaded. List is empty.");
+-        }
+-      }
+-    }
+-
+-    // fire up autosaves
+-    getAutoSaveManager().start();
++    net.rptools.maptool.isolatedhost.IsolatedHost.openCampaign();
+ 
+     // Jamz: After preferences are loaded, Asset Tree and ImagePanel are out of sync,
+     // so after frame is all done loading we sync them back up.
+@@ -1544,20 +1518,6 @@
+       vendor = MapTool.class.getPackage().getImplementationVendor().trim();
+       log.info("getting MapTool vendor from manifest:  " + vendor);
+     }
+-
+-    // Initialize Sentry.io logging
+-    Sentry.init(
+-        options -> {
+-          options.setEnableExternalConfiguration(true);
+-          options.addEventProcessor(
+-              new EventProcessor() {
+-                @Override
+-                public SentryEvent process(@Nonnull SentryEvent event, @Nullable Hint hint) {
+-                  event.setRelease(getVersion());
+-                  return event;
+-                }
+-              });
+-        });
+ 
+     // Jamz: Overwrite version for testing if passed as command line argument using -v or
+     // -version
+@@ -1638,10 +1598,6 @@
+     }
+ 
+     // Set MapTool version
+-    Sentry.setTag("os", System.getProperty("os.name"));
+-    Sentry.setTag("version", MapTool.getVersion());
+-    Sentry.setTag("versionImplementation", versionImplementation);
+-    Sentry.setTag("versionOverride", versionOverride);
+ 
+     if (listMacros) {
+       StringBuilder logOutput = new StringBuilder();
+@@ -1661,7 +1617,7 @@
+     initJavaFX();
+ 
+     final SplashScreen splash = new SplashScreen(getVersion());
+-    splash.setVisible(true);
++    // Keep the disposable desktop splash hidden.
+ 
+     try {
+       ThemeSupport.loadTheme();
+@@ -1768,7 +1724,10 @@
+ 
+           EventQueue.invokeLater(
+               () -> {
+-                clientFrame.setVisible(true);
++                // Maintain the desktop frame object for native renderer and UI APIs,
++                // without exposing interactive controls to the user.
++                clientFrame.setEnabled(false);
++                clientFrame.setVisible(false);
+                 splash.setVisible(false);
+                 splash.dispose();
+                 EventQueue.invokeLater(MapTool::postInitialize);
+--- a/src/main/java/net/rptools/maptool/client/AppActions.java
++++ b/src/main/java/net/rptools/maptool/client/AppActions.java
+@@ -2269,6 +2269,7 @@
+   }
+ 
+   public static void loadCampaign(final File campaignFile) {
++    net.rptools.maptool.isolatedhost.IsolatedHost.requireFileLoad(campaignFile);
+ 
+     // By default all SwingWorkers run sequentially off the AWT event thread
+     // Until we reconfigure that (load/save is really not something that's
+@@ -2318,10 +2319,6 @@
+       publish(I18N.getText("msg.info.campaignLoading"));
+ 
+       try {
+-        // Before we do anything, let's back it up
+-        if (MapTool.getBackupManager() != null) {
+-          MapTool.getBackupManager().backup(campaignFile);
+-        }
+         // Load
+         return PersistenceUtil.loadCampaign(campaignFile);
+       } finally {
+@@ -2364,8 +2361,10 @@
+         // UI related stuff
+         MapTool.getFrame().getCommandPanel().clearAllIdentities();
+         MapTool.getFrame().resetPanels();
++        net.rptools.maptool.isolatedhost.IsolatedHost.campaignLoaded();
+ 
+       } catch (Throwable t) {
++        net.rptools.maptool.isolatedhost.IsolatedHost.abort("native campaign load failed", t);
+         if (t.getCause() instanceof AppState.FailedToAcquireLockException) {
+           MapTool.showError("msg.error.failedLoadCampaignLock");
+         } else {
+--- a/src/main/java/net/rptools/maptool/util/PersistenceUtil.java
++++ b/src/main/java/net/rptools/maptool/util/PersistenceUtil.java
+@@ -361,6 +361,7 @@
+    * @throws IOException If an I/O error occurs during the save process.
+    */
+   public static void saveCampaign(Campaign campaign, File campaignFile) throws IOException {
++    net.rptools.maptool.isolatedhost.IsolatedHost.abort("campaign saving is disabled");
+     CodeTimer.using(
+         "CampaignSave",
+         saveTimer -> {
+@@ -549,6 +550,9 @@
+       }
+ 
+       if (persistedCampaign != null) {
++        if (!persistedCampaign.campaign.getRemoteRepositoryList().isEmpty()) {
++          net.rptools.maptool.isolatedhost.IsolatedHost.abort("campaign specifies remote asset repositories");
++        }
+         // Now load up any images that we need
+         // Note that the values are all placeholders
+         Set<MD5Key> allAssetIds = persistedCampaign.assetMap.keySet();
+@@ -825,6 +829,10 @@
+             new InputStreamReader(packedFile.getFileAsInputStream(DROP_IN_LIBRARY_LIST_FILE)),
+             builder);
+     var listDto = builder.build();
++    // Validate every library flag before registration can run ordinary callbacks.
++    for (var library : listDto.getLibrariesList()) {
++      net.rptools.maptool.isolatedhost.IsolatedHost.requireInitialized(library.getDetails().getNamespace());
++    }
+ 
+     for (var library : listDto.getLibrariesList()) {
+       String libraryData = DROP_IN_LIBRARY_ASSET_DIR + library.getMd5Hash();
+--- a/src/main/java/net/rptools/maptool/model/AssetManager.java
++++ b/src/main/java/net/rptools/maptool/model/AssetManager.java
+@@ -122,6 +122,9 @@
+   public static void updateRepositoryList() {
+     List<String> invalidRepos = new ArrayList<>();
+     assetLoader.removeAllRepositories();
++    if (!MapTool.getCampaign().getRemoteRepositoryList().isEmpty()) {
++      net.rptools.maptool.isolatedhost.IsolatedHost.abort("campaign specifies remote asset repositories");
++    }
+     for (String repo : MapTool.getCampaign().getRemoteRepositoryList()) {
+       if (!assetLoader.addRepository(repo)) {
+         invalidRepos.add(repo);
+--- a/src/main/java/net/rptools/maptool/model/library/addon/AddOnLibrary.java
++++ b/src/main/java/net/rptools/maptool/model/library/addon/AddOnLibrary.java
+@@ -595,6 +595,8 @@
+ 
+   /** Run first time initialization of the add-on library. */
+   void initialize() {
++    net.rptools.maptool.isolatedhost.IsolatedHost.requireInitialized(namespace);
++    net.rptools.maptool.isolatedhost.IsolatedHost.callbackScheduled();
+     registerSheets();
+     getLibraryData()
+         .thenAccept(
+@@ -613,14 +615,7 @@
+                                   // Then create a new JavaScript context for the add-on library
+                                   JSScriptEngine.registerAddOnContext(jsContextName);
+                                   if (needInit) {
+-                                    if (jsEventNameMap.containsKey(FIRST_INIT_EVENT)) {
+-                                      runJS(jsEventNameMap.get(FIRST_INIT_EVENT));
+-                                    }
+-                                    if (mtScriptEventNameMap.containsKey(FIRST_INIT_EVENT)) {
+-                                      callMTSFunction(mtScriptEventNameMap.get(FIRST_INIT_EVENT))
+-                                          .join();
+-                                    }
+-                                    data.setNeedsToBeInitialized(false).join();
++                                    net.rptools.maptool.isolatedhost.IsolatedHost.abort("first initialization is disabled");
+                                   }
+                                   if (jsEventNameMap.containsKey(INIT_EVENT)) {
+                                     runJS(jsEventNameMap.get(INIT_EVENT));
+@@ -628,7 +623,7 @@
+                                   if (mtScriptEventNameMap.containsKey(INIT_EVENT)) {
+                                     callMTSFunction(mtScriptEventNameMap.get(INIT_EVENT)).join();
+                                   }
+-                                });
++                                }).whenComplete((ignored, error) -> net.rptools.maptool.isolatedhost.IsolatedHost.callbackFinished(error));
+                       });
+             })
+         .join();
+@@ -663,13 +658,15 @@
+         throw new CompletionException(e);
+       }
+     } else {
++      net.rptools.maptool.isolatedhost.IsolatedHost.callbackScheduled();
+       SwingUtilities.invokeLater(
+           () -> {
+             var resolver = new MapToolVariableResolver(null);
+             try {
+               MapTool.getParser().runMacro(resolver, null, name + "@lib:" + namespace, "");
+-            } catch (ParserException e) {
+-              throw new CompletionException(e);
++              net.rptools.maptool.isolatedhost.IsolatedHost.callbackFinished(null);
++            } catch (Throwable error) {
++              net.rptools.maptool.isolatedhost.IsolatedHost.callbackFinished(error);
+             }
+           });
+     }
+--- a/src/main/java/net/rptools/maptool/client/ServerCommandClientImpl.java
++++ b/src/main/java/net/rptools/maptool/client/ServerCommandClientImpl.java
+@@ -332,29 +332,12 @@
+ 
+   @Override
+   public void execFunction(String target, String source, String functionName, List<Object> args) {
+-    // Execute locally right away
+-    ExecFunction.receiveExecFunction(target, source, functionName, args);
+-
+-    if (ExecFunction.isMessageGlobal(target, source)) {
+-      var msg =
+-          ExecFunctionMsg.newBuilder()
+-              .setTarget(target)
+-              .setSource(source)
+-              .setFunctionName(functionName)
+-              .addAllArgument(Mapper.mapToScriptTypeDto(args));
+-
+-      makeServerCall(Message.newBuilder().setExecFunctionMsg(msg).build());
+-    }
++    net.rptools.maptool.isolatedhost.IsolatedHost.blockedPeer("outboundExecFunction");
+   }
+ 
+   @Override
+   public void execLink(String link, String target, String source) {
+-    MacroLinkFunction.receiveExecLink(link, target, source); // receive locally right away
+-
+-    if (ExecFunction.isMessageGlobal(target, source)) {
+-      var msg = ExecLinkMsg.newBuilder().setTarget(target).setSource(source).setLink(link);
+-      makeServerCall(Message.newBuilder().setExecLinkMsg(msg).build());
+-    }
++    net.rptools.maptool.isolatedhost.IsolatedHost.blockedPeer("outboundExecLink");
+   }
+ 
+   public void showPointer(String player, Pointer pointer) {
+--- a/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java
++++ b/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java
+@@ -70,6 +70,14 @@
+     try {
+       var msg = Message.parseFrom(message);
+       var msgType = msg.getMessageTypeCase();
++      if (msgType == Message.MessageTypeCase.EXEC_LINK_MSG || msgType == Message.MessageTypeCase.EXEC_FUNCTION_MSG) {
++        net.rptools.maptool.isolatedhost.IsolatedHost.blockedPeer("serverInbound");
++        return;
++      }
++      // The isolated host never authenticates remote clients.
++      if (!"local-server".equals(id)) {
++        net.rptools.maptool.isolatedhost.IsolatedHost.abort("unexpected nonlocal protocol message");
++      }
+ 
+       log.debug("from " + id + " got: " + msgType);
+ 
+--- a/src/main/java/net/rptools/maptool/client/ClientMessageHandler.java
++++ b/src/main/java/net/rptools/maptool/client/ClientMessageHandler.java
+@@ -101,6 +101,10 @@
+     try {
+       var msg = Message.parseFrom(message);
+       var msgType = msg.getMessageTypeCase();
++      if (msgType == Message.MessageTypeCase.EXEC_LINK_MSG || msgType == Message.MessageTypeCase.EXEC_FUNCTION_MSG) {
++        net.rptools.maptool.isolatedhost.IsolatedHost.blockedPeer("clientInbound");
++        return;
++      }
+       log.debug("{} got: {}", id, msgType);
+ 
+       switch (msgType) {
+--- a/src/main/java/net/rptools/maptool/server/MapToolServer.java
++++ b/src/main/java/net/rptools/maptool/server/MapToolServer.java
+@@ -225,22 +225,8 @@
+   }
+ 
+   private void connectionAdded(Connection conn) {
+-    var handshake =
+-        new ServerHandshake(
+-            this, conn, playerDatabase, config != null && config.getUseEasyConnect());
+-
+-    handshake.whenComplete(
+-        (player, error) -> {
+-          if (error != null) {
+-            log.error("Client closing: bad handshake", error);
+-            releaseClientConnection(conn);
+-          } else {
+-            log.debug("About to add new client");
+-            addRemoteConnection(conn, player);
+-          }
+-        });
+-    // Make sure the client is allowed
+-    handshake.startHandshake();
++    conn.close();
++    net.rptools.maptool.isolatedhost.IsolatedHost.rejectRemoteConnection();
+   }
+ 
+   private void installConnection(Connection conn, Player player) {
+--- a/clientserver/src/main/java/net/rptools/clientserver/simple/server/SocketServer.java
++++ b/clientserver/src/main/java/net/rptools/clientserver/simple/server/SocketServer.java
+@@ -38,7 +38,8 @@
+ 
+   @Override
+   public void start() throws IOException {
+-    var serverSocket = new ServerSocket(port);
++    if (port != 0) throw new IOException("Isolated host must use an ephemeral port");
++    var serverSocket = net.rptools.maptool.headless.IsolatedNetworkGuard.openHostSocket();
+     if (serverSocket.getLocalPort() == -1) {
+       throw new AssertionError("Socket not bound yet");
+     }
+--- a/src/main/java/net/rptools/maptool/client/swing/MapToolEventQueue.java
++++ b/src/main/java/net/rptools/maptool/client/swing/MapToolEventQueue.java
+@@ -51,6 +51,12 @@
+ 
+   @Override
+   protected void dispatchEvent(AWTEvent event) {
++    // Native interpreter and programmatic UI work can still use InvocationEvent.
++    // The isolated desktop is never an interactive campaign control surface.
++    if (event instanceof java.awt.event.InputEvent
++        || event.getID() == java.awt.event.WindowEvent.WINDOW_CLOSING) {
++      return;
++    }
+     try {
+       if (event instanceof MouseWheelEvent) {
+         MouseWheelEvent mwe = (MouseWheelEvent) event;
+@@ -62,6 +68,7 @@
+       }
+       super.dispatchEvent(event);
+     } catch (StackOverflowError soe) {
++      net.rptools.maptool.isolatedhost.IsolatedHost.abort("desktop event stack overflow", soe);
+       log.error(soe, soe);
+       JideOptionPane optionPane = getOptionPane();
+       optionPane.setTitle(I18N.getString("MapToolEventQueue.stackOverflow.title")); // $NON-NLS-1$
+@@ -73,6 +80,7 @@
+       displayPopup();
+       reportToSentryIO(soe);
+     } catch (Throwable t) {
++      net.rptools.maptool.isolatedhost.IsolatedHost.abort("desktop event exception", t);
+       log.error(t, t);
+       JideOptionPane optionPane = getOptionPane();
+       optionPane.setTitle(I18N.getString("MapToolEventQueue.unexpectedError")); // $NON-NLS-1$
+--- a/src/main/java/net/rptools/maptool/client/functions/ExecFunction.java
++++ b/src/main/java/net/rptools/maptool/client/functions/ExecFunction.java
+@@ -115,11 +115,7 @@
+    */
+   private static void sendExecFunction(
+       final String execName, List<Object> execArgs, boolean defer, Collection<String> targets) {
+-    if (defer) {
+-      EventQueue.invokeLater(() -> sendExecFunction(execName, execArgs, targets));
+-    } else {
+-      sendExecFunction(execName, execArgs, targets);
+-    }
++    net.rptools.maptool.isolatedhost.IsolatedHost.blockExecFunction(execName, execArgs, defer, targets);
+   }
+ 
+   /**
+--- a/src/main/java/net/rptools/maptool/util/EventMacroUtil.java
++++ b/src/main/java/net/rptools/maptool/util/EventMacroUtil.java
+@@ -194,6 +194,7 @@
+                               "library.error.noEventHandler", eventName, libraryNamespace)));
+       String macroTarget = eventTarget + "@lib:" + libraryNamespace;
+ 
++      net.rptools.maptool.isolatedhost.IsolatedHost.blockedGameplay();
+       String resultVal =
+           MapTool.getParser().runMacro(newResolver, tokenInContext, macroTarget, args, false);
+       if (!suppressChatOutput && resultVal != null && !resultVal.equals("")) {
+@@ -258,6 +259,10 @@
+       Map<String, Object> varsToSet,
+       boolean suppressChatOutput) {
+ 
++    if (!macroTarget.toLowerCase(java.util.Locale.ROOT).startsWith("oncampaignload@")) {
++      net.rptools.maptool.isolatedhost.IsolatedHost.blockedGameplay();
++    }
++    net.rptools.maptool.isolatedhost.IsolatedHost.callbackScheduled();
+     if (varsToSet == null) {
+       varsToSet = Collections.emptyMap();
+     }
+@@ -278,15 +283,17 @@
+                 TextMessage.Channel.SAY, null, MapTool.getPlayer().getName(), resultVal, null));
+       }
+     } catch (AbortFunctionException afe) {
+-      // Do nothing
++      net.rptools.maptool.isolatedhost.IsolatedHost.abort("campaign-load callback aborted", afe);
+     } catch (AssertFunctionException e) {
+-      MapTool.addLocalMessage(e.getMessage());
++      net.rptools.maptool.isolatedhost.IsolatedHost.abort("campaign-load callback assertion failed", e);
+     } catch (ParserException e) {
++      net.rptools.maptool.isolatedhost.IsolatedHost.abort("campaign-load callback failed", e);
+       MapTool.addLocalMessage(
+           "Event continuing after error running " + macroTarget + ": " + e.getMessage());
+       LOGGER.debug("error running {}: {}", macroTarget, e.getMessage(), e);
+     } finally {
+       MapTool.getParser().exitContext();
++      net.rptools.maptool.isolatedhost.IsolatedHost.callbackFinished(null);
+     }
+     return newResolver;
+   }
+--- a/src/main/java/net/rptools/maptool/client/functions/MacroLinkFunction.java
++++ b/src/main/java/net/rptools/maptool/client/functions/MacroLinkFunction.java
+@@ -189,11 +189,7 @@
+    * @param targets the list of targets
+    */
+   private static void sendExecLink(final String link, boolean defer, Collection<String> targets) {
+-    if (defer) {
+-      EventQueue.invokeLater(() -> sendExecLink(link, targets));
+-    } else {
+-      sendExecLink(link, targets);
+-    }
++    net.rptools.maptool.isolatedhost.IsolatedHost.blockedPeer("outboundExecLink");
+   }
+ 
+   /**

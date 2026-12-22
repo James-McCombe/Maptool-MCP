@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package net.rptools.maptool.headless;
+
+import com.google.gson.JsonObject;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.util.JsonFormat;
+import java.awt.EventQueue;
+import java.awt.GraphicsEnvironment;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
+import net.rptools.lib.io.PackedFile;
+import net.rptools.maptool.client.MapTool;
+import net.rptools.maptool.model.Campaign;
+import net.rptools.maptool.model.MacroButtonProperties;
+import net.rptools.maptool.model.gamedata.DataStoreManager;
+import net.rptools.maptool.model.gamedata.data.DataType;
+import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
+import net.rptools.maptool.model.gamedata.proto.GameDataValueDto;
+import net.rptools.maptool.model.library.proto.AddOnLibraryListDto;
+import net.rptools.maptool.model.player.Player;
+import net.rptools.maptool.server.proto.AssetChunkDto;
+import net.rptools.maptool.server.proto.AssetTransferHeaderDto;
+import net.rptools.maptool.server.proto.ConnectionSuccessfulMsg;
+import net.rptools.maptool.server.proto.MacroButtonPropertiesDto;
+import net.rptools.maptool.util.PersistenceUtil;
+
+/** One-process offline rehearsal using only the original reviewed PF2e campaign bytes. */
+public final class Pf2eRehearsal {
+    private static final long PROCESS_DEADLINE_NANOS = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
+    private static final long PREPARATION_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(55);
+    private static final long CALLBACK_RESERVE_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final String NAMESPACE = "ca.pz2e";
+    private static final String VERSION = "0.16.0";
+    private static final String ASSET = "c6708ef88cbd167a4f45a29d880d75b4";
+    private static final String DATA_TYPE = "addon:";
+    private static final String FLAG = "internal:needsInit";
+    private static final String EXPECTED_PROPERTY = "image_dict";
+    private static final String EXPECTED_PHASE = "onInit MTScript";
+    private static final String EXPECTED_REJECTION = "Fixture outbound command rejected: updateData";
+    private static final Set<String> SAFE_PHASES = Set.of("prepared", "ordinary initialization preflight",
+            "register", "sheets", "data namespace lookup", "data namespace", "create data namespace",
+            "data initial flag", "data flag", "create data flag", "needs initialization",
+            "first initialization required", "JavaScript context", "first initialization flag",
+            "onFirstInit JavaScript", "onFirstInit MTScript", "onInit JavaScript", EXPECTED_PHASE,
+            "registration event", "complete");
+    private static final Set<String> SAFE_OPERATIONS = Set.of("updateData", "updateDataNamespace",
+            "removeData", "removeDataNamespace", "execFunction", "execLink", "message", "putAsset");
+    private static final Set<String> PREPARATION_STATES = Set.of("not-started", "requested", "receiving",
+            "verifying", "ready", "failed", "cancelled", "expired");
+    private static final Set<String> PREPARATION_REASONS = Set.of("", "timeout", "request failed",
+            "invalid asset header", "invalid asset chunk", "asset storage unavailable", "server asset unavailable",
+            "asset or archive verification failed", "cancelled", "advertised identity changed",
+            "advertised identity changed or session closed");
+    private static volatile String stage = "guard";
+    private static volatile PreparationStatus lastPreparation = new PreparationStatus("not-started", "", false, false);
+    private static boolean reportWritten;
+
+    private Pf2eRehearsal() {}
+
+    public static void main(String[] args) {
+        Path report;
+        try {
+            IsolatedNetworkGuard.requireMode("offline");
+            require(args.length == 2 && GraphicsEnvironment.isHeadless()
+                    && Boolean.getBoolean("maptool.stageOne"));
+            report = Path.of(args[1]).toAbsolutePath().normalize();
+            Path root = Path.of(System.getProperty("isolated.root"));
+            require(report.startsWith(root) && report.getFileName().toString().endsWith(".json")
+                    && !Files.exists(report));
+        } catch (Throwable error) {
+            System.exit(1);
+            return;
+        }
+
+        // Native parser/library diagnostic output can contain source, values and identifiers.
+        // The only retained output of this rehearsal is the bounded JSON report below.
+        System.setOut(new PrintStream(OutputStream.nullOutputStream()));
+        System.setErr(new PrintStream(OutputStream.nullOutputStream()));
+        Thread.ofVirtual().start(() -> {
+            try { TimeUnit.NANOSECONDS.sleep(PROCESS_DEADLINE_NANOS - System.nanoTime()); }
+            catch (InterruptedException ignored) { return; }
+            var result = result("uncertain-timeout");
+            if (stage.equals("static-library-preparation")) {
+                result.add("failure", preparationDiagnostic(lastPreparation, "process deadline exceeded"));
+            }
+            writeReport(report, result);
+            Runtime.getRuntime().halt(2);
+        });
+
+        int exit = 1;
+        try {
+            JsonObject result = run(Path.of(args[0]));
+            boolean written = writeReport(report, result);
+            // A controlled outbound rejection is a completed diagnostic, not readiness.
+            exit = written && result.get("outcome").getAsString().equals("controlled-rejection") ? 0 : 1;
+        } catch (Throwable error) {
+            var failed = result("failed");
+            var diagnostic = failureDiagnostic(error, "none");
+            if (stage.equals("static-library-preparation")) {
+                diagnostic.add("preparation", preparationDiagnostic(lastPreparation, "preparation exception"));
+            }
+            failed.add("failure", diagnostic);
+            writeReport(report, failed);
+        }
+        System.exit(exit);
+    }
+
+    private static JsonObject run(Path path) throws Exception {
+        stage = "archive-preflight";
+        require(path.toAbsolutePath().normalize().startsWith(Path.of(System.getProperty("isolated.root")))
+                && path.getFileName().toString().equals("pf2eTestCampaign.cmpgn"));
+        CampaignPreflight.verify(path);
+        var client = new NativeFixtureClient();
+        stage = "passive-runtime";
+        MapTool.initializeStageOne(client);
+
+        // Do not use PersistenceUtil.loadCampaign: it imports and registers native add-ons.
+        stage = "packed-campaign-read";
+        PersistenceUtil.PersistedCampaign persisted;
+        DataStoreDto data;
+        AddOnLibraryListDto manifest;
+        byte[] archive;
+        try (var packed = new PackedFile(path.toFile())) {
+            var version = packed.getProperty(PersistenceUtil.PROP_CAMPAIGN_VERSION);
+            require("1.15.0".equals(version)); // Pinned current format, requires no migration.
+            persisted = (PersistenceUtil.PersistedCampaign) packed.getContent((String) version);
+            require(persisted != null && persisted.campaign != null);
+            var dataBuilder = DataStoreDto.newBuilder();
+            try (var input = new InputStreamReader(packed.getFileAsInputStream("data/game-data.json"),
+                    StandardCharsets.UTF_8)) {
+                JsonFormat.parser().merge(input, dataBuilder);
+            }
+            data = dataBuilder.build();
+            var manifestBuilder = AddOnLibraryListDto.newBuilder();
+            try (var input = new InputStreamReader(packed.getFileAsInputStream("libraries/libraries.json"),
+                    StandardCharsets.UTF_8)) {
+                JsonFormat.parser().merge(input, manifestBuilder);
+            }
+            manifest = manifestBuilder.build();
+            try (var input = packed.getFileAsInputStream("libraries/assets/" + ASSET)) {
+                archive = input.readAllBytes();
+            }
+        }
+        require(manifest.getLibrariesCount() == 1 && manifest.getLibraries(0).getMd5Hash().equals(ASSET)
+                && manifest.getLibraries(0).getDetails().getNamespace().equals(NAMESPACE)
+                && manifest.getLibraries(0).getDetails().getVersion().equals(VERSION));
+        CampaignPreflight.verify(path);
+
+        stage = "passive-campaign-install";
+        EventQueue.invokeAndWait(() -> {
+            client.getPlayer().setRole(Player.Role.GM);
+            client.setCampaign(persisted.campaign);
+            StageOne.campaignReceived();
+            NativeAdapter.selection.reconcile(client);
+            if (persisted.currentZoneId != null) {
+                var current = persisted.campaign.getZone(persisted.currentZoneId);
+                if (current != null) NativeAdapter.selection.switchTo(current);
+            }
+        });
+        NativeGameData.receiveHandshake(ConnectionSuccessfulMsg.newBuilder().setGameDataDto(data).build());
+        NativeAddOns.receiveHandshake(manifest);
+        EventQueue.invokeAndWait(() -> {});
+        require(NativeGameData.status().equals("ready") && initializedFlag() && client.attempts().isEmpty()
+                && StageOne.failure.get() == null);
+
+        stage = "static-library-preparation";
+        var parameters = new JsonObject();
+        parameters.addProperty("namespace", NAMESPACE);
+        parameters.addProperty("assetKey", ASSET);
+        long deadline = Math.min(System.nanoTime() + PREPARATION_WINDOW_NANOS,
+                PROCESS_DEADLINE_NANOS - CALLBACK_RESERVE_NANOS);
+        EventQueue.invokeAndWait(() -> {
+            lastPreparation = readPreparationStatus(parameters, archive.length);
+            NativeLibraryAssets.header(AssetTransferHeaderDto.newBuilder().setId(ASSET).setName("reviewed-addon")
+                    .setSize(archive.length).build());
+            lastPreparation = readPreparationStatus(parameters, archive.length);
+            if (!lastPreparation.state().equals("receiving")) return;
+            NativeLibraryAssets.chunk(AssetChunkDto.newBuilder().setId(ASSET)
+                    .setData(ByteString.copyFrom(archive)).build());
+            lastPreparation = readPreparationStatus(parameters, archive.length);
+        });
+        // Static verification is followed by native import, including a TikaConfig and media-type
+        // detection for every add-on asset. Allow bounded time for a real, larger archive.
+        for (;;) {
+            var status = lastPreparation;
+            String disposition = preparationDisposition(status, System.nanoTime() >= deadline);
+            if (disposition.equals("ready")) break;
+            if (!disposition.equals("waiting")) {
+                var failed = result(disposition);
+                String reason = disposition.equals("preparation-timeout")
+                        ? "preparation deadline exceeded" : "transfer did not reach verified readiness";
+                failed.add("failure", preparationDiagnostic(status, reason));
+                return failed;
+            }
+            Thread.sleep(100);
+            EventQueue.invokeAndWait(() -> lastPreparation = readPreparationStatus(parameters, archive.length));
+        }
+
+        stage = "ordinary-initialization";
+        var existingButtons = new AtomicReference<ButtonInventory>();
+        var nativeResult = new AtomicReference<NativeExecution.Initialization>();
+        EventQueue.invokeAndWait(() -> {
+            existingButtons.set(buttonInventory(persisted.campaign));
+            var identity = new NativeAddOns.Reference(NAMESPACE, VERSION, ASSET);
+            var authorization = NativeExecution.authorize(client, parameters, Set.of(identity),
+                    NativeExecution.Scope.ORDINARY_ONLY);
+            nativeResult.set(NativeExecution.initialize(authorization));
+        });
+        var initialization = nativeResult.get();
+        ExecutionException failure = null;
+        try { initialization.await(30, TimeUnit.SECONDS); }
+        catch (ExecutionException rejected) { failure = rejected; }
+        catch (TimeoutException timeout) {
+            var summary = result("uncertain-timeout");
+            var attempts = client.attempts();
+            summary.addProperty("fixtureAttempts", attempts.size());
+            summary.addProperty("firstCommand", attempts.isEmpty() ? "none" : safeOperation(attempts.getFirst().operation()));
+            summary.addProperty("nativeFinished", initialization.nativeFinished());
+            summary.addProperty("uncertain", true);
+            summary.add("failure", failureDiagnostic(timeout, initialization.phase()));
+            return summary;
+        }
+        stage = "post-rejection-read";
+        // Drain previously queued events before observing the rejected native operation.
+        EventQueue.invokeAndWait(() -> {});
+        var attempts = client.attempts();
+        var dispatches = initialization.dispatchAttempts();
+        var summary = result("unexpected-result");
+        summary.addProperty("callbackPhase", safePhase(initialization.phase()));
+        summary.addProperty("nativeState", initialization.state().name());
+        summary.addProperty("nativeFinished", initialization.nativeFinished());
+        summary.addProperty("uncertain", initialization.uncertain());
+        summary.addProperty("fixtureAttempts", attempts.size());
+        summary.addProperty("dispatchAttempts", dispatches.size());
+        summary.addProperty("firstCommand", attempts.isEmpty() ? "none" : safeOperation(attempts.getFirst().operation()));
+        summary.addProperty("firstDispatch", dispatches.isEmpty() ? "none" : safeOperation(dispatches.getFirst().operation()));
+        summary.addProperty("presentationObservations", initialization.presentation().size());
+        if (failure != null) summary.add("failure", failureDiagnostic(failure, initialization.phase()));
+        try {
+            var buttonsUnchanged = new AtomicReference<Boolean>();
+            EventQueue.invokeAndWait(() -> buttonsUnchanged.set(existingButtons.get().equals(buttonInventory(persisted.campaign))));
+            boolean flagFalse = initializedFlag();
+            boolean runtimeHealthy = StageOne.failure.get() == null;
+            boolean expected = expectedRejection(initialization.state(), initialization.nativeFinished(),
+                    initialization.uncertain(), initialization.phase(), failure, attempts, dispatches.isEmpty(),
+                    initialization.presentation(), buttonsUnchanged.get(), flagFalse, runtimeHealthy);
+            summary.addProperty("nativeInitializationFlagFalse", flagFalse);
+            summary.addProperty("macroInventoriesUnchanged", buttonsUnchanged.get());
+            summary.addProperty("runtimeHealthy", runtimeHealthy);
+            if (expected) observeRejectedWrite(summary, attempts.getFirst(), data);
+            CampaignPreflight.verify(path);
+            summary.addProperty("campaignCopyUnchanged", true);
+            EventQueue.invokeAndWait(NativeLibraryAssets::close);
+            client.close();
+            if (expected && summary.get("localWriteMatchesRejectedCommand").getAsBoolean()
+                    && StageOne.failure.get() == null && client.attempts().size() == attempts.size()) {
+                summary.addProperty("outcome", "controlled-rejection");
+            }
+        } catch (Exception postcondition) {
+            summary.add("postconditionFailure", failureDiagnostic(postcondition, initialization.phase()));
+        }
+        return summary;
+    }
+
+    private static void observeRejectedWrite(JsonObject summary, NativeFixtureClient.Attempt attempt,
+                                             DataStoreDto data) throws Exception {
+        require(isExpectedWrite(attempt));
+        var rejectedValue = (GameDataValueDto) attempt.arguments().get(2);
+        var store = new DataStoreManager().getDefaultDataStoreForRemoteUpdate();
+        var local = store.getProperty(DATA_TYPE, NAMESPACE, rejectedValue.getName()).get(5, TimeUnit.SECONDS);
+        var localDto = store.toDto(local).get(5, TimeUnit.SECONDS);
+        summary.addProperty("localWriteMatchesRejectedCommand", localDto.equals(rejectedValue));
+        summary.addProperty("localWriteDiffersFromInput", data.getData(0).getValuesList().stream()
+                .noneMatch(localDto::equals));
+    }
+
+    /** The expected diagnostic ends at the first shared image dictionary write in ordinary onInit. */
+    static boolean expectedRejection(NativeExecution.State state, boolean finished, boolean uncertain,
+                                     String phase, Throwable failure, List<NativeFixtureClient.Attempt> attempts,
+                                     boolean noDispatch, List<NativePresentation.Observation> observations,
+                                     boolean macrosUnchanged, boolean flagFalse, boolean runtimeHealthy) {
+        return state == NativeExecution.State.FAILED && finished && !uncertain && EXPECTED_PHASE.equals(phase)
+                && isFixtureRejection(failure) && attempts.size() == 1 && isExpectedWrite(attempts.getFirst())
+                && noDispatch && onlyExpectedObservation(observations) && macrosUnchanged && flagFalse
+                && runtimeHealthy;
+    }
+
+    private static boolean isExpectedWrite(NativeFixtureClient.Attempt attempt) {
+        var arguments = attempt.arguments();
+        if (!("updateData".equals(attempt.operation()) && arguments.size() == 3
+                && DATA_TYPE.equals(arguments.get(0)) && NAMESPACE.equals(arguments.get(1))
+                && arguments.get(2) instanceof GameDataValueDto value
+                && EXPECTED_PROPERTY.equals(value.getName())
+                && value.getValueCase() == GameDataValueDto.ValueCase.JSON_VALUE)) return false;
+        try {
+            return com.google.gson.JsonParser.parseString(value.getJsonValue()).isJsonObject();
+        } catch (com.google.gson.JsonParseException invalid) {
+            return false;
+        }
+    }
+
+    private static boolean onlyExpectedObservation(List<NativePresentation.Observation> observations) {
+        if (observations.size() != 1) return false;
+        var observation = observations.getFirst();
+        return observation.kind().equals("failure") && observation.blocksReadiness()
+                && observation.details().equals(Map.of("phase", EXPECTED_PHASE,
+                        "type", IllegalStateException.class.getName(), "message", EXPECTED_REJECTION));
+    }
+
+    private static boolean isFixtureRejection(Throwable failure) {
+        // Unwrap only the future boundaries known to NativeExecution; reject an unrelated outer failure.
+        for (int depth = 0; depth < 16; depth++) {
+            if (failure == null || failure.getSuppressed().length != 0) return false;
+            if (failure instanceof ExecutionException || failure instanceof CompletionException) {
+                failure = failure.getCause();
+                continue;
+            }
+            var frames = failure.getStackTrace();
+            return failure.getClass() == IllegalStateException.class && failure.getCause() == null
+                    && EXPECTED_REJECTION.equals(failure.getMessage()) && frames.length > 0
+                    && frames[0].getClassName().equals(NativeFixtureClient.class.getName());
+        }
+        return false;
+    }
+
+    static JsonObject failureDiagnostic(Throwable failure, String phase) {
+        var diagnostic = new JsonObject();
+        diagnostic.addProperty("phase", safePhase(phase));
+        // Keep the deepest observed failure type, bounded even if a cause chain is malformed.
+        for (int depth = 0; depth < 16 && failure.getCause() != null; depth++) failure = failure.getCause();
+        String type = failure.getClass().getName();
+        diagnostic.addProperty("class", safeSymbol(type) ? type : "other");
+        for (var frame : failure.getStackTrace()) {
+            if (frame.getClassName().startsWith("net.rptools.") && safeSymbol(frame.getClassName())
+                    && safeSymbol(frame.getMethodName())) {
+                diagnostic.addProperty("firstApplicationFrame", frame.getClassName() + "#" + frame.getMethodName());
+                return diagnostic;
+            }
+        }
+        diagnostic.addProperty("firstApplicationFrame", "none");
+        return diagnostic;
+    }
+
+    private static boolean safeSymbol(String symbol) {
+        return symbol.length() <= 160 && symbol.matches("[A-Za-z_$][A-Za-z0-9_.$]*");
+    }
+
+    private static String safePhase(String phase) {
+        return phase != null && SAFE_PHASES.contains(phase) ? phase : "other";
+    }
+
+    record PreparationStatus(String state, String reason, boolean fullyReceived, boolean prepared) {}
+
+    private static PreparationStatus readPreparationStatus(JsonObject parameters, int size) {
+        return preparationStatus((Map<?, ?>) NativeLibraryAssets.request(parameters, ignored -> {}), size);
+    }
+
+    static PreparationStatus preparationStatus(Map<?, ?> status, int size) {
+        Object state = status.get("state");
+        Object reason = status.get("reason");
+        boolean complete = status.get("size") instanceof Number expected && expected.longValue() == size
+                && status.get("receivedBytes") instanceof Number received && received.longValue() == size;
+        return new PreparationStatus(state instanceof String s && PREPARATION_STATES.contains(s) ? s : "other",
+                reason instanceof String r && PREPARATION_REASONS.contains(r) ? r : "other",
+                complete, Boolean.TRUE.equals(status.get("prepared")));
+    }
+
+    static String preparationDisposition(PreparationStatus status, boolean deadlineExceeded) {
+        if (status.state().equals("ready")) {
+            if (!status.fullyReceived() || !status.prepared() || !status.reason().isEmpty()) return "preparation-failed";
+            return deadlineExceeded ? "preparation-timeout" : "ready";
+        }
+        if (!status.state().equals("verifying") || !status.fullyReceived() || status.prepared()
+                || !status.reason().isEmpty()) return "preparation-failed";
+        return deadlineExceeded ? "preparation-timeout" : "waiting";
+    }
+
+    private static JsonObject preparationDiagnostic(PreparationStatus status, String boundary) {
+        var diagnostic = new JsonObject();
+        diagnostic.addProperty("class", "library-preparation");
+        diagnostic.addProperty("phase", "static-library-preparation");
+        diagnostic.addProperty("firstApplicationFrame", "none");
+        diagnostic.addProperty("boundary", boundary);
+        diagnostic.addProperty("transferState", status.state());
+        diagnostic.addProperty("transferReason", status.reason().isEmpty() ? "none" : status.reason());
+        diagnostic.addProperty("archiveFullyReceived", status.fullyReceived());
+        diagnostic.addProperty("nativeLibraryPrepared", status.prepared());
+        return diagnostic;
+    }
+
+    private static boolean initializedFlag() throws Exception {
+        var flag = new DataStoreManager().getDefaultDataStoreForRemoteUpdate()
+                .getProperty(DATA_TYPE, NAMESPACE, FLAG).get(5, TimeUnit.SECONDS);
+        return flag != null && !flag.isUndefined() && flag.getDataType() == DataType.BOOLEAN && !flag.asBoolean();
+    }
+
+    // Immutable in-memory comparison only. Do not serialize either inventory to the report.
+    private record ButtonState(MacroButtonPropertiesDto properties, List<Boolean> comparisonFlags) {}
+    private record ButtonInventory(List<ButtonState> campaign, List<ButtonState> gm) {}
+
+    private static ButtonInventory buttonInventory(Campaign campaign) {
+        return new ButtonInventory(campaign.getMacroButtonPropertiesArray().stream().map(Pf2eRehearsal::button).toList(),
+                campaign.getGmMacroButtonPropertiesArray().stream().map(Pf2eRehearsal::button).toList());
+    }
+
+    private static ButtonState button(MacroButtonProperties button) {
+        return new ButtonState(button.toDto(), List.of(button.getCommonMacro(), button.getCompareGroup(),
+                button.getCompareSortPrefix(), button.getCompareCommand(), button.getCompareIncludeLabel(),
+                button.getCompareAutoExecute(), button.getCompareApplyToSelectedTokens()));
+    }
+
+    private static String safeOperation(String operation) {
+        return SAFE_OPERATIONS.contains(operation) ? operation : "other";
+    }
+
+    private static JsonObject result(String outcome) {
+        var result = new JsonObject();
+        result.addProperty("outcome", outcome);
+        result.addProperty("stage", stage);
+        return result;
+    }
+
+    private static synchronized boolean writeReport(Path report, JsonObject result) {
+        if (reportWritten) return false;
+        try {
+            Files.writeString(report, result.toString(), StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+            reportWritten = true;
+            return true;
+        } catch (Exception ignored) {
+            // No fallback to unguarded storage or unsanitized output.
+            return false;
+        }
+    }
+
+    private static void require(boolean condition) {
+        if (!condition) throw new IllegalStateException("Offline rehearsal prerequisite failed");
+    }
+}

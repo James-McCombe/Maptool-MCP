@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package net.rptools.maptool.headless;
+
+import com.google.protobuf.BoolValue;
+import com.google.protobuf.StringValue;
+import java.awt.geom.Area;
+import java.awt.geom.Rectangle2D;
+import net.rptools.maptool.server.Mapper;
+import net.rptools.maptool.server.proto.CampaignDto;
+import net.rptools.maptool.server.proto.CampaignPropertiesDto;
+import net.rptools.maptool.server.proto.InitiativeListDto;
+import net.rptools.maptool.server.proto.MacroButtonPropertiesDto;
+import net.rptools.maptool.server.proto.PathDto;
+import net.rptools.maptool.server.proto.StatSheetPropertiesDto;
+import net.rptools.maptool.server.proto.TokenDto;
+import net.rptools.maptool.server.proto.TokenInitiativeDto;
+import net.rptools.maptool.server.proto.TokenPropertyListDto;
+import net.rptools.maptool.server.proto.ZoneDto;
+
+/** In-memory DTO policy tests. No runtime client, server, campaign archive or callback. */
+public final class HostTransitionTests {
+    private static final String OLD_FOG = "00000000000000000000000000000001";
+    private static final String NEW_FOG = "00000000000000000000000000000002";
+    private static final String OLD_MACRO = "00000000-0000-0000-0000-000000000001";
+    private static final String NEW_MACRO = "00000000-0000-0000-0000-000000000002";
+
+    private HostTransitionTests() {}
+
+    public static void main(String[] args) {
+        IsolatedNetworkGuard.requireMode("offline");
+        var area = Mapper.map(new Area(new Rectangle2D.Double(0, 0, 10, 10)));
+        var token = TokenDto.newBuilder().setId("token").setX(12).setY(3).setZ(1)
+                .setWidth(30).setHeight(20).setLastX(1).setLastY(2).setLastPath(PathDto.getDefaultInstance())
+                .setExposedAreaGuid(OLD_FOG).setNotes(StringValue.of("")).setGmName(StringValue.of(""))
+                .setGmNotes(StringValue.of("")).build();
+        var zone = ZoneDto.newBuilder().setId("zone").addTokens(token)
+                .setInitiative(InitiativeListDto.newBuilder().setZoneId("zone").setCurrent(0).setRound(1)
+                        .addTokens(TokenInitiativeDto.newBuilder().setTokenId("token")))
+                .putExposedAreaMeta(OLD_FOG, area).setTopology(area).build();
+        var base = CampaignDto.newBuilder().setId("campaign").setHasUsedFogToolbar(BoolValue.of(false))
+                .setProperties(CampaignPropertiesDto.getDefaultInstance()).addZones(zone).build();
+        var copiedToken = token.toBuilder().setExposedAreaGuid(NEW_FOG).setIsoWidth(30).setIsoHeight(20)
+                .setLastX(0).setLastY(0).clearLastPath().clearNotes().clearGmName().clearGmNotes().build();
+        var copiedZone = zone.toBuilder().setTokens(0, copiedToken).clearExposedAreaMeta().putExposedAreaMeta(NEW_FOG, area).build();
+        var copied = base.toBuilder().clearHasUsedFogToolbar().setZones(0, copiedZone).build();
+        check(evaluate(base, base, false).accepted(), "identical baseline");
+        var baseline = evaluate(base, copied, false);
+        check(baseline.accepted() && baseline.differences().size() == 11, "reviewed basic copy effects");
+
+        reject(base, copied.toBuilder().setId("other").build(), false, "campaign identity");
+        reject(base, replace(copied, copiedToken.toBuilder().setId("other").build()), false, "token identity");
+        var moved = evaluate(base, replace(copied, copiedToken.toBuilder().setX(42).build()), false);
+        check(!moved.accepted() && !moved.currentCoordinatesPreserved(), "current coordinates");
+        var differentInitiative = copied.toBuilder().setZones(0, copiedZone.toBuilder()
+                .setInitiative(copiedZone.getInitiative().toBuilder().setRound(2))).build();
+        check(!evaluate(base, differentInitiative, false).initiativePreserved(), "initiative mutation");
+        reject(base, replace(copied, copiedToken.toBuilder().setLastX(9).build()), false, "nonzero previous coordinate");
+        reject(base, replace(copied, copiedToken.toBuilder().setIsoHeight(99).build()), false, "unexpected ISO dimension");
+        reject(replace(base, token.toBuilder().setNotes(StringValue.of("synthetic note")).build()), copied, false,
+                "nonempty note loss");
+        reject(base, replace(copied, copiedToken.toBuilder().setExposedAreaGuid("invalid").build()), false, "invalid exposure id");
+        var unreferencedOldKey = base.toBuilder().setZones(0, zone.toBuilder().putExposedAreaMeta(NEW_FOG,
+                net.rptools.maptool.server.proto.drawing.AreaDto.getDefaultInstance())).build();
+        reject(unreferencedOldKey, copied, false, "regenerated GUID reuses old unreferenced key");
+        var changedHistory = copied.toBuilder().setZones(0, copiedZone.toBuilder().putExposedAreaMeta(NEW_FOG,
+                Mapper.map(new Area(new Rectangle2D.Double(0, 0, 20, 10))))).build();
+        reject(base, changedHistory, false, "changed exposure contents under rekey");
+
+        var macro = MacroButtonPropertiesDto.newBuilder().setMacroId(OLD_MACRO).setIndex(1).setCommand("synthetic").build();
+        var tokenWithMacro = token.toBuilder().putMacroProperties(1, macro).build();
+        var copiedWithMacro = copiedToken.toBuilder().putMacroProperties(1, macro.toBuilder().setMacroId(NEW_MACRO).build())
+                .putState("synthetic-inactive", TokenDto.State.newBuilder().setBoolValue(false).build()).build();
+        var pfBefore = replace(base, tokenWithMacro).toBuilder().setMacroButtonLastIndex(3).setGmMacroButtonLastIndex(2).build();
+        var pfAfter = replace(copied, copiedWithMacro);
+        var pfSource = replace(pfBefore, tokenWithMacro.toBuilder()
+                .putState("synthetic-inactive", TokenDto.State.newBuilder().setBoolValue(false).build()).build());
+        check(HostCopyTransition.evaluate(pfBefore, pfAfter, pfSource, true).accepted(), "reviewed PF2E copy effects");
+        check(!evaluate(pfBefore, pfAfter, true).accepted(), "false state addition missing from copy source");
+        reject(pfBefore, pfAfter, pfSource, false, "PF2E-specific paths on basic fixture");
+        reject(pfBefore, replace(pfAfter, copiedWithMacro.toBuilder()
+                .putMacroProperties(1, macro.toBuilder().setMacroId(NEW_MACRO).setCommand("changed").build()).build()), pfSource, true,
+                "macro content mutation");
+        reject(pfBefore, replace(pfAfter, copiedWithMacro.toBuilder()
+                .putMacroProperties(1, macro.toBuilder().setMacroId("invalid").build()).build()), pfSource, true,
+                "invalid regenerated macro id");
+        reject(pfBefore, replace(pfAfter, copiedWithMacro.toBuilder()
+                .putState("synthetic-inactive", TokenDto.State.newBuilder().setBoolValue(true).build()).build()), pfSource, true,
+                "new enabled state");
+        reject(pfBefore, pfAfter.toBuilder().setMacroButtonLastIndex(4).build(), pfSource, true, "nonzero regenerated macro index");
+        var withSheet = StatSheetPropertiesDto.newBuilder().setId("synthetic-sheet").build();
+        var orphanSheet = pfAfter.toBuilder().setProperties(pfAfter.getProperties().toBuilder()
+                .putTokenTypeStatSheet("obsolete-type", withSheet)).build();
+        var orphanSource = pfSource.toBuilder().setProperties(orphanSheet.getProperties()).build();
+        check(HostCopyTransition.evaluate(pfBefore, orphanSheet, orphanSource, true).accepted(), "retained dangling sheet mapping");
+        reject(pfBefore, orphanSheet, pfSource, true, "sheet addition absent from copy source");
+        var noProperties = pfSource.toBuilder().clearProperties().build();
+        reject(pfBefore, orphanSheet, noProperties, true, "source properties absent");
+        check(!noProperties.hasProperties(), "source properties remain absent");
+        var alteredSource = orphanSource.toBuilder().setProperties(orphanSource.getProperties().toBuilder()
+                .putTokenTypeStatSheet("obsolete-type", withSheet.toBuilder().setId("other-sheet").build())).build();
+        reject(pfBefore, orphanSheet, alteredSource, true, "sheet addition differs from copy source");
+        var knownType = pfBefore.getProperties().toBuilder().putTokenTypes("existing", TokenPropertyListDto.getDefaultInstance());
+        var knownTypeWithSheet = knownType.clone().putTokenTypeStatSheet("existing", withSheet);
+        reject(pfBefore.toBuilder().setProperties(knownType).build(), pfAfter.toBuilder().setProperties(knownTypeWithSheet).build(),
+                pfSource.toBuilder().setProperties(knownTypeWithSheet).build(), true, "new sheet assignment for current type");
+
+        var changedTopology = pfAfter.toBuilder().setZones(0, pfAfter.getZones(0).toBuilder()
+                .setTopology(Mapper.map(new Area(new Rectangle2D.Double(0, 0, 20, 10))))).build();
+        check(HostCopyTransition.evaluate(pfBefore, changedTopology, pfSource, true).semanticFailures()
+                .contains("campaign.zones[].topology"), "changed geometry rejected despite reviewed path names");
+
+        // Native Mapper reconstructs a float-backed GeneralPath, while the multiplayer
+        // constructor copies/clones the original native Area. Verify the exact relation
+        // with synthetic non-float-representable coordinates, without an epsilon.
+        var fractional = Mapper.map(new Area(new Rectangle2D.Double(0.1, 0.2, 0.3, 0.4)));
+        var rounded = Mapper.map(Mapper.map(fractional));
+        var globalFractional = Mapper.map(new Area(new Rectangle2D.Double(0, 0, 0.1, 0.2)));
+        var globalRounded = Mapper.map(Mapper.map(globalFractional));
+        check(!fractional.equals(rounded), "synthetic native round-trip changes representation");
+        var geometrySource = base.toBuilder().setZones(0, zone.toBuilder().setTopology(fractional)
+                .setTopologyTerrain(fractional).setExposedArea(globalFractional)).build();
+        var geometryLoaded = geometrySource.toBuilder().setZones(0, geometrySource.getZones(0).toBuilder()
+                .setTopology(rounded).setTopologyTerrain(rounded).setExposedArea(globalRounded)).build();
+        var exactCopy = HostCopyTransition.evaluate(geometryLoaded, geometrySource, geometrySource, true);
+        check(exactCopy.accepted() && !exactCopy.differences().isEmpty(), "exact native geometry round-trip");
+        reject(geometryLoaded, geometryLoaded, geometrySource, true, "host geometry must match actual source even if baseline same");
+        reject(base, geometrySource, geometrySource, true, "loaded geometry must be exact native round-trip");
+        reject(geometryLoaded, geometrySource.toBuilder().setZones(0, geometrySource.getZones(0).toBuilder()
+                .setTopology(area)).build(), geometrySource, true, "host topology changed from source");
+
+        var fractionalHistorySource = base.toBuilder().setZones(0, zone.toBuilder()
+                .putExposedAreaMeta(OLD_FOG, fractional)).build();
+        var fractionalHistoryLoaded = fractionalHistorySource.toBuilder().setZones(0, fractionalHistorySource.getZones(0)
+                .toBuilder().putExposedAreaMeta(OLD_FOG, rounded)).build();
+        var fractionalHistoryHosted = fractionalHistorySource.toBuilder().setZones(0, fractionalHistorySource.getZones(0)
+                .toBuilder().setTokens(0, token.toBuilder().setExposedAreaGuid(NEW_FOG)).clearExposedAreaMeta()
+                .putExposedAreaMeta(NEW_FOG, fractional)).build();
+        check(HostCopyTransition.evaluate(fractionalHistoryLoaded, fractionalHistoryHosted, fractionalHistorySource, true)
+                .accepted(), "nonempty history exact source under regenerated key");
+        var historyEvidence = HostCopyTransition.fogEvidence(fractionalHistorySource, fractionalHistoryLoaded,
+                fractionalHistoryHosted, true);
+        check(historyEvidence.get("identitiesAligned").getAsBoolean()
+                && historyEvidence.get("sourceActiveCount").getAsInt() == 1
+                && historyEvidence.get("personalActiveCount").getAsInt() == 1
+                && historyEvidence.get("hostedActiveCount").getAsInt() == 1
+                && historyEvidence.get("sourcePersonalAssociationMismatchCount").getAsInt() == 0
+                && historyEvidence.get("sourceToPersonalChangedCount").getAsInt() == 1
+                && historyEvidence.get("personalToHostedChangedCount").getAsInt() == 1
+                && historyEvidence.get("sourceToHostedChangedCount").getAsInt() == 0
+                && historyEvidence.get("personalExactRoundtripMatchCount").getAsInt() == 1
+                && historyEvidence.get("activeHistoryPolicyFailureCount").getAsInt() == 0,
+                "aligned fog evidence distinguishes native personal round-trip and exact hosted source");
+        check(HostCopyTransition.activeHistoryDigest(fractionalHistorySource)
+                .equals(HostCopyTransition.activeHistoryDigest(fractionalHistoryHosted))
+                && !HostCopyTransition.activeHistoryDigest(fractionalHistorySource)
+                .equals(HostCopyTransition.activeHistoryDigest(fractionalHistoryLoaded))
+                && historyEvidence.get("hostedActiveDigest").getAsString()
+                .equals(HostCopyTransition.activeHistoryDigest(fractionalHistoryHosted)),
+                "active digest includes exact history bytes, excludes regenerated exposure GUID");
+        check(!historyEvidence.toString().contains(OLD_FOG) && !historyEvidence.toString().contains(NEW_FOG),
+                "fog evidence does not expose history identifiers");
+        var staleDuplicate = fractionalHistoryHosted.toBuilder().setZones(0, fractionalHistoryHosted.getZones(0)
+                .toBuilder().putExposedAreaMeta(OLD_FOG, fractional)).build();
+        check(HostCopyTransition.fogEvidence(fractionalHistorySource, fractionalHistoryLoaded, staleDuplicate, true)
+                .get("hostedStaleKeyCount").getAsInt() == 1, "diagnostic identifies stale duplicate");
+        reject(fractionalHistoryLoaded, fractionalHistoryHosted.toBuilder().setZones(0, fractionalHistoryHosted.getZones(0)
+                .toBuilder().putExposedAreaMeta(OLD_FOG, fractional)).build(), fractionalHistorySource, true,
+                "stale duplicate history under old token key");
+        reject(fractionalHistoryLoaded, fractionalHistoryHosted.toBuilder().setZones(0, fractionalHistoryHosted.getZones(0)
+                .toBuilder().putExposedAreaMeta(NEW_FOG, rounded)).build(), fractionalHistorySource, true,
+                "rounded history cannot replace original source history");
+        reject(fractionalHistoryLoaded, fractionalHistoryHosted.toBuilder().setZones(0, fractionalHistoryHosted.getZones(0)
+                .toBuilder().clearExposedAreaMeta()).build(), fractionalHistorySource, true, "source history lost by host");
+        reject(fractionalHistoryLoaded.toBuilder().setZones(0, fractionalHistoryLoaded.getZones(0).toBuilder()
+                .clearExposedAreaMeta()).build(), fractionalHistoryHosted, fractionalHistorySource, true,
+                "source history absent from loaded personal server");
+        var orphanNonemptySource = fractionalHistorySource.toBuilder().setZones(0, fractionalHistorySource.getZones(0)
+                .toBuilder().putExposedAreaMeta("orphan", fractional)).build();
+        var orphanNonemptyLoaded = fractionalHistoryLoaded.toBuilder().setZones(0, fractionalHistoryLoaded.getZones(0)
+                .toBuilder().putExposedAreaMeta("orphan", rounded)).build();
+        reject(orphanNonemptyLoaded, fractionalHistoryHosted, orphanNonemptySource, true,
+                "unassociated source history lost");
+        var syntheticOrphanDigest = HostCopyTransition.orphanDigest(orphanNonemptySource);
+        check(syntheticOrphanDigest.matches("[0-9a-f]{64}"), "orphan evidence is a bounded digest");
+        check(HostCopyTransition.verifiedOrphanOmission(orphanNonemptySource, orphanNonemptyLoaded,
+                fractionalHistoryHosted, syntheticOrphanDigest, 1), "exact test-pinned orphan omission");
+        var detachedHosted = fractionalHistoryHosted.toBuilder().setZones(0, fractionalHistoryHosted.getZones(0)
+                .toBuilder().clearExposedAreaMeta()).build();
+        check(HostCopyTransition.verifiedOrphanOmission(orphanNonemptySource, orphanNonemptyLoaded,
+                detachedHosted, syntheticOrphanDigest, 1), "orphan evidence independent of referenced history retention");
+        var omittedEvidence = HostCopyTransition.fogEvidence(orphanNonemptySource, orphanNonemptyLoaded,
+                detachedHosted, false);
+        check(omittedEvidence.get("sourceOrphanCount").getAsInt() == 1
+                && omittedEvidence.get("personalOrphanCount").getAsInt() == 1
+                && omittedEvidence.get("hostedOrphanCount").getAsInt() == 0
+                && omittedEvidence.get("orphanCountMatches").getAsBoolean()
+                && !omittedEvidence.get("orphanDigestMatches").getAsBoolean()
+                && !omittedEvidence.get("orphanOmissionVerified").getAsBoolean()
+                && omittedEvidence.get("orphanPersonalChangedCount").getAsInt() == 1
+                && omittedEvidence.get("orphanPersonalRoundtripMismatchCount").getAsInt() == 0
+                && omittedEvidence.get("personalToHostedMissingCount").getAsInt() == 1
+                && omittedEvidence.get("sourceToHostedMissingCount").getAsInt() == 1
+                && omittedEvidence.get("activeHistoryPolicyFailureCount").getAsInt() == 1,
+                "orphan pins and active loss remain independently diagnosed");
+        check(!HostCopyTransition.verifiedOrphanOmission(orphanNonemptySource, orphanNonemptyLoaded,
+                fractionalHistoryHosted, syntheticOrphanDigest, 4), "wrong pinned orphan count");
+        check(!HostCopyTransition.verifiedOrphanOmission(orphanNonemptySource, orphanNonemptyLoaded,
+                fractionalHistoryHosted, "", 1), "unconfigured pin fails closed");
+        check(!HostCopyTransition.verifiedOrphanOmission(orphanNonemptySource, orphanNonemptyLoaded,
+                fractionalHistoryHosted, "0".repeat(64), 1), "wrong orphan digest");
+        check(!HostCopyTransition.verifiedOrphanOmission(orphanNonemptySource, orphanNonemptyLoaded,
+                fractionalHistoryHosted, false), "synthetic fixture cannot satisfy production digest pin");
+        var missingPersonalOrphan = orphanNonemptyLoaded.toBuilder().setZones(0, orphanNonemptyLoaded.getZones(0)
+                .toBuilder().removeExposedAreaMeta("orphan")).build();
+        check(!HostCopyTransition.verifiedOrphanOmission(orphanNonemptySource, missingPersonalOrphan,
+                fractionalHistoryHosted, syntheticOrphanDigest, 1), "orphan missing from personal baseline");
+        var changedPersonalOrphan = orphanNonemptyLoaded.toBuilder().setZones(0, orphanNonemptyLoaded.getZones(0)
+                .toBuilder().putExposedAreaMeta("orphan", area)).build();
+        check(!HostCopyTransition.verifiedOrphanOmission(orphanNonemptySource, changedPersonalOrphan,
+                fractionalHistoryHosted, syntheticOrphanDigest, 1), "unexpected personal history geometry");
+        var retainedEmptyOrphan = fractionalHistoryHosted.toBuilder().setZones(0, fractionalHistoryHosted.getZones(0)
+                .toBuilder().putExposedAreaMeta("orphan", net.rptools.maptool.server.proto.drawing.AreaDto.getDefaultInstance())).build();
+        check(!HostCopyTransition.verifiedOrphanOmission(orphanNonemptySource, orphanNonemptyLoaded,
+                retainedEmptyOrphan, syntheticOrphanDigest, 1), "orphan key must be entirely absent on host");
+        var reassociatedPersonal = orphanNonemptyLoaded.toBuilder().setZones(0, orphanNonemptyLoaded.getZones(0)
+                .toBuilder().setTokens(0, token.toBuilder().setExposedAreaGuid("orphan"))).build();
+        check(!HostCopyTransition.verifiedOrphanOmission(orphanNonemptySource, reassociatedPersonal,
+                fractionalHistoryHosted, syntheticOrphanDigest, 1), "personal source association changed");
+        var mappingEvidence = HostCopyTransition.fogEvidence(orphanNonemptySource, reassociatedPersonal,
+                fractionalHistoryHosted, true);
+        check(mappingEvidence.get("sourcePersonalAssociationMismatchCount").getAsInt() == 1
+                && mappingEvidence.get("orphanPersonalMappedCount").getAsInt() == 1
+                && mappingEvidence.get("personalUnexpectedOrphanCount").getAsInt() == 1,
+                "diagnostic identifies changed source-personal association");
+        var reassociatedHosted = fractionalHistoryHosted.toBuilder().setZones(0, fractionalHistoryHosted.getZones(0)
+                .toBuilder().setTokens(0, token.toBuilder().setExposedAreaGuid("orphan"))).build();
+        check(!HostCopyTransition.verifiedOrphanOmission(orphanNonemptySource, orphanNonemptyLoaded,
+                reassociatedHosted, syntheticOrphanDigest, 1), "host reuses orphan key");
+        var extraZone = ZoneDto.newBuilder().setId("reuse-zone").addTokens(token.toBuilder().setId("reuse-token")).build();
+        var crossZoneSource = orphanNonemptySource.toBuilder().addZones(extraZone).build();
+        var crossZonePersonal = orphanNonemptyLoaded.toBuilder().addZones(extraZone).build();
+        var crossZoneHosted = fractionalHistoryHosted.toBuilder().addZones(extraZone.toBuilder()
+                .setTokens(0, extraZone.getTokens(0).toBuilder().setExposedAreaGuid("orphan"))).build();
+        check(!HostCopyTransition.verifiedOrphanOmission(crossZoneSource, crossZonePersonal,
+                crossZoneHosted, HostCopyTransition.orphanDigest(crossZoneSource), 1), "host reuses orphan key in another zone");
+        var unexpectedHostedOrphan = fractionalHistoryHosted.toBuilder().setZones(0, fractionalHistoryHosted.getZones(0)
+                .toBuilder().putExposedAreaMeta("new-orphan", area)).build();
+        check(!HostCopyTransition.verifiedOrphanOmission(orphanNonemptySource, orphanNonemptyLoaded,
+                unexpectedHostedOrphan, syntheticOrphanDigest, 1), "unexplained hosted orphan");
+        check(HostCopyTransition.fogEvidence(orphanNonemptySource, orphanNonemptyLoaded, unexpectedHostedOrphan, true)
+                .get("hostedNewUnassociatedKeyCount").getAsInt() == 1, "diagnostic identifies unexplained hosted key");
+        var changedSourceOrphan = orphanNonemptySource.toBuilder().setZones(0, orphanNonemptySource.getZones(0)
+                .toBuilder().putExposedAreaMeta("orphan", area)).build();
+        check(!HostCopyTransition.verifiedOrphanOmission(changedSourceOrphan, orphanNonemptyLoaded,
+                fractionalHistoryHosted, syntheticOrphanDigest, 1), "changed source orphan digest");
+        var secondOrphanZone = ZoneDto.newBuilder().setId("other-zone").putExposedAreaMeta("another-orphan", area).build();
+        var orderedOrphans = orphanNonemptySource.toBuilder().addZones(secondOrphanZone).build();
+        var reorderedOrphans = orphanNonemptySource.toBuilder().clearZones().addZones(secondOrphanZone)
+                .addZones(orphanNonemptySource.getZones(0)).build();
+        check(HostCopyTransition.orphanDigest(orderedOrphans).equals(HostCopyTransition.orphanDigest(reorderedOrphans)),
+                "aggregate digest sorted by zone identity instead of traversal order");
+
+        var twoTokens = base.toBuilder().setZones(0, zone.toBuilder().addTokens(token.toBuilder().setId("other-token"))).build();
+        var reversedTokens = twoTokens.toBuilder().setZones(0, twoTokens.getZones(0).toBuilder().clearTokens()
+                .addTokens(twoTokens.getZones(0).getTokens(1)).addTokens(twoTokens.getZones(0).getTokens(0))).build();
+        check(HostCopyFields.tokenOrderingOnly(twoTokens, reversedTokens)
+                && evaluate(twoTokens, reversedTokens, false).differences().isEmpty(),
+                "proved unordered token-map iteration");
+        check(!HostCopyFields.tokenOrderingOnly(base, copied), "native field changes are not token ordering");
+        var twoZones = base.toBuilder().addZones(ZoneDto.newBuilder().setId("other-zone")).build();
+        var reversedZones = twoZones.toBuilder().clearZones().addZones(twoZones.getZones(1)).addZones(twoZones.getZones(0)).build();
+        check(!evaluate(twoZones, reversedZones, false).zoneIdentityOrderPreserved(), "zone order preserved");
+
+        System.out.println("HOST_TRANSITION_TESTS_OK");
+    }
+
+    private static CampaignDto replace(CampaignDto campaign, TokenDto token) {
+        return campaign.toBuilder().setZones(0, campaign.getZones(0).toBuilder().setTokens(0, token)).build();
+    }
+
+    private static HostCopyTransition.Result evaluate(CampaignDto before, CampaignDto after, boolean pf2e) {
+        return HostCopyTransition.evaluate(before, after, before, pf2e);
+    }
+
+    private static void reject(CampaignDto before, CampaignDto after, boolean pf2e, String reason) {
+        reject(before, after, before, pf2e, reason);
+    }
+
+    private static void reject(CampaignDto before, CampaignDto after, CampaignDto source, boolean pf2e, String reason) {
+        check(!HostCopyTransition.evaluate(before, after, source, pf2e).accepted(), reason);
+    }
+
+    private static void check(boolean condition, String reason) {
+        if (!condition) throw new AssertionError(reason);
+    }
+}
