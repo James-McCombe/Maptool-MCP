@@ -14,12 +14,11 @@ includes [creature inspection](#creature-inspection-mvp-1b) and
 [encounter awareness](#encounter-awareness-mvp-1c). The independent
 [spatial queries](#spatial-queries-mvp-1d) and [focused activity and chat](#focused-activity-and-chat-mvp-1e)
 extend that observer and use the same persistent connection per MCP server
-process. [MVP 1F discovery](#discover-tools-and-guides-mvp-1f) exposes the
-15 read-only tools and four optional static guides. The owner accepted MVP 1E
-and 1F after a read-only GM session. Subsequent GM checks confirmed property
-comparisons and nearby movement queries. MVP 1D remains partially verified.
-A longer diagonal and geometric sight reached work limits. See the
-[validation history](CHANGELOG.md) for live evidence and offline large-value tests.
+process. [Tool discovery](#discover-tools-and-guides-mvp-1f) lists 16
+read-only tools and four optional guides. The movement preview matched
+[five GM desktop cases](CHANGELOG.md#mvp-1d4d-desktop-validation).
+Separate diagonal segment and geometric sight checks reached work limits,
+so broader spatial verification remains open.
 
 **Native runtime work is paused at 6C.3D.** Following
 [isolated hosting and rehearsal](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2)
@@ -146,6 +145,7 @@ explicitly supplied as `cellX` and `cellY`. Negative coordinates are allowed.
 | `find_tokens_in_area` | `{"mapId":"<map>","origin":{"tokenId":"<token>"},"radius":30,"layer":"TOKEN","limit":10}` |
 | `find_tokens_in_area` (rectangle) | `{"mapId":"<map>","rectangle":{"x":-100,"y":0,"width":300,"height":200}}` |
 | `check_movement_segment` | `{"mapId":"<map>","from":{"tokenId":"<token>"},"to":{"x":150,"y":100},"mode":"sweep"}` |
+| `preview_movement_path` | `{"mapId":"<map>","tokenId":"<token>","to":{"cellX":3,"cellY":4},"includeDetails":false}` |
 | `get_vision_context` | `{"mapId":"<map>","tokenId":"<token>","point":{"x":150,"y":100}}` |
 
 - Map geometry exposes grid size, units, offsets and board position. Stored map
@@ -158,22 +158,32 @@ explicitly supplied as `cellX` and `cellY`. Negative coordinates are allowed.
 - Segment checks report topology contacts, current VBL movement policy and terrain
   hints. A `line` joins endpoint centers, while a `sweep` moves the source token's
   bounding rectangle conservatively. A clear result concerns topology alone.
+- [Path preview](docs/PROTOCOL.md#restricted-movement-path-preview-mvp-1d4)
+  uses native A* from the token's current anchor to the destination cell.
+  It requires a square grid, both snap settings and enabled A*. The GM preview
+  accounts for movement policy, barriers, terrain and footprint, excluding fog.
+  Only `success` supplies `distance` in map units and `stepCount`. Request
+  `includeDetails: true` for the ordered cells. Routes exceeding 256 cells
+  including both endpoints return the summary with `detailsStatus: "too_long"`.
+  A same-cell preview can succeed with zero cost. `exhausted` means no route
+  was found within the search bounds and carries no distance. Request a new
+  preview after synchronization if a result is `stale`.
 - Vision context reports map vision and fog settings, optional stored token sight
   and attached light metadata, and optional point membership in global and historical
   token fog exposure. Supplying both `tokenId` and `point` also requests a bounded
   geometric sight sample using native topology. Check the separate status fields.
   Current illumination, player visibility and creature perception remain deferred.
 
-Check the returned `status` before using a distance, area or segment result.
-For unavailable movement or geometric sight results, `workLimit` identifies the
+Check the returned `status` before using a distance, area, segment or path result.
+For unavailable segment or geometric sight results, `workLimit` identifies the
 exhausted budget when the native adapter supplies this detail. A bounded retry
 can exclude disjoint mask contours from movement checks or, on maps without
 graph walls, from the full geometric sight shape. Unavailable checks provide no
 blocking or sight-membership conclusion.
 The trusted GM view may disclose hidden tokens and topology. These queries use
 the synchronized local model, with no authoritative server revision across calls.
-Actual route finding, movement cost, legal movement and player perception remain
-deferred. See the [spatial IPC contract](docs/PROTOCOL.md#native-spatial-queries-ipc-mvp-1d)
+The preview cannot guarantee an optimal route or decide movement legality.
+See the [spatial IPC contract](docs/PROTOCOL.md#native-spatial-queries-ipc-mvp-1d)
 for precise metrics, work limits and unavailable results.
 
 ## Focused activity and chat (MVP 1E)
@@ -217,7 +227,7 @@ were conducted offline.
 
 ## Discover tools and guides (MVP 1F)
 
-The `--mcp` server exposes 15 read-only tools. During initialization it provides
+The `--mcp` server exposes 16 read-only tools. During initialization it provides
 short server instructions describing GM authority, session readiness and untrusted
 campaign content. Standard `tools/list` returns stable tool names, descriptive
 titles grouped by purpose, input schemas and read-only annotations. Use the
@@ -321,7 +331,7 @@ refresh operations. Token targeting, native macro button discovery and
 inspection, and add-on library reference discovery are available in the legacy
 persistent session. The default native console also supports read-only add-on
 archive retrieval and script inspection. General macro execution,
-pathfinding and game-system-specific interpretation remain future work. See [native protocol behaviour](docs/PROTOCOL.md)
+movement execution and game-system-specific interpretation remain future work. See [native protocol behaviour](docs/PROTOCOL.md)
 for supported retrieval and its limitations.
 
 ## Project direction

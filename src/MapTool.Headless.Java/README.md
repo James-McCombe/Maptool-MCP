@@ -96,10 +96,23 @@ The launcher builds and tests the isolated native walker adaptation with
 synthetic GM single-leg inputs, adaptive search and cumulative work limits.
 The isolated Java API accepts an optional initial step window, defaulting to
 25 and increasing as needed within the native domain and request budgets.
-Each invocation has fresh build and runtime
-directories. The regular client and host overlays are outside its classpath.
+Each invocation has fresh build and runtime directories. The regular client
+and host overlays are outside the standalone launcher's classpath.
+The integrated client also runs the route fixtures and connected preview
+lifecycle tests offline through the following action.
+
+```powershell
+.\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestPathfinding
+```
+
+The normal and rehearsal-client builds reuse the same source preparation for
+`PreviewAbstractAStarWalker` and `PreviewAStarSquareEuclideanWalker`, derived
+from the pinned 1.18.9 sources. Those classes coexist with the ordinary
+`AbstractAStarWalker` and `AStarSquareEuclideanWalker` in the pinned JAR.
+The ordinary host continues to use its existing build and native walkers.
 See the [native pathfinding design](../../docs/NATIVE-PATHFINDING.md) for
-the supported inputs, limits and owner review gate.
+the supported inputs and limits. Focused MVP 1D.4 desktop evidence is recorded
+in the [validation history](../../CHANGELOG.md#mvp-1d4d-desktop-validation).
 
 ## Restricted probe launcher (increment 6B.2A)
 
@@ -265,22 +278,24 @@ grid and footprint geometry, distance and area measurements, bounded
 movement-segment topology contacts, and GM vision context through MCP. The
 adapter reports work limits and supports bounded whole-contour retries.
 GM checks confirmed nearby line and sweep results. A longer diagonal and
-geometric sight reached work limits. Desktop parity remains open.
-The `--mcp` launcher and the integrated
-`-Action Test` runner's `spatial`, `distances`, `obstruction` and `vision` JVM scenarios
-add the two stock desktop JVM options needed for XStream to deserialize the
-pinned native footprint table on JDK 21.
+geometric sight reached work limits. The read-only `preview_movement_path`
+adds a single snapped square-grid GM leg with bounded native movement cost and
+optional complete cell details. Focused desktop evidence is recorded in the
+[1D.4D validation history](../../CHANGELOG.md#mvp-1d4d-desktop-validation).
+The `--mcp` launcher, the integrated `spatial`, `distances`, `obstruction` and
+`vision` scenarios and `NativePathPreviewTests` use the two stock desktop JVM
+options needed for XStream to deserialize the pinned footprint table on JDK 21.
 
 ```text
 --add-opens=java.base/java.util=ALL-UNNAMED
 --add-opens=java.desktop/java.awt=ALL-UNNAMED
 ```
 
-The options are scoped to those launches. The ordinary console, StageOne and
-other test scenarios retain their existing JVM flags. See the
+The isolated walker fixtures use additional test-only options. The ordinary
+console and StageOne retain their existing JVM flags. See the
 [spatial IPC contract](../../docs/PROTOCOL.md#native-spatial-queries-ipc-mvp-1d)
-for status values, bounds and limitations. Native A* routes and actual movement
-cost remain deferred.
+for status values, bounds and limitations. The preview reports a route and
+cost without deciding movement legality.
 The console waits up to two minutes for native readiness, uses 30-second
 request deadlines and a ten-second shutdown request deadline.
 Use `get_current_map`, `set_current_map <mapId>`, `get_selected_tokens`,

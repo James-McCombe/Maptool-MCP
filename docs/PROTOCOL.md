@@ -1207,8 +1207,9 @@ MessageMsg/TextMessageDto contract and EDT dispatch.
 
 `NativeMcpServer` uses the MCP SDK over stdio. Its `ServerInstructions` provide
 concise guidance on trusted GM access, readiness, native IDs, untrusted campaign
-content and the discovery interface. The SDK `tools/list` contract publishes 15
-read-only tools, each with a stable name, descriptive title, short description,
+content and the discovery interface. MVP 1F introduced 15 read-only tools.
+The movement preview extends the SDK `tools/list` catalogue to 16 tools, each
+with a stable name, descriptive title, short description,
 input schema and read-only/idempotent annotations. Title groups are Session,
 Tokens, Spatial and History. Invocations continue to use the stable names.
 
@@ -1632,7 +1633,9 @@ detached from the synchronized token during topology and terrain inspection.
 The pinned [`MovementBlockingTopology`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/vbl/MovementBlockingTopology.java#L49-L92)
 and [`AbstractAStarWalker`](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/walker/astar/AbstractAStarWalker.java#L218-L239)
 establish native movement wall and mask selection. The segment query uses a direct
-GM geometry check. Desktop movement parity remains unverified.
+GM geometry check. Five connected GM desktop route comparisons use the
+separate path preview described below. Broader desktop movement parity
+remains unverified.
 
 ### Vision context and geometric point samples
 
@@ -1703,20 +1706,82 @@ with `not_requested`, `vision_off`, `no_sight`, `missing_sight`, `unsupported_gr
 Current illumination, lighting and darkness composition, player-view permissions,
 individual fog composition, perception and desktop parity remain deferred.
 
-### Deferred route and movement cost
+<a id="deferred-route-and-movement-cost"></a>
+
+### Restricted movement path preview (MVP 1D.4)
+
+`preview_movement_path` accepts
+`mapId`, `tokenId`, a `to` object with integer `cellX` and `cellY` from −2,048
+through +2,048, and optional Boolean `includeDetails` (default false). It is
+available only to the trusted GM when native A* is enabled. The token must be
+on the requested map, on the token layer, snapped to both grid and scale, and
+anchored exactly to a native square grid cell. Other grid types, unsnapped
+tokens and unsupported native geometry return explicit statuses. The preview
+uses the server movement metric, rounding, movement blocking layers and current
+VBL movement policy, native walls, token masks, terrain modifiers, footprint
+and terrain exemptions. Fog is excluded. It previews one leg from the token's
+current anchor. The result contains only the requested token and path context,
+with no hidden blocker details. Movement execution and manual GM positioning
+remain independent of the preview.
+
+The Java model thread captures bounded inputs in a detached native zone.
+One worker searches that snapshot while the adapter handles other reads and
+incoming events. A second preview returns `busy`. The cooperative five-second
+search budget starts after capture. If the caller cancels or times out, C#
+sends a best-effort internal `cancel_movement_path` request with the original
+request ID. Cancellation never frees the slot before the worker exits.
+
+The model thread rechecks GM access, session health and model identity before
+publishing a result. Map reconciliation and observed changes to tokens, grids,
+walls, masks, policy, campaign or roster can invalidate even a negative result.
+This conservative check may report `stale` for changes on another map. The
+native protocol provides no atomic server revision. A caller can request a new
+preview once the session is synchronized.
+
+Result statuses include `success`, `exhausted`,
+`timeout`, `cancelled`, `work_limit`, `invalid_input`, `geometry_error`,
+`unsupported_grid`, `unsnapped`, `missing_policy`, `astar_disabled`,
+`unsupported_token`, `invalid_geometry`, `unsupported_geometry`,
+`invalid_scale`, `busy` and `stale`. Every preview result contains `campaignId`,
+`mapId`, `tokenId`, `to` and `status`. Successful results also contain `start`,
+`gridMetric` (`ONE_TWO_ONE`, `ONE_ONE_ONE`, `MANHATTAN`, `NO_DIAGONALS`),
+`unitsPerCell`, `vblBlocksMovement`, `rounding` (`NONE`, `CELL_UNIT`, `INTEGER`),
+`distance`, `stepCount` and `detailsStatus`. Distance is native rounded cost in
+map units. `stepCount` counts transitions between cells. A same-cell preview
+can succeed with zero steps and zero cost. Only `success` carries a distance.
+
+| `detailsStatus` | Response |
+| --- | --- |
+| `not_requested` | The default summary omits `cells`. |
+| `available` | The requested `cells` array contains the complete route as ordered `cellX` and `cellY` pairs, including both endpoints. |
+| `too_long` | The requested route exceeds 256 cells including endpoints. The summary omits the array. |
+
+Invalid arguments, unknown targets and unavailable native state can return
+MCP or IPC errors without a preview result.
+
+Exhaustion is relative to the native search envelope. Adaptive bounded search
+can still miss a cheaper route because the pinned heuristic may overestimate
+remaining cost on discounted or free terrain. Connected GM desktop
+comparison on 1.18.9 established agreement for five reference cases with a
+snapped one-cell token on a native square grid under `ONE_TWO_ONE` and VBL
+movement blocking disabled. The blocked reference displayed zero on the desktop
+after losing its path. Its MCP result was `exhausted` without cells or distance.
+Broader parity across configurations, fog, waypoint legs and player views
+remains unverified. See the
+[MVP 1D.4D validation record](../CHANGELOG.md#mvp-1d4d-desktop-validation).
 
 `AbstractAStarWalker` in the pinned runtime dereferences the desktop frame at line
 218 before checking the renderer. It also depends on renderer view, server policy,
-fog and desktop debug-label removal. A route calculation requires explicit view
-inputs, bounded work, cancellation and desktop parity. A geometric distance or a
+fog and desktop debug-label removal. The adapted preview classes accept explicit
+movement inputs and bypass desktop-only operations. A geometric distance or a
 segment with no topology contact cannot establish actual movement cost or route
 legality. See the [reuse assessment](REUSE-ASSESSMENT.md#native-capability-register)
 for the native A* adaptation decision.
 
 The [isolated native pathfinding design](NATIVE-PATHFINDING.md) records
-the approved synthetic GM single-leg preview, adaptive two-end search window,
+the synthetic proof, adaptive two-end search window,
 bounded mask selection and native topology reuse, pinned compatibility
-evidence and the validation required before connected route queries.
+evidence and the limited connected GM desktop comparison.
 
 ## Native selection IPC (7.2f)
 

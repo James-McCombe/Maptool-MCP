@@ -57,9 +57,11 @@ and vision context. [MVP 1E focused activity and chat](../README.md#focused-acti
 adds stored property observations, activity filters and received chat paging.
 [MVP 1F discovery](../README.md#discover-tools-and-guides-mvp-1f) adds SDK
 server instructions, concise tool titles and four optional static Markdown guides
-to the 15-tool interface. The owner accepted 1E and 1F after live observation.
-1D remains partially verified after the [corrective GM checks](../CHANGELOG.md).
-Desktop parity remains open. Shared consumer transport, filtered event
+to the 15-tool interface at that milestone. The owner accepted 1E and 1F after
+live observation. The original 1D spatial queries remain partially verified
+after the [corrective GM checks](../CHANGELOG.md). MVP 1D.4 adds a sixteenth tool
+and is accepted through [five GM desktop comparisons](../CHANGELOG.md#mvp-1d4d-desktop-validation).
+Broader desktop parity remains open. Shared consumer transport, filtered event
 notifications, HTTP, a progressive capability registry and procedural AI skills
 remain future proposals.
 Java resolves each inspection target against the synchronized native model.
@@ -161,8 +163,17 @@ and preserve the original work limit if a full result cannot be established.
 The native campaign catalogue getters can allocate before query caps
 apply. Queries retain no independent spatial history or separate campaign model.
 Stored fog exposure and geometric sight are separate from current illumination,
-player visibility and creature perception. Actual movement costs and route
-legality require further authorized work. Desktop parity remains pending. See the
+player visibility and creature perception. The read-only `preview_movement_path`
+computes one bounded trusted GM leg on a detached snapshot, with compact cost
+and step count on success and optional complete cells. The model thread captures
+inputs and owns publication. One compute worker uses a five-second cooperative
+search window after capture. Cancellation is best effort. Observed relevant
+events and changes to campaign, map or token lifetime invalidate the result.
+The tool requires snapped square-grid input and enabled native A*. Local
+freshness detection has no authoritative server revision. Five connected
+GM desktop cases agreed on the restricted square-grid preview in the accepted
+MVP 1D.4D milestone. Legal movement, route optimality and broader desktop
+parity remain pending. See the
 [spatial query contracts](PROTOCOL.md#native-spatial-queries-ipc-mvp-1d).
 
 ### Event awareness and information delivery

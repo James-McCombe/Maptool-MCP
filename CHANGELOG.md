@@ -1,5 +1,78 @@
 # Milestone history and validation
 
+## MVP 1D.4D desktop validation
+
+On 22 December 2026 the owner accepted the read-only movement preview
+through MVP 1D.4D. The owner confirmed the starting square, destinations
+and absence of waypoints. All five connected results matched the existing
+GM screenshots on MapTool 1.18.9, including the loss of the path at the
+blocked destination. See the [case results and movement policy](docs/NATIVE-PATHFINDING.md#connected-gm-desktop-validation).
+
+The first visit stopped before any preview. A display filter in the
+validation helper removed the token ID from its own comparison data.
+An offline reproduction confirmed the cause. The corrected helper kept
+the ID for comparison and continued to stop on genuine changes.
+
+All eight previews ran over one owner-approved replacement connection.
+The compact and detailed versions of the short route agreed. Repeating
+the detour returned identical cells, and a same-cell control succeeded
+with zero cost. The blocked destination returned `exhausted` without a
+distance. The token, footprint, map geometry, initiative and activity
+cursor matched the baseline at the final read.
+
+The hosting GM confirmed one join and departure per visit, the usual
+roster after disconnect and no unexpected effects. Both visits ended
+with the observer processes stopped and their TCP connections closed.
+The observer ran no macros, moved no tokens and saved no campaign.
+The comparison covers these five GM cases only. Player views, other
+movement policies and general route optimality remain unverified.
+
+## MVP 1D.4A–C — Read-only native path preview
+
+`preview_movement_path` adds a sixteenth read-only MCP tool to the persistent
+GM observer. It previews a single leg from a snapped square-grid token to a
+destination cell. The [path preview contract](docs/PROTOCOL.md#restricted-movement-path-preview-mvp-1d4)
+describes the compact result, optional ordered cells and unavailable outcomes.
+The [native design](docs/NATIVE-PATHFINDING.md) records the supported geometry
+and the limits of the restricted GM view.
+
+The adapter uses the same pinned 1.18.9 walker adaptation as the isolated
+proof under separate class names. Snapshot capture preserves native mask
+coordinates and avoids a campaign-wide property copy for each token.
+One worker searches the detached model while the adapter processes native
+events and other requests. The model thread checks the result again before
+publication, including when the search found no route.
+
+On 22 December 2026, the serial .NET Release build completed with zero warnings
+and zero errors. All 34 focused MCP and adapter process tests passed, followed
+by all 431 tests with no skips. The standalone and integrated Java 21 runs
+passed 64 route cases (46 routes and 18 expected exhausted searches), safety
+and adaptive checks and 16 comparisons of search windows. The full Java
+regression run completed all 63 top-level invocations, including the harness
+with 32 synthetic transport cases and 12 simulated sessions. The rehearsal
+client also compiled, with the ordinary walkers still resolving from the
+pinned JAR.
+
+The first integrated run exposed a `GridChanged` event from native grid
+construction. Cloning and detaching the grid passed the unchanged zero-event
+requirement. Six detached searches and the worker lifecycle checks passed,
+including concurrent ordinary reads, loss of GM access, stale negative
+results, timeout, cancellation, shutdown and the 256-cell detail boundary.
+In a separate synthetic timing check, capturing 128 movement-related tokens
+and 16,375 mask segments took 105, 35 and 28 ms across three calls. These
+measurements exclude search and do not establish desktop responsiveness.
+
+An offline end-to-end check sent compact, same-cell, detailed and blocked
+queries through the MCP SDK, C# adapter process and one persistent Java child
+using a synthetic GM session. The MCP server rejected a fractional coordinate
+before it reached Java. The campaign data, selection and status stayed
+unchanged. There were no outbound MapTool commands, refreshes or windows,
+and the Java process exited after cleanup.
+
+The owner accepted this offline checkpoint before the separate
+[1D.4D desktop comparison](#mvp-1d4d-desktop-validation). The preview
+grants no authority to move a token, run a macro or change the campaign.
+
 ## Native topology correction and adaptive pathfinding — offline checkpoint
 
 The Java adapter's existing movement and sight queries can now accept a
@@ -11,8 +84,8 @@ the retry cannot establish a result.
 The [isolated 1.18.9 walker](docs/NATIVE-PATHFINDING.md#adaptive-search-and-mask-selection)
 starts at 25 squares by default, covers at least the direct grid steps to the
 target and widens by five as needed. It reuses prepared topology across
-unchanged selections within a request. Route preview remains outside the
-connected adapter and MCP interface.
+unchanged selections within a request. At that checkpoint the route preview
+was isolated. MVP 1D.4A–C above adds the persistent adapter and MCP interface.
 
 On 22 December 2026, Java 21 compiled both the adapter and isolated proof.
 The four focused adapter checks passed and all 15 passive `StageOneTests`

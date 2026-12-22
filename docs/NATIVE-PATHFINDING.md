@@ -1,10 +1,11 @@
 # Native pathfinding design and isolated proof
 
-This isolated native Java proof of concept calculates a restricted GM
-preview of one token's route over a single leg. MapTool 1.18.9
-remains the supported runtime. The proof has its own source directory and
-launcher, independent of the regular Java overlay and C# console. Route and
-movement cost remain deferred for the connected adapter and MCP clients.
+The C# MCP server exposes `preview_movement_path` through the persistent
+trusted GM session. The native Java adapter calculates a single route from
+a token's current position using the adapted MapTool 1.18.9 walkers.
+The isolated proof shares the route calculation and keeps its own launcher,
+independent of the regular Java overlay and C# console. The owner accepted
+MVP 1D.4A–D after offline testing and the connected GM desktop comparison.
 
 ## Reuse decision
 
@@ -66,12 +67,14 @@ The reusable Java parts are the
 and its companion helpers
 [`PathPreview.java`](../src/MapTool.Headless.Java/src/isolatedPathfinding/java/net/rptools/maptool/client/walker/astar/PathPreview.java)
 and [`PreviewMasks.java`](../src/MapTool.Headless.Java/src/isolatedPathfinding/java/net/rptools/maptool/client/walker/astar/PreviewMasks.java).
-They compile together against the pin and share the desktop walker's
-existing A* search loop. These sources do not depend on the MCP application, C#,
-the test launcher or the isolation guards. The patch alone is incomplete.
+The [shared build script](../src/MapTool.Headless.Java/PathPreviewBuild.ps1)
+applies the patch to copies of the pinned sources and renames the two walkers
+before compilation. This preserves the native A* search loop and leaves the
+ordinary walkers in the JAR. The resulting classes have no dependency on MCP,
+C#, the test launcher or its isolation guards.
 
 `net.rptools.maptool.client.walker.astar.PathPreview.compute` operates on
-an explicitly supplied, exclusively owned synthetic zone, square-grid start
+an explicitly supplied, exclusively owned detached zone, square-grid start
 and goal cells, a token footprint, an optional moving-token identifier,
 terrain exemptions, native walker metric, a VBL movement policy and work
 limits. A second overload accepts `initialSearchSquares`, a positive integer
@@ -170,8 +173,9 @@ polygons. The preview compares the reconstructed mask areas by topology type
 against the selected source unions and rejects invalid polygons or any
 mismatch with `GEOMETRY_ERROR`. The externally bounded test JVM provides an additional
 deadline. The patch retains the desktop entry path and policy preparation.
-The detached restricted profile still requires a desktop GM comparison,
-including snap-to-grid behavior and policy selection, before claiming parity.
+The initial detached proof established offline behavior. Subsequent connected
+validation checked the restricted profile under a specific GM desktop
+configuration.
 
 ## Offline validation
 
@@ -202,7 +206,7 @@ or zone renderer. The JVM emitted the expected Java 21 Security Manager
 warnings. A separate run with a mismatched source file stopped before
 compilation.
 
-The five Drann Quays screenshots informed these synthetic cases. They use
+Five desktop reference screenshots informed these synthetic cases. They use
 50-pixel cells, five units per cell, alternating diagonal costs and a start
 at (0, 0). The fixtures do not load the campaign or recreate its exact geometry.
 
@@ -230,34 +234,81 @@ The larger window covers all the geometry. For each of four native metrics,
 the tests check a straight route, a diagonal, a blocked goal and a detour
 against explicit expected outcomes. Equivalent routes can use different cells.
 
+## Persistent GM observer
+
+The [snapshot builder](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativePathSnapshot.java)
+captures the current token anchor, footprint, terrain exemptions, units,
+rounding and server policy on the Java event dispatch thread. The search can
+detour beyond a straight segment, so capture includes the relevant map masks,
+walls and contributing tokens in native order. The proof's adaptive selector
+then decides which contours to prepare. The 128-token input limit applies to
+the source map before filtering.
+
+Three 1.18.9 details constrain this read-only copy.
+
+- Constructing a square grid fires `GridChanged`. The builder clones the exact
+  square grid type and replaces its mutable references on the detached copy.
+- The `Token` constructor copies campaign properties. The builder deserializes
+  only a fixed blank token literal through the bundled XStream library, then
+  assigns bounded movement fields. Request and campaign data never enter the
+  XML parser. It reads legacy defaults without normalizing the original token.
+- Serializing mask areas through native DTOs can reduce precision. Direct
+  `Area` copies preserve contours. Assigning them to the detached zone avoids
+  global change events. The builder relies on private fields in the pinned
+  model for event-free assembly and access to unnormalized values. Recheck
+  these fields and the preservation fixtures before changing MapTool versions.
+
+The [preview worker](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativePathPreview.java)
+accepts one job at a time. The cooperative five-second and 20,000-node search
+limits apply after capture. Ordinary reads and native updates can proceed
+during the search. The model thread checks GM access, session health, model
+identity and observed changes again before returning a result. This detects
+local invalidation without providing an atomic server revision.
+
+## Connected GM desktop validation
+
+Eight read-only previews through one persistent replacement MCP connection to
+MapTool 1.18.9 matched all five GM desktop references confirmed by the owner
+from screenshots. The configuration used a snapped one-cell token, a
+50-pixel square grid, five units per cell, `ONE_TWO_ONE`, rounding `NONE`
+and `vblBlocksMovement` false.
+
+| Desktop reference | Connected MCP result |
+| --- | --- |
+| Short route | Success, 10 units and 2 steps |
+| Long route | Success, 50 units and 9 steps |
+| North blocked destination | Exhausted, with no ordered cells or distance. The desktop lost its path and displayed zero. |
+| South leftward detour | Success, 30 units and 5 steps, with an identical repeat |
+| Extended route | Success, 155 units and 29 steps |
+
+The same-cell control succeeded with zero units and zero steps. The direct
+lines for the north, south and extended targets contacted MBL and WALL_VBL,
+with MBL blocking movement. These results establish agreement for the five
+reference cases. See the
+[MVP 1D.4D validation record](../CHANGELOG.md#mvp-1d4d-desktop-validation).
+
 ## Remaining limits
 
-The owner review gate precedes any connected route work. A future connected
-preview would need to capture consistent model inputs on the model owner
-thread, including all relevant barriers, terrain, exemption,
-footprint, metric, role, policy and visibility information. It must avoid
-native getters with mutation side effects, discard results after relevant
-state changes, bound geometry preparation and search, and release walker
-resources. Whole-route detours may require geometry outside a segment's
-local masks. A stale, incomplete or unavailable view must yield an explicit
-unavailable outcome.
+The restricted GM preview excludes fog. It requires native A* and a snapped,
+exactly aligned token on a square grid. A route does not establish movement
+legality or a player's view. Broader desktop agreement and route optimality
+remain unverified.
 
-Further grid types, player viewpoints, fog composition, waypoint handling
-and desktop behavior require independent parity cases. Cumulative native
+Further grid types, player viewpoints, fog composition, waypoint handling,
+and movement policies require independent parity cases. Cumulative native
 cost and diagonal parity need preservation across any future waypoint legs.
 The pinned native empty-fog behavior also needs independent characterization.
-Desktop comparison would require the same geometry, cells, scale, metric,
+Future desktop comparisons require the same geometry, cells, scale, metric,
 footprint, policy and waypoints on both sides.
 Any geometry backport requires separate reproduction of the upstream defect
 and validation against the pin.
 
 The checked-in tests use synthetic data. The separate
 [offline replay](../CHANGELOG.md#native-topology-correction-and-adaptive-pathfinding--offline-checkpoint)
-used numeric geometry on a detached grid. Connected route preview,
-a public MCP contract, server authorization, movement execution,
+used numeric geometry on a detached grid. Broader server authorization, movement execution,
 callbacks, framework rules and inference of crossed cells remain separate
 future work. Existing `Path` serialization omits search distance and
 cancellation, so its endpoints alone cannot establish a successful calculation.
 
-See the [protocol record](PROTOCOL.md#deferred-route-and-movement-cost) and
+See the [protocol record](PROTOCOL.md#restricted-movement-path-preview-mvp-1d4) and
 [upstream provenance](../third_party/maptool/1.18.9/provenance.md).

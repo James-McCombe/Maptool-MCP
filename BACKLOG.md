@@ -5,7 +5,8 @@ Scope, priority and implementation details remain subject to owner approval. Com
 ## Current checkpoint
 
 The owner accepted MVP 1A–1C, 1E and 1F, including the property corrections.
-Acceptance of MVP 1D covers the verified spatial improvements. The
+MVP 1D acceptance covers the verified spatial improvements and the bounded
+GM path preview through 1D.4D. The
 [remaining geometry checks](#read-only-spatial-geometry-follow-up) are open.
 
 - [x] MVP 1A — Status, map discovery and encounter inspection through one
@@ -16,7 +17,7 @@ Acceptance of MVP 1D covers the verified spatial improvements. The
   Live observation verified two owner-performed token moves and an initiative
   turn advance in one session.
 
-The local stdio observer now exposes 15 read-only tools to a trusted GM
+The local stdio observer now exposes 16 read-only tools to a trusted GM
 consumer. Activity and chat are bounded and process-local. Consumers poll
 with their own cursors and refresh current state after an activity gap.
 Missing chat cannot be recovered from a campaign snapshot. See the
@@ -43,10 +44,11 @@ campaign access, compatibility testing, dependency or external code approvals.
 | Increment | Scope and disposition |
 | --- | --- |
 | 1D.1–3 | Footprints, distance and nearby searches matched the GM display. The adjacent line and footprint sweep were clear. Dense topology still needs follow-up. |
-| 1D.4 | Native route and movement cost deferred pending the desktop view dependency below. |
+| 1D.4A–C | Accepted bounded square-grid GM path preview through the persistent MCP session on MapTool 1.18.9. |
+| 1D.4D | Accepted after all five [GM desktop references](CHANGELOG.md#mvp-1d4d-desktop-validation) matched. |
 | 1D.5 | Sight and fog settings matched the GM display. The geometric sight sample was indeterminate. Full illumination and player views remain deferred. |
 | 1E.1–3 | Accepted property comparisons, independent filtered activity pages and audience-filtered chat. Live checks covered a small edit alongside unchanged large values. The 120 KB and larger cases passed offline. |
-| 1F | Accepted SDK discovery, four optional guides and 15 read-only tools. |
+| 1F | Accepted SDK discovery for the original 15 read-only tools and four optional guides. |
 
 Reuse the [pinned native APIs](docs/REUSE-ASSESSMENT.md#native-capability-register)
 and the existing native event and query paths. This avoids a second geometry
@@ -111,14 +113,14 @@ or test execution. Retain MapTool 1.18.9 as the supported baseline.
   mask, wall and terrain contacts. A clear segment cannot establish legal
   movement. See [spatial queries](README.md#spatial-queries-mvp-1d).
 - [ ] Compare boundary contact, moving-token exclusion, wall changes and
-  policy with desktop behaviour in the proposed owner session. See
+  other movement policies with the desktop in a separately approved session. See
   [movement cases](docs/REUSE-BURGUER.md).
-- [ ] Defer native A* routes and movement costs. In MapTool 1.18.9,
-  `AbstractAStarWalker` dereferences the absent desktop frame for its renderer,
-  obtains topology and fog from the view and schedules debug label removal.
-  A zero-length route or a straight-line distance cannot establish route cost.
-  Revisit after the separately authorized upstream compatibility assessment
-  with explicit view inputs, bounded work, cancellation and desktop parity.
+- [x] Preview a single route and its cost for a snapped square-grid token
+  using the [adapted native A* walkers](docs/NATIVE-PATHFINDING.md#persistent-gm-observer).
+  The GM preview takes explicit movement inputs and excludes fog.
+- [ ] Evaluate other grids, viewpoints, waypoint legs and movement policies
+  against independent desktop cases. Keep movement execution and rules
+  interpretation separate from route preview.
 - [x] Inspect native sight configuration, attached lights, separate global
   and token fog histories, and point samples of geometric token sight.
 - [ ] Defer the illuminated view and player visibility. Resolve the native

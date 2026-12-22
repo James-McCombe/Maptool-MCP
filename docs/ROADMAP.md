@@ -37,7 +37,8 @@ The natural development direction, subject to separate owner approval, is:
    through Increment 5. General execution in 7.2 remains open.
 3. Read-only MCP observation, selective creature inspection and bounded
    encounter activity polling (MVP 1A–1C, accepted). Independent spatial
-   inspection (MVP 1D, partially verified with desktop parity pending),
+   inspection (MVP 1D, partially verified) and bounded square-grid GM
+   movement preview (MVP 1D.4A–D, accepted),
    then focused activity filtering, stored property comparisons and recent chat
    (MVP 1E, accepted), followed by
    standard tool metadata and static guide resources (MVP 1F, accepted).
@@ -114,7 +115,10 @@ requires separate approval.
 Deterministic spatial capabilities allow AI clients to understand the map without
 relying on screenshots. The [corrective GM checks](../CHANGELOG.md) confirmed
 nearby line and footprint queries. A longer diagonal and geometric sight still
-reached work limits. Desktop parity and further work require owner approval.
+reached work limits. The bounded trusted GM path preview is implemented for
+snapped square-grid tokens with native A* enabled through the persistent MCP
+session on MapTool 1.18.9. The owner confirmed agreement with
+[five GM desktop references](../CHANGELOG.md#mvp-1d4d-desktop-validation).
 
 - [x] Grid size and geometric distance calculations (offline).
 - [x] Radius and proximity queries (offline).
@@ -123,8 +127,10 @@ reached work limits. Desktop parity and further work require owner approval.
 - [x] Token size and supported occupied footprint queries (offline).
 - [ ] Movement range calculations.
 - [ ] Reachability and movement options.
-- [ ] Pathfinding.
-- [ ] Terrain, topology, obstacles and movement costs.
+- [x] Bounded single-leg square-grid GM path preview.
+- [ ] Wider pathfinding support, including other grid types and viewpoints.
+- [x] Native terrain, topology and movement cost within the restricted GM preview.
+- [ ] Broader movement cost and legality verification.
 - [x] Vision-blocking and movement-blocking topology contacts (offline geometric queries).
 - [ ] Walls and doors.
 - [ ] Full line of sight and player view (offline geometric sight point sample available).
@@ -142,9 +148,9 @@ The independent spatial milestone provides read-only occupied footprint queries,
 geometric distances and areas, segment obstruction checks using native grid, wall
 and mask geometry from 1.18.9, and vision context with a bounded geometric sight
 sample. A segment result describes geometric obstruction under the current native
-policy. Movement legality, path costs, illumination and creature knowledge remain
-separate questions. Later authorized work could adapt native A* walkers and full
-visibility calculations with explicit view inputs and desktop parity evidence.
+policy. A separate [native A* preview](NATIVE-PATHFINDING.md) can find a detour
+and report its movement cost. Movement legality, illumination and creature
+knowledge remain separate questions.
 See [spatial queries](../README.md#spatial-queries-mvp-1d) for the current scope. The
 [BurguerJohn assessment](REUSE-BURGUER.md) provides movement and door regression
 references, including footprint sweep and topology preservation cases.
@@ -322,8 +328,10 @@ process and connection boundaries are recorded in the architecture. See
 
 The accepted read-only MCP server, partially verified MVP 1D spatial tools and
 accepted MVP 1E focused history tools share one persistent native GM session.
-MVP 1F adds local discovery metadata to the resulting 15 read-only tools. See
-[usage](../README.md#read-only-mcp-observer-mvp-1a).
+MVP 1F introduced local discovery metadata for 15 read-only tools and
+four optional guides. The movement preview extends the catalogue to 16 tools.
+The adapter discards a preview if it observes a relevant change during the
+search. See [observer usage](../README.md#read-only-mcp-observer-mvp-1a).
 The list below includes both established capabilities and potential extensions.
 
 - [x] Campaign and map discovery.
@@ -331,7 +339,8 @@ The list below includes both established capabilities and potential extensions.
 - [ ] Token movement.
 - [ ] Token property modifications.
 - [ ] Initiative management.
-- [x] Focused spatial queries (partial live verification, desktop parity pending).
+- [x] Focused spatial queries (partial live verification).
+- [x] Restricted square-grid GM movement path preview ([desktop evidence](../CHANGELOG.md#mvp-1d4d-desktop-validation)).
 - [x] Bounded encounter activity retrieval through cursor polling.
 - [x] Focused activity filters, observed raw property changes and recent GM chat retrieval (offline).
 - [x] Standard MCP tool metadata, server instructions and optional static guide resources (offline).
@@ -364,7 +373,7 @@ shared-login authorization remain design work requiring separate approval.
 
 ### Capability Discovery and Registry (Future proposal)
 
-Today an MCP client can list 15 read-only **tools**, their purpose-grouped titles,
+Today an MCP client can list 16 read-only **tools**, their purpose-grouped titles,
 descriptions and input schemas. MVP 1F also provides four static guides through
 standard MCP resource discovery and reading. See [tool and guide discovery](../README.md#discover-tools-and-guides-mvp-1f)
 for the offline implementation. The guides can be loaded individually without
