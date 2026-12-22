@@ -46,7 +46,7 @@ testing, new dependencies or external code adoption is authorized here.
 | 1D.4 | Native route and movement cost deferred pending the desktop view dependency below. |
 | 1D.5 | Offline checks passed for historical fog, lights and geometric sight. Full illuminated and player views deferred. |
 | 1E.1–3 | Offline checks passed for property comparisons, audience-filtered chat and independent filtered activity pages. |
-| 1F | Improve tool discovery, contracts and workflows using the existing MCP interface. |
+| 1F | Offline checks passed for SDK discovery, four optional guides and all 15 tools in one synthetic session. |
 
 Reuse the [pinned native APIs](docs/REUSE-ASSESSMENT.md#native-capability-register)
 and the existing native event and query paths. This avoids a second geometry
@@ -149,9 +149,9 @@ authorization or change to milestone priorities.
   native objects where supported and necessary. Keep campaign state and event
   processing independent of model activity and bound the information entering
   AI context.
-- Explore progressive discovery of available tools and their contracts,
-  including inputs, results, permissions and limits. Procedural skills should
-  guide how consumers combine available tools for specific workflows.
+- The current SDK lists tools and schemas and serves four optional guides.
+  Consider a searchable catalog only if tool selection outgrows this approach.
+  Keep future procedural skills and their execution with consumers.
 - Explore independently tracked consumers sharing the same MapTool connection,
   including separate event filters, checkpoints and visibility
   boundaries. Distinguish retained observations from current authoritative

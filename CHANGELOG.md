@@ -1,5 +1,41 @@
 # Milestone history and validation
 
+## MVP 1F — Local tool and guide discovery
+
+The observer advertises 15 read-only tools through the SDK with categorized
+titles, input schemas and short descriptions. Four optional static resources
+explain session setup, spatial queries, activity and chat. Clients can
+retrieve them through [standard MCP discovery](README.md#discover-tools-and-guides-mvp-1f).
+No custom registry, procedural skill engine or additional connection is needed.
+
+An offline stdio check initialized the server, listed tools and guides, read
+each guide, rejected an unknown URI and exited cleanly without Java, MapTool
+files or credentials. For the same 15 tools, the descriptions went from
+5,133 to 2,318 characters. The compact UTF-8 `tools/list` result went from
+14,919 to 12,568 bytes. The initialization instructions add 647 characters
+once per session. Model token usage was not measured.
+
+Independent review verified the resource allowlist and lazy session boundary.
+Review follow-ups clarified synchronization and initial chat truncation and
+added a check that guide examples cover every listed tool.
+
+The final Release build passed with zero warnings or errors. Parallel
+builds sometimes exited without diagnostics inside the sandbox. Both a
+serialized build and the standard parallel build with command approval
+succeeded. All 19 focused MCP cases and all 427 .NET regression tests
+passed with no skips. VSTest reported its existing artifacts-directory
+fallback. The Java implementation remained at the 61-case MVP 1E baseline.
+
+An additional offline integration check exercised all 15 tools through
+one Java process. The temporary fixture substituted a synthetic GM, an
+in-memory map and a simulated connected transport. The production MCP
+server, process bridge and native request handler handled the requests.
+Checks covered spatial results, filtered property changes, independent
+cursor reads, admitted and excluded chat, static button inspection and
+shutdown. The fixture recorded zero attempts to open a connection or send
+commands. No live session or campaign files were involved. See the
+[consolidated GM checks](BACKLOG.md#consolidated-owner-validation-pending).
+
 ## MVP 1E — Selective encounter awareness
 
 `get_recent_activity` distinguishes actual stored property changes from

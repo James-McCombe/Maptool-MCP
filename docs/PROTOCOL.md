@@ -16,6 +16,7 @@ Established behaviour and limitations for MapTool 1.18.9. See [supported version
 - [Native encounter activity IPC (MVP 1C)](#native-encounter-activity-ipc-mvp-1c)
 - [Native spatial queries IPC (MVP 1D)](#native-spatial-queries-ipc-mvp-1d)
 - [Native recent chat IPC (MVP 1E)](#native-recent-chat-ipc-mvp-1e)
+- [MCP tool and guide discovery (MVP 1F)](#mcp-tool-and-guide-discovery-mvp-1f)
 - [Native selection IPC (7.2f)](#native-selection-ipc-72f)
 - [Passive game data](#passive-game-data)
 - [Native macro enumeration IPC (7.2g.1)](#native-macro-enumeration-ipc-72g1)
@@ -1140,8 +1141,8 @@ focused activity and chat queries.
 | `inspect_add_on_script` | namespace, assetKey, path |
 | `shutdown` | none |
 
-The [MVP 1A MCP observer](../README.md#read-only-mcp-observer-mvp-1a)
-provides three tools. Its `get_status` uses the internal `get_observer_status` query
+The original [MVP 1A MCP observer](../README.md#read-only-mcp-observer-mvp-1a)
+introduced three tools. Its `get_status` uses the internal `get_observer_status` query
 to capture connection health and campaign identity together. Java returns
 a null campaign during reconciliation or transport loss. The other two tools
 use `list_maps` and `get_encounter`. Both reject reads during reconciliation.
@@ -1155,6 +1156,8 @@ MVP 1D exposes the [spatial queries](#native-spatial-queries-ipc-mvp-1d)
 with compact native response projections.
 MVP 1E adds property comparisons and filters to the existing activity query
 and exposes [recent chat](#native-recent-chat-ipc-mvp-1e) with a separate cursor.
+MVP 1F adds [standard MCP discovery metadata and static guides](#mcp-tool-and-guide-discovery-mvp-1f)
+in C#, outside the native IPC dispatch interface.
 MCP consumers receive tool results, never the unsolicited native event stream.
 
 `NativeAdapter.encounter` looks up the exact map ID and reads the initiative
@@ -1199,6 +1202,34 @@ Presentation observations outside a controlled callback scope use the
 initialization in memory for fixture verification. Native source provenance
 and limitations remain in the runtime investigation. Chat uses the confirmed
 MessageMsg/TextMessageDto contract and EDT dispatch.
+
+## MCP tool and guide discovery (MVP 1F)
+
+`NativeMcpServer` uses the MCP SDK over stdio. Its `ServerInstructions` provide
+concise guidance on trusted GM access, readiness, native IDs, untrusted campaign
+content and the discovery interface. The SDK `tools/list` contract publishes 15
+read-only tools, each with a stable name, descriptive title, short description,
+input schema and read-only/idempotent annotations. Title groups are Session,
+Tokens, Spatial and History. Invocations continue to use the stable names.
+
+`NativeMcpDiscovery` serves four static resource entries through the standard
+SDK `resources/list` and `resources/read` handlers. Each entry has name, title,
+description, exact URI and `text/markdown` MIME type. They are
+`maptool://guide/session`, `maptool://guide/spatial`, `maptool://guide/activity`
+and `maptool://guide/chat`. Reading returns a single text resource with unchanged
+URI and MIME type. For example, send `resources/read` with parameters
+`{"uri":"maptool://guide/session"}`. Unknown or altered URI strings return the
+MCP `InvalidParams` error. URI lookup uses exact string equality without
+normalization or external resolution.
+
+Initialization, tool listing, and resource listing and reading all remain local to
+the C# process. They require neither Java nor campaign or credential access. The
+first valid native data tool call triggers the lazy Java startup, and subsequent
+calls share that session. Discovery and optional static guides remain available
+before startup and after native failure. These guides are authored examples and
+operation limitations, independent of campaign content. No dynamic registry,
+resource subscription or procedural skill infrastructure is supplied. MVP 1F has
+an offline implementation awaiting live GM client verification.
 
 ## Native campaign event synchronization (7.2e)
 

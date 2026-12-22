@@ -39,10 +39,11 @@ The natural development direction, subject to separate owner approval, is:
    encounter activity polling (MVP 1A–1C, accepted). Independent spatial
    inspection (MVP 1D, offline implementation awaiting live verification and desktop parity),
    then focused activity filtering, stored property comparisons and recent chat
-   (MVP 1E, offline implementation awaiting live GM verification).
+   (MVP 1E, offline implementation awaiting live GM verification), followed by
+   standard tool metadata and static guide resources (MVP 1F, offline implementation).
 4. Macro execution and authoritative verification, following owner approval of the implementation approach.
 5. Additional focused queries and operations as requirements emerge.
-6. Capability discovery and registry.
+6. Advanced capability discovery and registry beyond standard MCP listing and static guides.
 7. Reusable AI skills and specialized integrations.
 
 See the [read-only MCP observer](../README.md#read-only-mcp-observer-mvp-1a)
@@ -319,7 +320,8 @@ process and connection boundaries are recorded in the architecture. See
 ## MCP Integration
 
 The accepted MVP 1A–1C read-only MCP server and offline MVP 1D spatial and
-MVP 1E focused history tools share one persistent native GM session. See
+MVP 1E focused history tools share one persistent native GM session. MVP 1F
+adds local discovery metadata to the resulting 15 read-only tools. See
 [usage](../README.md#read-only-mcp-observer-mvp-1a).
 The list below includes both established capabilities and potential extensions.
 
@@ -331,6 +333,7 @@ The list below includes both established capabilities and potential extensions.
 - [x] Focused spatial queries (offline implementation, pending live verification and desktop parity).
 - [x] Bounded encounter activity retrieval through cursor polling.
 - [x] Focused activity filters, observed raw property changes and recent GM chat retrieval (offline).
+- [x] Standard MCP tool metadata, server instructions and optional static guide resources (offline).
 - [x] Token macro discovery and inspection.
 - [ ] Approved execution using the shared persistent session.
 - [x] Encounter state inspection.
@@ -360,8 +363,11 @@ shared-login authorization remain design work requiring separate approval.
 
 ### Capability Discovery and Registry (Future proposal)
 
-Today an MCP client can list the read-only **tools** and their input
-schemas. As the catalog grows, an AI should be able to find a relevant tool
+Today an MCP client can list 15 read-only **tools**, their purpose-grouped titles,
+descriptions and input schemas. MVP 1F also provides four static guides through
+standard MCP resource discovery and reading. See [tool and guide discovery](../README.md#discover-tools-and-guides-mvp-1f)
+for the offline implementation. The guides can be loaded individually without
+starting Java. As the catalog grows, an AI should be able to find a relevant tool
 by purpose and request its full contract only when needed. A **skill** would
 teach a workflow using available tools. Clients could load that guidance on
 demand and reuse it across turns.
@@ -403,8 +409,9 @@ mechanics. Keep PF2E rules engine functionality outside MapTool MCP.
 > discover and orchestrate those capabilities through focused interfaces and
 > reusable skills. Detailed native information is retrieved only when required.
 
-The registry design, discovery operations and any supporting skills remain
-future proposals requiring separate owner approval.
+The advanced registry design, any additional discovery operations beyond standard
+MCP listing and resource reading, and supporting procedural skills or subscriptions
+remain future proposals requiring separate owner approval.
 
 ## AI Combat Controller
 

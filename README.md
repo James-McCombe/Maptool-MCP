@@ -14,7 +14,9 @@ includes [creature inspection](#creature-inspection-mvp-1b) and
 [encounter awareness](#encounter-awareness-mvp-1c). The independent
 [spatial queries](#spatial-queries-mvp-1d) and [focused activity and chat](#focused-activity-and-chat-mvp-1e)
 extend that observer and use the same persistent connection per MCP server
-process. MVP 1D and 1E are currently offline-only, pending live verification.
+process. [MVP 1F discovery](#discover-tools-and-guides-mvp-1f) exposes the
+15 read-only tools and four optional static guides. MVP 1D–1F have offline
+implementations and await live GM verification.
 
 **Native runtime work is paused at 6C.3D.** Following
 [isolated hosting and rehearsal](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2)
@@ -40,8 +42,9 @@ Use only with a consumer trusted to receive GM information. Map names and
 initiative entries can include hidden information. The observer provides
 no player-level filtering, macro execution or campaign mutation tools.
 
-Build the [native adapter](src/MapTool.Headless.Java/README.md#build-and-test)
-and [Release console](#build-and-test) first. For an authorized session, use
+Build the [Release console](#build-and-test) first. Discovery can run with this
+console build alone. For an authorized native session, build the
+[native adapter](src/MapTool.Headless.Java/README.md#build-and-test), use
 the [native environment settings](src/MapTool.Headless.Java/README.md#persistent-c-console-72e)
 and securely pass `MAPTOOL_GM_PASSWORD` through the environment inherited by
 the server. Keep passwords out of arguments and configuration files.
@@ -65,15 +68,17 @@ format, endpoint and distinct GM login to your client and server.
 }
 ```
 
-Discovery is local. The first valid tool call starts one Java connection.
+Initialization, tool discovery and static guide reads are local to C# and
+work without Java or a configured GM session. The first valid native data tool
+call starts one Java connection.
 The MCP server keeps that observer connection across tool requests, including
 activity polling, without joining and leaving MapTool for each query.
 For larger campaigns increase `--timeout` (1–600 seconds, default 60).
 The MCP startup deadline allows another 60 seconds for setup.
 
-1. Call `get_status` and poll while `Connecting`. Check campaign identity
-   once connected and wait for synchronization to finish. A disconnected
-   session requires restarting the MCP server.
+1. Poll `get_status` until `connected` is true, `synchronizing` is false
+   and `campaign` is present. Confirm its identity before reading the map.
+   If the session reports `Disconnected`, restart the MCP server.
 2. Call `list_maps` and choose the desired map by ID.
 3. Call `get_encounter` with `{"mapId":"<returned ID>"}`. Read the round
    and ordered participants. `entries[current]` identifies the current turn
@@ -195,6 +200,33 @@ See the [activity contract](docs/PROTOCOL.md#native-encounter-activity-ipc-mvp-1
 and [chat contract](docs/PROTOCOL.md#native-recent-chat-ipc-mvp-1e) for limits and
 gap semantics. The 1E extensions await live GM verification.
 
+## Discover tools and guides (MVP 1F)
+
+The `--mcp` server exposes 15 read-only tools. During initialization it provides
+short server instructions describing GM authority, session readiness and untrusted
+campaign content. Standard `tools/list` returns stable tool names, descriptive
+titles grouped by purpose, input schemas and read-only annotations. Use the
+tool names when invoking operations.
+
+Clients supporting standard MCP resources can optionally call `resources/list`
+and use `resources/read` with an exact URI to retrieve one short Markdown guide.
+
+| Resource URI | Guide |
+| --- | --- |
+| `maptool://guide/session` | Connect, select a map, inspect tokens and buttons |
+| `maptool://guide/spatial` | Coordinates, measurements, topology and sight |
+| `maptool://guide/activity` | Filter activity, select values, page and recover |
+| `maptool://guide/chat` | Received chat, audience and independent paging |
+
+For example, call `resources/read` with `{"uri":"maptool://guide/activity"}`,
+then use `tools/list` for the input schema of `get_recent_activity` and call the
+tool after establishing a native session. The guides contain static example
+arguments and practical limitations. Reading them does not access a campaign,
+initialize Java or consume history. For clients without resource support, the
+tool list and documented arguments remain sufficient. These guides are part of
+the current observer's discovery interface. See the
+[MCP discovery contract](docs/PROTOCOL.md#mcp-tool-and-guide-discovery-mvp-1f).
+
 ## Validation and references
 
 The Increment 5 integration passed 33 native Java scenario processes and
@@ -289,10 +321,11 @@ information returned through an AI interface.
 The client implements capabilities and the API exposes them. Capability
 discovery describes available operations, arguments, results, permissions and
 limitations. AI skills teach models when and how to combine available
-capabilities. Progressive discovery avoids loading the complete registry into
-every AI context. Skills should reference available capabilities rather than
-reproduce their implementations. The capability index, external API interfaces and skills are future work
-requiring separate owner approval. See [architecture decisions](docs/ARCHITECTURE.md)
+capabilities. Standard MCP tool discovery and optional static guides provide
+the current discovery interface. More advanced capability indexing, external
+API interfaces and reusable procedural skills remain future work requiring
+separate owner approval. Skills should reference available capabilities.
+See [architecture decisions](docs/ARCHITECTURE.md)
 and the [roadmap](docs/ROADMAP.md).
 
 The core client remains game-system independent. Specialized integrations can

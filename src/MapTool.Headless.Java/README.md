@@ -232,6 +232,11 @@ which suppresses unsolicited raw chat IPC events only in MCP mode. The ordinary
 console keeps its existing chat event stream. Recent chat uses explicit paging and
 returns bounded, sanitized plain text. See [recent chat IPC](../../docs/PROTOCOL.md#native-recent-chat-ipc-mvp-1e)
 for audiences, limits and recovery. Live GM verification remains pending.
+[MVP 1F tool discovery and guides](../../README.md#discover-tools-and-guides-mvp-1f)
+are implemented entirely in C#. Standard MCP initialization, `tools/list`,
+`resources/list` and `resources/read` require no Java adapter or GM credentials.
+The first valid native data tool call starts a Java session using the existing
+prerequisites and launch configuration.
 [MVP 1D spatial queries](../../README.md#spatial-queries-mvp-1d) use native
 grid and footprint geometry, distance and area measurements, bounded
 movement-segment topology contacts, and GM vision context through MCP. They have offline fixture

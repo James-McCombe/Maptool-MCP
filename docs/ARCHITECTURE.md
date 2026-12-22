@@ -55,10 +55,12 @@ bounded activity polling. [MVP 1D spatial queries](../README.md#spatial-queries-
 extend the same observer with offline-only geometry, distance, topology contacts
 and vision context. [MVP 1E focused activity and chat](../README.md#focused-activity-and-chat-mvp-1e)
 adds stored property observations, activity filters and received chat paging.
-Live verification remains pending for 1D and 1E, and spatial desktop parity
-remains pending. Shared consumer transport, filtered event notifications,
-HTTP, progressive capability discovery and procedural AI skills remain future
-proposals.
+[MVP 1F discovery](../README.md#discover-tools-and-guides-mvp-1f) adds SDK
+server instructions, concise tool titles and four optional static Markdown guides
+to the 15-tool interface. Live verification remains pending for 1D–1F and spatial
+desktop parity remains pending. Shared consumer transport, filtered event
+notifications, HTTP, a progressive capability registry and procedural AI skills
+remain future proposals.
 Java resolves each inspection target against the synchronized native model.
 C# checks returned identities and explicitly projects the creature responses,
 including property values and native macro definitions only on request.
@@ -194,8 +196,11 @@ stdio and retain their own native observer sessions.
 
 Use existing framework operations where supported. Keep rules providers, procedural skills, campaign memory and AI orchestration independently accessible. See the [framework-first roadmap](ROADMAP.md#framework-first-mechanical-execution) for prospective workflows.
 
-Future progressive tool discovery describes available operations, their
-contracts, permissions and limitations. Procedural AI skills teach consumers
+Standard MCP discovery already describes the available operations and their
+input contracts. Static guides and server instructions provide concise examples
+and boundaries from C# without starting the native session or accessing campaign
+data. Future progressive tool discovery could expand operation and permission
+metadata. Procedural AI skills teach consumers
 how to use available tools together in workflows. An optional external rules
 provider interprets game-system mechanics and options using its own rules
 references and any authorized data obtained through MapTool MCP or other
