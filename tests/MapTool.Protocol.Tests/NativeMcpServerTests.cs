@@ -94,7 +94,7 @@ public class NativeMcpServerTests
         {
             var tools = await client.ListToolsAsync(cancellationToken: token);
             CollectionAssert.AreEquivalent(new[] { "get_status", "list_maps", "get_encounter", "list_tokens", "get_token",
-                "list_token_macros", "inspect_token_macro" },
+                "list_token_macros", "inspect_token_macro", "get_recent_activity" },
                 tools.Select(tool => tool.Name).ToArray());
             foreach (var tool in tools)
             {
@@ -117,6 +117,20 @@ public class NativeMcpServerTests
             Assert.AreEqual(int.MinValue, indexSchema.GetProperty("minimum").GetInt32());
             Assert.AreEqual(int.MaxValue, indexSchema.GetProperty("maximum").GetInt32());
             Assert.IsFalse(inspectSchema.GetProperty("properties").GetProperty("includeSource").GetProperty("default").GetBoolean());
+            var activitySchema = tools.Single(tool => tool.Name == "get_recent_activity").JsonSchema;
+            Assert.AreEqual("mapId", activitySchema.GetProperty("required")[0].GetString());
+            var activityProperties = activitySchema.GetProperty("properties");
+            Assert.AreEqual(200, activityProperties.GetProperty("after").GetProperty("maxLength").GetInt32());
+            Assert.AreEqual(1, activityProperties.GetProperty("limit").GetProperty("minimum").GetInt32());
+            Assert.AreEqual(50, activityProperties.GetProperty("limit").GetProperty("maximum").GetInt32());
+            Assert.AreEqual(25, activityProperties.GetProperty("limit").GetProperty("default").GetInt32());
+            Error(await client.CallToolAsync("get_recent_activity", cancellationToken: token));
+            Error(await client.CallToolAsync("get_recent_activity", MapArgument(" "), cancellationToken: token));
+            foreach (var invalid in new object?[] { "", " ", null, 1, new string('x', 201) })
+                Error(await client.CallToolAsync("get_recent_activity", new Dictionary<string, object?>(MapArgument("fixture")) { ["after"] = invalid }, cancellationToken: token));
+            foreach (var invalid in new object?[] { "1", 0, 51, 1.5, null, true, long.MaxValue })
+                Error(await client.CallToolAsync("get_recent_activity", new Dictionary<string, object?>(MapArgument("fixture")) { ["limit"] = invalid }, cancellationToken: token));
+            Error(await client.CallToolAsync("get_recent_activity", new Dictionary<string, object?>(MapArgument("fixture")) { ["operation"] = "shutdown" }, cancellationToken: token));
 
             Error(await client.CallToolAsync("get_status", new Dictionary<string, object?> { ["operation"] = "shutdown" }, cancellationToken: token));
             Error(await client.CallToolAsync("list_maps", MapArgument("fixture"), cancellationToken: token));
@@ -165,6 +179,78 @@ public class NativeMcpServerTests
             Error(await client.CallToolAsync("inspect_token_macro", arbitraryOperation, cancellationToken: token));
 
             Assert.AreEqual(0, Volatile.Read(ref starts));
+        });
+    }
+
+    [TestMethod]
+    public async Task ActivityCheckpointPagesPreserveScopeAndFilterUnexpectedFields()
+    {
+        await RunSessionAsync(() => new NativeAdapterProcess(Fixture("""
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            while ($line = [Console]::ReadLine()) {
+              $r = $line | ConvertFrom-Json
+              $response = @{id=$r.id;success=$true;result=@{}}
+              switch ($r.operation) {
+                'get_observer_status' { $response.result = @{connected=$true} }
+                'get_encounter' {
+                  $response.result = @{mapId='map-fixture';campaignId='campaign-fixture';activityCursor='checkpoint';entries=@()}
+                }
+                'get_recent_activity' {
+                  $response.result = '{"campaignId":"campaign-fixture","mapId":"map-fixture","nextCursor":"tip","gap":false,"gapReason":"none","hasMore":false,"events":[],"private":"fixture-private-diagnostic"}' | ConvertFrom-Json
+                  if ($r.parameters.mapId -eq 'wrong') {
+                    $response.result.private = 'fixture-private-diagnostic'
+                  } elseif ($r.parameters.mapId -eq 'map-fixture' -and $r.parameters.after -eq 'checkpoint' -and $r.parameters.limit -eq 1) {
+                    $response.result.nextCursor = 'page-one'
+                    $response.result.hasMore = $true
+                    $response.result.events = @('{"sequence":1,"observedAt":"2026-12-21T00:00:00.123456789Z","type":"token_moved","tokenId":"token-a","name":"Goblin","x":1,"y":2,"fromX":3,"fromY":4,"properties":{"secret":"fixture-private-diagnostic"},"command":"fixture-private-diagnostic"}' | ConvertFrom-Json)
+                  } elseif ($r.parameters.after -eq 'page-one' -and $r.parameters.limit -eq 25) {
+                    $response.result.events = @('{"sequence":2,"observedAt":"2026-12-21T00:00:01Z","type":"initiative_updated","previousRound":0,"previousCurrent":-1,"round":1,"current":0,"tokenId":"token-a","turnChanged":true,"private":"fixture-private-diagnostic"}' | ConvertFrom-Json)
+                  } elseif ($r.parameters.after -eq 'foreign') {
+                    $response.result.gap = $true
+                    $response.result.gapReason = 'cursor_reset'
+                  } elseif ($r.parameters.after -eq 'invalid-empty') {
+                    $response.result.hasMore = $true
+                  } elseif ($null -eq $r.parameters.after -and $r.parameters.limit -eq 25) {
+                    $response.result.gap = $true
+                    $response.result.gapReason = 'initial_truncated'
+                  } else { exit 1 }
+                }
+                'shutdown' {}
+                default { exit 1 }
+              }
+              [Console]::WriteLine(($response | ConvertTo-Json -Compress -Depth 9))
+              if ($r.operation -eq 'shutdown') { break }
+            }
+            """)), async (client, token) =>
+        {
+            await AwaitConnectedAsync(client, token);
+            var encounter = Success(await client.CallToolAsync("get_encounter", MapArgument("map-fixture"), cancellationToken: token));
+            var args = MapArgument("map-fixture");
+            args["after"] = encounter.GetProperty("activityCursor").GetString();
+            args["limit"] = 1;
+            var first = Success(await client.CallToolAsync("get_recent_activity", args, cancellationToken: token));
+            Assert.IsTrue(first.GetProperty("hasMore").GetBoolean());
+            Assert.AreEqual(3, first.GetProperty("events")[0].GetProperty("fromX").GetInt32());
+            Assert.AreEqual("2026-12-21T00:00:00.123456789Z", first.GetProperty("events")[0].GetProperty("observedAt").GetString());
+            var repeated = Success(await client.CallToolAsync("get_recent_activity", args, cancellationToken: token));
+            Assert.AreEqual(first.GetRawText(), repeated.GetRawText());
+            args["after"] = first.GetProperty("nextCursor").GetString();
+            args.Remove("limit");
+            var next = Success(await client.CallToolAsync("get_recent_activity", args, cancellationToken: token));
+            Assert.IsFalse(next.GetProperty("hasMore").GetBoolean());
+            Assert.AreEqual(-1, next.GetProperty("events")[0].GetProperty("previousCurrent").GetInt32());
+            Assert.IsFalse(next.GetProperty("events")[0].TryGetProperty("name", out _));
+            Assert.IsFalse(next.GetProperty("events")[0].TryGetProperty("previousTokenId", out _));
+            args["after"] = "foreign";
+            var reset = Success(await client.CallToolAsync("get_recent_activity", args, cancellationToken: token));
+            Assert.AreEqual("cursor_reset", reset.GetProperty("gapReason").GetString());
+            Assert.AreEqual(0, reset.GetProperty("events").GetArrayLength());
+            Assert.IsFalse(reset.GetProperty("hasMore").GetBoolean());
+            args["after"] = "invalid-empty";
+            Error(await client.CallToolAsync("get_recent_activity", args, cancellationToken: token));
+            var latest = Success(await client.CallToolAsync("get_recent_activity", MapArgument("map-fixture"), cancellationToken: token));
+            Assert.AreEqual("initial_truncated", latest.GetProperty("gapReason").GetString());
+            Error(await client.CallToolAsync("get_recent_activity", MapArgument("wrong"), cancellationToken: token));
         });
     }
 
@@ -383,6 +469,7 @@ public class NativeMcpServerTests
             Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
             Error(await client.CallToolAsync("list_maps", cancellationToken: token));
             Error(await client.CallToolAsync("get_encounter", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_recent_activity", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("get_token", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token));
@@ -406,6 +493,7 @@ public class NativeMcpServerTests
             Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
             Error(await client.CallToolAsync("list_maps", cancellationToken: token));
             Error(await client.CallToolAsync("get_encounter", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_recent_activity", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("get_token", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token));
@@ -466,6 +554,7 @@ public class NativeMcpServerTests
             Assert.AreEqual("Disconnected", status.GetProperty("state").GetString());
             Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
             Error(await client.CallToolAsync("get_encounter", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_recent_activity", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("get_token", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token));
@@ -498,6 +587,7 @@ public class NativeMcpServerTests
             Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
             Error(await client.CallToolAsync("list_maps", cancellationToken: token));
             Error(await client.CallToolAsync("get_encounter", MapArgument("map-fixture"), cancellationToken: token));
+            Error(await client.CallToolAsync("get_recent_activity", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
             Error(await client.CallToolAsync("get_token", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token));

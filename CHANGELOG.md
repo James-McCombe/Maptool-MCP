@@ -1,5 +1,34 @@
 # Milestone history and validation
 
+## MVP 1C — Read-only encounter awareness
+
+The [MCP observer](README.md#encounter-awareness-mvp-1c) now returns an
+`activityCursor` with initiative. `get_recent_activity` uses the same
+connection to report applied token and initiative updates since that
+checkpoint. Java retains up to 128 observations per map in memory. A gap
+signals when the consumer should refresh its view. An initiative reorder
+can change the current index even if the same token remains active.
+
+The locked restore and Release build succeeded with zero build warnings
+or errors. All 20 targeted .NET tests passed. The Java build and six
+offline scenarios passed (activity, default events, unknown, malformed,
+selection and creature). A stdio check used one synthetic Java child
+across all eight tools and 20 additional alternating encounter and
+activity requests. The child shut down when input closed.
+
+Independent review found no blocking issues. The owner accepted MVP 1C
+after read-only live validation on a disposable PF2E campaign. One persistent
+connection observed two owner moves and an initiative advance without gaps.
+The owner confirmed a single join and departure. Repeated reads agreed.
+
+In a separate session, another owner advance produced nine token update
+notifications for the incoming creature. Comparing 66 stored properties
+before and after found two changes, actions from 0 to 3 and reactions from
+0 to 1. The owner also saw a turn announcement. The comparison used
+explicit token reads. The activity tool supplies neither property differences
+nor chat. Both sessions closed cleanly without observer mutations or macro
+execution.
+
 ## MVP 1B — Read-only creature inspection
 
 The [observer](README.md#creature-inspection-mvp-1b) can list tokens on a map,

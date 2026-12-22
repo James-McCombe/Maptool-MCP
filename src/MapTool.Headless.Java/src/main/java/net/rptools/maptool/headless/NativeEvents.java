@@ -81,19 +81,23 @@ public final class NativeEvents {
         NativeAdapter.event(name, Map.of("mapId", zone.getId().toString(), "tokenId", id.toString()));
     }
 
-    private static void putToken(Zone zone, Token token, boolean edit) {
+    private static void putToken(Campaign campaign, Zone zone, Token token, boolean edit) {
         var prior = zone.getToken(token.getId());
+        var before = prior == null ? null : NativeActivity.TokenObservation.capture(prior);
         if (edit) zone.editToken(token);
         else zone.putToken(token);
-        tokenEvent(prior == null ? "token_added" :
-                prior.getX() != token.getX() || prior.getY() != token.getY() ? "token_moved" : "token_updated",
-                zone, token.getId());
+        String type = prior == null ? "token_added" :
+                prior.getX() != token.getX() || prior.getY() != token.getY() ? "token_moved" : "token_updated";
+        tokenEvent(type, zone, token.getId());
+        NativeActivity.token(campaign, zone, type, NativeActivity.TokenObservation.capture(token), before);
     }
 
-    private static void removeTokens(Zone zone, List<GUID> ids) {
+    private static void removeTokens(Campaign campaign, Zone zone, List<GUID> ids) {
         var existing = ids.stream().distinct().filter(id -> zone.getToken(id) != null).toList();
+        var removed = existing.stream().map(zone::getToken).map(NativeActivity.TokenObservation::capture).toList();
         zone.removeTokens(existing);
         existing.forEach(id -> tokenEvent("token_removed", zone, id));
+        removed.forEach(token -> NativeActivity.token(campaign, zone, "token_removed", token, null));
     }
 
     // The protobuf oneof getters return defaults for a mismatched value type.
@@ -142,6 +146,7 @@ public final class NativeEvents {
                 if (!msg.hasCampaign()) throw new IllegalArgumentException();
                 if (refreshingMap != null) throw new IllegalStateException("Campaign replaced during reconciliation");
                 client.setCampaign(Campaign.fromDto(msg.getCampaign()));
+                NativeActivity.clear();
                 StageOne.campaignReceived();
                 NativeAdapter.campaignUpdated(client);
             }
@@ -305,6 +310,7 @@ public final class NativeEvents {
                 var z = Zone.fromDto(msg.getZone());
                 boolean added = client.getCampaign().getZone(z.getId()) == null;
                 client.getCampaign().putZone(z);
+                NativeActivity.forgetMap(z.getId());
                 if (z.getId().equals(refreshingMap)) {
                     refreshingMap = null;
                     refreshTimer.stop();
@@ -318,6 +324,7 @@ public final class NativeEvents {
                 var z = client.getCampaign().getZone(id);
                 if (z != null) {
                     client.getCampaign().removeZone(id);
+                    NativeActivity.forgetMap(id);
                     mapEvent("map_removed", z);
                 }
             }
@@ -409,20 +416,20 @@ public final class NativeEvents {
             case PUT_TOKEN_MSG -> {
                 var msg = message.getPutTokenMsg();
                 if (!msg.hasToken()) throw new IllegalArgumentException();
-                putToken(zone(client, msg.getZoneGuid()), Token.fromDto(msg.getToken()), false);
+                putToken(client.getCampaign(), zone(client, msg.getZoneGuid()), Token.fromDto(msg.getToken()), false);
             }
             case EDIT_TOKEN_MSG -> {
                 var msg = message.getEditTokenMsg();
                 if (!msg.hasToken()) throw new IllegalArgumentException();
-                putToken(zone(client, msg.getZoneGuid()), Token.fromDto(msg.getToken()), true);
+                putToken(client.getCampaign(), zone(client, msg.getZoneGuid()), Token.fromDto(msg.getToken()), true);
             }
             case REMOVE_TOKEN_MSG -> {
                 var msg = message.getRemoveTokenMsg();
-                removeTokens(zone(client, msg.getZoneGuid()), List.of(GUID.valueOf(msg.getTokenGuid())));
+                removeTokens(client.getCampaign(), zone(client, msg.getZoneGuid()), List.of(GUID.valueOf(msg.getTokenGuid())));
             }
             case REMOVE_TOKENS_MSG -> {
                 var msg = message.getRemoveTokensMsg();
-                removeTokens(zone(client, msg.getZoneGuid()), msg.getTokenGuidList().stream().map(GUID::valueOf).toList());
+                removeTokens(client.getCampaign(), zone(client, msg.getZoneGuid()), msg.getTokenGuidList().stream().map(GUID::valueOf).toList());
             }
             case UPDATE_TOKEN_PROPERTY_MSG -> {
                 var msg = message.getUpdateTokenPropertyMsg();
@@ -436,18 +443,22 @@ public final class NativeEvents {
                     reconcile(client, z);
                     return;
                 }
-                int x = token.getX(), y = token.getY();
+                var prior = NativeActivity.TokenObservation.capture(token);
                 token.updateProperty(z, Token.Update.valueOf(msg.getProperty().name()), msg.getValuesList());
-                tokenEvent(x != token.getX() || y != token.getY() ? "token_moved" : "token_updated", z, id);
+                String type = prior.x() != token.getX() || prior.y() != token.getY() ? "token_moved" : "token_updated";
+                tokenEvent(type, z, id);
+                NativeActivity.token(client.getCampaign(), z, type, NativeActivity.TokenObservation.capture(token), prior);
             }
             case UPDATE_INITIATIVE_MSG -> {
                 var msg = message.getUpdateInitiativeMsg();
                 if (msg.hasList()) {
                     var z = zone(client, msg.getList().getZoneId());
+                    var prior = NativeActivity.InitiativeObservation.capture(z.getInitiativeList());
                     var list = InitiativeList.fromDto(msg.getList());
                     list.setZone(z);
                     z.setInitiativeList(list);
                     mapEvent("initiative_updated", z);
+                    NativeActivity.initiative(client.getCampaign(), z, prior);
                 }
                 if (msg.hasOwnerPermission()) {
                     client.getCampaign().setInitiativeOwnerPermissions(msg.getOwnerPermission().getValue());
@@ -458,6 +469,7 @@ public final class NativeEvents {
                 var msg = message.getUpdateTokenInitiativeMsg();
                 var z = zone(client, msg.getZoneGuid());
                 var list = z.getInitiativeList();
+                var prior = NativeActivity.InitiativeObservation.capture(list);
                 var id = GUID.valueOf(msg.getTokenGuid());
                 int index = msg.getIndex();
                 if (index < 0 || index >= list.getSize() || !list.getTokenInitiative(index).getId().equals(id)) {
@@ -472,6 +484,7 @@ public final class NativeEvents {
                 list.getTokenInitiative(index).update(msg.getIsHolding(),
                         msg.hasState() ? msg.getState().getValue() : null);
                 mapEvent("initiative_updated", z);
+                NativeActivity.initiative(client.getCampaign(), z, prior);
             }
             default -> StageOne.fail("Unsupported native event: " + message.getMessageTypeCase());
         }

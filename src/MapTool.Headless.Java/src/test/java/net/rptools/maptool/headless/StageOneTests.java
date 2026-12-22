@@ -115,6 +115,7 @@ public final class StageOneTests {
             check(NativeAdapter.status(client).get("connected").equals(false), "IPC disconnected status");
             rejects(() -> NativeAdapter.execute(client, "unknown", parameters));
             if (args.length == 0) eventTests(client);
+            else if (args[0].equals("activity")) activityTests(client);
             else if (args[0].equals("selection")) { selectionTests(client); System.out.println("PASS native selection"); }
             else if (args[0].equals("macros")) { macroTests(client); System.out.println("PASS native macro enumeration"); }
             else if (args[0].equals("creature")) {
@@ -591,6 +592,185 @@ public final class StageOneTests {
         });
     }
 
+    private static JsonObject activity(MapToolClient client, String mapId, String after, Integer limit) {
+        var params = new JsonObject();
+        params.addProperty("mapId", mapId);
+        if (after != null) params.addProperty("after", after);
+        if (limit != null) params.addProperty("limit", limit);
+        return new Gson().toJsonTree(NativeAdapter.execute(client, "get_recent_activity", params)).getAsJsonObject();
+    }
+
+    private static String cursor(JsonObject page) {
+        return page.get("nextCursor").getAsString();
+    }
+
+    private static void activityTests(MapToolClient client) throws Exception {
+        var handler = new ClientMessageHandler(client);
+        client.getPlayer().setRole(net.rptools.maptool.model.player.Player.Role.GM);
+        var fixture = new Zone();
+        fixture.setName("Activity fixture");
+        fixture.setGrid(new SquareGrid());
+        fixture.setBackgroundPaint(new DrawableColorPaint(0));
+        var token = new Token();
+        token.setName("Actor");
+        token.setProperty("secret", "SENSITIVE_PROPERTY");
+        String mapId = fixture.getId().toString(), tokenId = token.getId().toString();
+        receive(handler, Message.newBuilder().setPutZoneMsg(PutZoneMsg.newBuilder().setZone(fixture.toDto())));
+        var baseline = new String[1];
+        EventQueue.invokeAndWait(() -> {
+            var page = activity(client, mapId, null, null);
+            check(page.getAsJsonArray("events").isEmpty() && !page.get("gap").getAsBoolean(), "initial empty history");
+            check(page.get("campaignId").getAsString().equals(client.getCampaign().getId().toString())
+                    && page.get("mapId").getAsString().equals(mapId), "activity context");
+            var params = new JsonObject();
+            params.addProperty("mapId", mapId);
+            var encounter = (Map<?, ?>) NativeAdapter.execute(client, "get_encounter", params);
+            baseline[0] = cursor(page);
+            check(baseline[0].equals(encounter.get("activityCursor")), "same observation point for snapshot and history");
+            for (String bad : List.of("", "invalid", " ".repeat(201)))
+                rejects(() -> activity(client, mapId, bad, null));
+            for (int bad : List.of(0, 51))
+                rejects(() -> activity(client, mapId, null, bad));
+            rejects(() -> activity(client, mapId, baseline[0].split(":")[0] + ":999", null));
+            rejects(() -> activity(client, new GUID().toString(), null, null));
+            check(activity(client, mapId, java.util.UUID.randomUUID() + ":0", null)
+                    .get("gapReason").getAsString().equals("cursor_reset"), "prior session cursor reset");
+        });
+        var otherMap = new Zone();
+        otherMap.setName("Other activity map");
+        otherMap.setGrid(new SquareGrid());
+        otherMap.setBackgroundPaint(new DrawableColorPaint(0));
+        receive(handler, Message.newBuilder().setPutZoneMsg(PutZoneMsg.newBuilder().setZone(otherMap.toDto())));
+        EventQueue.invokeAndWait(() -> check(activity(client, otherMap.getId().toString(), baseline[0], null)
+                .get("gapReason").getAsString().equals("cursor_reset"), "wrong map cursor"));
+        var put = Message.newBuilder().setPutTokenMsg(PutTokenMsg.newBuilder().setZoneGuid(mapId).setToken(token.toDto()));
+        receive(handler, put);
+        receive(handler, Message.newBuilder().setStartTokenMoveMsg(StartTokenMoveMsg.newBuilder()
+                .setZoneGuid(mapId).setKeyTokenId(tokenId)));
+        receive(handler, Message.newBuilder().setUpdateTokenMoveMsg(UpdateTokenMoveMsg.newBuilder()
+                .setZoneGuid(mapId).setKeyTokenId(tokenId)));
+        receive(handler, Message.newBuilder().setStopTokenMoveMsg(StopTokenMoveMsg.newBuilder()
+                .setZoneGuid(mapId).setKeyTokenId(tokenId)));
+        receive(handler, property(mapId, tokenId, TokenUpdateDto.setXY, integer(40), integer(50)));
+        receive(handler, property(mapId, tokenId, TokenUpdateDto.setProperty, string("secret"), string("SENSITIVE_UPDATE")));
+        receive(handler, Message.newBuilder().setUpdateInitiativeMsg(UpdateInitiativeMsg.newBuilder().setList(
+                InitiativeListDto.newBuilder().setZoneId(mapId).setCurrent(0).setRound(1)
+                        .addTokens(TokenInitiativeDto.newBuilder().setTokenId(tokenId).setState(com.google.protobuf.StringValue.of("SENSITIVE_INIT"))))));
+        receive(handler, Message.newBuilder().setUpdateTokenInitiativeMsg(UpdateTokenInitiativeMsg.newBuilder()
+                .setZoneGuid(mapId).setTokenGuid(tokenId).setIndex(0).setIsHolding(true)
+                .setState(com.google.protobuf.StringValue.of("SENSITIVE_HOLD"))));
+        var tip = new String[1];
+        EventQueue.invokeAndWait(() -> {
+            var collected = new java.util.ArrayList<JsonObject>();
+            var after = baseline[0];
+            while (true) {
+                var page = activity(client, mapId, after, 2);
+                check(!page.get("gap").getAsBoolean(), "forward page is contiguous");
+                page.getAsJsonArray("events").forEach(event -> collected.add(event.getAsJsonObject()));
+                after = cursor(page);
+                if (!page.get("hasMore").getAsBoolean()) break;
+                check(collected.size() < 6, "forward pagination advances");
+            }
+            tip[0] = after;
+            check(collected.stream().map(e -> e.get("type").getAsString()).toList().equals(
+                    List.of("token_added", "token_moved", "token_updated", "initiative_updated", "initiative_updated")),
+                    "ordered committed movement, update and initiative observations; no preview");
+            long sequence = 0;
+            for (var entry : collected) {
+                check(entry.get("sequence").getAsLong() == sequence + 1, "contiguous sequence");
+                sequence = entry.get("sequence").getAsLong();
+                check(entry.get("observedAt").getAsString().endsWith("Z"), "UTC timestamp");
+                java.time.Instant.parse(entry.get("observedAt").getAsString());
+                check(!entry.toString().contains("SENSITIVE_") && !entry.has("entries")
+                        && !entry.has("tokens") && !entry.has("state"), "activity excludes secret fields and initiative order");
+            }
+            var move = collected.get(1);
+            check(move.get("fromX").getAsInt() == 0 && move.get("fromY").getAsInt() == 0
+                    && move.get("x").getAsInt() == 40 && move.get("y").getAsInt() == 50, "committed movement coordinates");
+            var turn = collected.get(3);
+            check(turn.get("turnChanged").getAsBoolean() && turn.get("current").getAsInt() == 0
+                    && turn.get("round").getAsInt() == 1 && turn.get("previousCurrent").getAsInt() == -1
+                    && turn.get("previousRound").getAsInt() == -1
+                    && turn.get("tokenId").getAsString().equals(tokenId), "initiative before and after");
+            check(!collected.get(4).get("turnChanged").getAsBoolean()
+                    && collected.get(4).get("previousTokenId").getAsString().equals(tokenId), "same turn initiative update");
+            check(activity(client, mapId, tip[0], null).getAsJsonArray("events").isEmpty(), "exclusive tip");
+        });
+        receive(handler, Message.newBuilder().setPutTokenMsg(PutTokenMsg.newBuilder().setZoneGuid(mapId)
+                .setToken(token.toDto().toBuilder().setX(70).setY(80))));
+        EventQueue.invokeAndWait(() -> {
+            var replacement = activity(client, mapId, tip[0], null);
+            var events = replacement.getAsJsonArray("events");
+            check(events.size() == 1, "full token replacement creates one observation");
+            var move = events.get(0).getAsJsonObject();
+            check(move.get("type").getAsString().equals("token_moved")
+                    && move.get("fromX").getAsInt() == 40 && move.get("fromY").getAsInt() == 50
+                    && move.get("x").getAsInt() == 70 && move.get("y").getAsInt() == 80,
+                    "full token replacement records movement");
+            tip[0] = cursor(replacement);
+        });
+        receive(handler, Message.newBuilder().setRemoveTokenMsg(RemoveTokenMsg.newBuilder().setZoneGuid(mapId).setTokenGuid(tokenId)));
+        EventQueue.invokeAndWait(() -> {
+            var removed = activity(client, mapId, tip[0], null).getAsJsonArray("events");
+            check(removed.size() == 1 && removed.get(0).getAsJsonObject().get("type").getAsString().equals("token_removed"),
+                    "token removal recorded");
+        });
+        receive(handler, put);
+        for (int i = 0; i < 2; i++)
+            receive(handler, property(mapId, tokenId, TokenUpdateDto.setXY, integer(i + 1), integer(5)));
+        EventQueue.invokeAndWait(() -> tip[0] = cursor(activity(client, mapId, null, null)));
+        for (int i = 2; i < 130; i++)
+            receive(handler, property(mapId, tokenId, TokenUpdateDto.setXY, integer(i + 1), integer(5)));
+        EventQueue.invokeAndWait(() -> {
+            var latest = activity(client, mapId, null, null);
+            check(latest.getAsJsonArray("events").size() == 25
+                    && latest.get("gapReason").getAsString().equals("initial_truncated"), "bounded initial window");
+            var retained = activity(client, mapId, tip[0], 50);
+            check(!retained.get("gap").getAsBoolean() && retained.get("hasMore").getAsBoolean()
+                    && retained.getAsJsonArray("events").size() == 50,
+                    "cursor immediately before oldest retained sequence has no gap");
+            var expired = activity(client, mapId, baseline[0], 50);
+            check(expired.get("gapReason").getAsString().equals("history_expired"), "expired cursor gap");
+            check(retained.getAsJsonArray("events").equals(expired.getAsJsonArray("events"))
+                    && cursor(retained).equals(cursor(expired)), "oldest retained event appears at both cursor boundaries");
+            int count = expired.getAsJsonArray("events").size();
+            while (expired.get("hasMore").getAsBoolean()) {
+                expired = activity(client, mapId, cursor(expired), 50);
+                count += expired.getAsJsonArray("events").size();
+                check(count <= 128, "bounded retained history");
+            }
+            check(count == 128, "expired cursor retrieves entire retained history");
+            tip[0] = cursor(expired);
+        });
+        receive(handler, property(mapId, new GUID().toString(), TokenUpdateDto.setXY, integer(1), integer(2)));
+        EventQueue.invokeAndWait(() -> {
+            check(NativeEvents.synchronizing(), "activity fixture reconciliation");
+            try {
+                activity(client, mapId, tip[0], null);
+                throw new AssertionError("Activity during reconciliation must fail");
+            } catch (IllegalStateException expected) {}
+        });
+        receive(handler, Message.newBuilder().setPutZoneMsg(PutZoneMsg.newBuilder().setZone(fixture.toDto())));
+        EventQueue.invokeAndWait(() -> {
+            check(activity(client, mapId, tip[0], null).get("gapReason").getAsString().equals("cursor_reset"),
+                    "map replacement invalidates earlier cursors");
+            tip[0] = cursor(activity(client, mapId, null, null));
+        });
+        var replacement = new Campaign();
+        replacement.setName("Replacement activity campaign");
+        replacement.putZone(fixture);
+        receive(handler, Message.newBuilder().setSetCampaignMsg(SetCampaignMsg.newBuilder().setCampaign(replacement.toDto())));
+        EventQueue.invokeAndWait(() -> {
+            check(activity(client, mapId, tip[0], null).get("gapReason").getAsString().equals("cursor_reset"),
+                    "campaign replacement invalidates same-map cursor");
+            client.getPlayer().setRole(net.rptools.maptool.model.player.Player.Role.PLAYER);
+            try {
+                activity(client, mapId, null, null);
+                throw new AssertionError("Player activity accepted");
+            } catch (IllegalStateException expected) {}
+        });
+        System.out.println("PASS bounded native activity history, cursors, event privacy, and reconciliation");
+    }
     private static void eventTests(MapToolClient client) throws Exception {
         var handler = new ClientMessageHandler(client);
         var output = new java.io.StringWriter();

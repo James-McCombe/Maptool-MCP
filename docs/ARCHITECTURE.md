@@ -101,6 +101,23 @@ without adding those semantics to the generic protocol library.
 - Maintain the distinction between process-local native state and durable campaign or behavioural storage.
 - Perform deterministic filtering, searching, extraction and aggregation in software.
 
+MVP 1C adds bounded per-map encounter observations owned by Java's native EDT.
+`NativeEvents` captures compact token and initiative changes when applying
+native messages. `NativeActivity` retains up to 128 observations per map,
+independent of MCP requests, and supplies non-consuming cursor-based reads.
+Each MCP server process retains one native observer connection across
+requests, including activity polling.
+The encounter query captures an initiative snapshot and current activity
+cursor on the same EDT operation. C# projects the documented fields for the
+trusted GM consumer without maintaining another history.
+
+Map and campaign replacement invalidate the corresponding cursor scope.
+Eviction and scope changes have explicit query indicators. The buffer is
+process-local and covers only supported observed events. It provides no
+native revision, detection of every missed upstream event, or durable audit
+record. Recovery uses current synchronized model queries. See the
+[activity IPC contract](PROTOCOL.md#native-encounter-activity-ipc-mvp-1c).
+
 ## Native mechanics and integration boundaries
 
 - Do not treat conversation history as authoritative mechanical campaign state

@@ -13,6 +13,7 @@ Established behaviour and limitations for MapTool 1.18.9. See [supported version
 - [Native macro execution investigation](#native-macro-execution-investigation)
 - [Persistent native adapter IPC (7.2d)](#persistent-native-adapter-ipc-72d)
 - [Native campaign event synchronization (7.2e)](#native-campaign-event-synchronization-72e)
+- [Native encounter activity IPC (MVP 1C)](#native-encounter-activity-ipc-mvp-1c)
 - [Native selection IPC (7.2f)](#native-selection-ipc-72f)
 - [Passive game data](#passive-game-data)
 - [Native macro enumeration IPC (7.2g.1)](#native-macro-enumeration-ipc-72g1)
@@ -1105,14 +1106,15 @@ Example asynchronous event:
 {"event":"heartbeat","version":1,"data":{"queued":true}}
 ```
 
-The native IPC dispatch index includes the MVP 1A observer and MVP 1B creature
-inspection queries.
+The native IPC dispatch index includes the MVP 1A observer, MVP 1B creature
+inspection and MVP 1C encounter activity queries.
 
 | Request | IPC parameters |
 | --- | --- |
 | `get_status`, `get_runtime_info`, `get_campaign_info`, `list_maps` | none |
 | `get_observer_status` | none |
 | `get_encounter` | mapId |
+| `get_recent_activity` | mapId, optional after, optional limit |
 | `list_tokens`, `get_initiative` | mapId |
 | `get_token` | mapId, tokenId |
 | `get_token_details` | mapId, tokenId, optional properties array |
@@ -1137,6 +1139,8 @@ use `list_maps` and `get_encounter`. Both reject reads during reconciliation.
 `list_tokens`, `get_token`, `list_token_macros` and `inspect_token_macro`.
 The MCP `get_token` calls the internal `get_token_details` query. The existing
 console `get_token` continues to call IPC `get_token` for all stored properties.
+MVP 1C exposes `get_recent_activity` and adds `activityCursor` to the
+encounter result.
 MCP consumers receive tool results, never the unsolicited native event stream.
 
 `NativeAdapter.encounter` looks up the exact map ID and reads the initiative
@@ -1245,6 +1249,68 @@ invalid message or unsupported state-changing event remains terminal.
 Native no-op cases such as a late grid update during map removal are preserved.
 A new adapter session obtains a full campaign snapshot. There is no automatic
 reconnection or second cache alongside the Java native campaign model.
+
+## Native encounter activity IPC (MVP 1C)
+
+`NativeActivity` records compact observations on the native EDT, after
+`NativeEvents` applies supported token and initiative notifications to the
+synchronized campaign model. Its per-map ring retains up to 128 observations.
+The initial campaign/map snapshot generates no synthetic activity. A missing
+token or ambiguous indexed initiative notification that requires reconciliation
+is handled by the existing map refresh mechanism.
+
+The `get_recent_activity` IPC request accepts an exact `mapId`, optional
+opaque cursor `after` (at most 200 characters) and integer `limit` (1–50,
+default 25). The active GM transport and synchronized map are prerequisites
+for this query. `get_encounter.activityCursor` is the map's history tip,
+captured on the same EDT operation as its initiative snapshot.
+
+The response includes `campaignId`, `mapId`, `nextCursor`, `hasMore`, `gap`,
+`gapReason` and an `events` array in observation sequence order. Without a
+cursor, the latest page is selected. With a current-scope cursor, results
+start immediately after it, or at the oldest retained event if it expired.
+The next cursor is the last returned sequence or the current tip for an
+empty page. Reads never consume observations. A malformed or future
+current-scope cursor is an invalid request.
+
+| `gapReason` | Meaning |
+| --- | --- |
+| `none` | Requested observations are available up to the returned page. |
+| `initial_truncated` | The initial latest-page read omits earlier observations. |
+| `history_expired` | Some observations after the supplied cursor have been evicted. |
+| `cursor_reset` | Cursor scope differs from the current map history. The result is empty, `hasMore` is false and `nextCursor` is the new tip. |
+
+`gap` is true for every reason except `none`. On a gap, reconcile using a
+fresh encounter and relevant token queries. Campaign replacement, map
+replacement/removal (including reconciliation), or a new adapter process
+invalidate the corresponding history scope. The cursor is local to that
+scope; it carries no native server revision or cross-session ordering.
+
+Every observation includes `sequence` (increasing within its history),
+`observedAt` (local UTC observation timestamp) and `type`.
+
+| Type | Additional fields |
+| --- | --- |
+| `token_added`, `token_removed`, `token_updated` | tokenId, name, x, y |
+| `token_moved` | tokenId, name, x, y, fromX, fromY |
+| `initiative_updated` | previousRound, previousCurrent, round, current, turnChanged, optional previousTokenId, tokenId and name |
+
+Token additions and updates use the applied token's position. Removal uses
+the previous position; movement includes its previous coordinates.
+`turnChanged` compares round, current index and current token ID before and
+after applying the initiative notification. An initiative reorder can change
+the index while the active token stays the same, so `turnChanged` also covers
+such reorders. Initiative token IDs and name
+are included when available. Token names are capped at 256 Unicode code points.
+The C# MCP projection bounds the page and exposes only documented event
+fields. Results include hidden GM token information and untrusted names.
+
+These observations cover the native put/edit/remove token, token property
+update, initiative list and indexed initiative updates handled by
+`NativeEvents`. They contain no raw property values, macro definitions, chat,
+actor attribution or framework interpretation. Absence of an observation
+cannot establish that no change occurred, and locally assigned timestamps and
+sequences supply no protection against lost or duplicated native updates.
 
 ## Native selection IPC (7.2f)
 

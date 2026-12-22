@@ -20,7 +20,7 @@ passive verification remains outstanding. The approved attempt is spent.
 | Mode | Established capabilities |
 | --- | --- |
 | Default C# console | Launches one persistent Java `NativeAdapter` GM session. Passive campaign/map/token/initiative and game-data synchronization, local map and token selection, macro definition discovery/inspection, verified MTLib preparation and script inspection. |
-| [`--mcp` observer](#read-only-mcp-observer-mvp-1a) | Read-only status, maps, initiative and [creature inspection](#creature-inspection-mvp-1b) for a trusted local MCP consumer. |
+| [`--mcp` observer](#read-only-mcp-observer-mvp-1a) | Read-only status, maps, initiative, [creature inspection](#creature-inspection-mvp-1b) and [encounter awareness](#encounter-awareness-mvp-1c) for a trusted local MCP consumer. |
 | Explicit `--legacy-protocol` | Independent C# TCP client. Snapshot, watch, inspection, targeting, confirmed token/initiative operations and outbound GM chat. |
 | Java `StageOne` | Historical bounded native GM connectivity and observation entry point, still available with the native launcher. |
 | Isolated Java fixtures | Synthetic controlled registration, semantic/presentation callbacks, ordinary-init preflight and rejected native peer dispatch. Includes a supervised in-memory connected-client probe and synchronized model comparison. |
@@ -58,6 +58,8 @@ format, endpoint and distinct GM login to your client and server.
 ```
 
 Discovery is local. The first valid tool call starts one Java connection.
+The MCP server keeps that observer connection across tool requests, including
+activity polling, without joining and leaving MapTool for each query.
 For larger campaigns increase `--timeout` (1–600 seconds, default 60).
 The MCP startup deadline allows another 60 seconds for setup.
 
@@ -88,6 +90,31 @@ The observer never evaluates stored expressions or runs a button.
 Treat campaign text and source as untrusted GM data. Static call hints
 can miss dynamic calls or match comments. Advertised add-ons identify
 available versions without establishing that a button can run.
+
+## Encounter awareness (MVP 1C)
+
+Use `get_encounter` to read initiative and obtain the map's current
+`activityCursor` in the same native query. Then call `get_recent_activity`
+with `{"mapId":"<map>","after":"<activityCursor>","limit":25}` to observe
+subsequent token additions, removals, movement, updates and initiative updates.
+
+- Use each returned `nextCursor` as the next `after`. Poll periodically and
+  continue while `hasMore` is true. Reads leave retained observations intact.
+- Omit `after` to retrieve the latest page in observation order. The default
+  limit is 25 and the allowable range is 1–50.
+- When `gap` is true, refresh `get_encounter` and relevant token data to
+  establish a current view. Use the new encounter cursor as a checkpoint.
+  `gapReason` distinguishes initial truncation, expired history and a
+  replaced cursor scope.
+
+The Java session retains up to 128 observations per map. History is
+process-local and reset on campaign or map replacement, including map
+reconciliation. It covers applied token and initiative notifications.
+Coordinates are native token positions, timestamps are locally observed
+times, and updates do not identify the actor, changed property or game-system
+effect. Hidden token names and positions may appear. Treat names as untrusted
+campaign data. See the [activity IPC contract](docs/PROTOCOL.md#native-encounter-activity-ipc-mvp-1c)
+for cursor and event details.
 
 ## Validation and references
 

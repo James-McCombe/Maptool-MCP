@@ -126,6 +126,7 @@ public final class NativeAdapter {
             EventQueue.invokeAndWait(() -> {
                 NativeLibraryAssets.close();
                 NativeGameData.clear();
+                NativeActivity.clear();
             });
             try {
                 NativeLibraryAssets.awaitVerificationCleanup();
@@ -183,7 +184,8 @@ public final class NativeAdapter {
                     "state", Objects.toString(entry.getState(), "")));
         }
         return Map.of("campaignId", campaign.getId().toString(), "mapId", zone.getId().toString(),
-                "mapName", zone.getName(), "round", list.getRound(), "current", current, "entries", entries);
+                "mapName", zone.getName(), "round", list.getRound(), "current", current, "entries", entries,
+                "activityCursor", NativeActivity.cursor(campaign, zone));
     }
 
     static String requireString(JsonObject parameters, String key) {
@@ -261,6 +263,12 @@ public final class NativeAdapter {
             case "get_status" -> status(client);
             case "get_observer_status" -> observerStatus(client);
             case "get_encounter" -> encounter(client, parameters);
+            case "get_recent_activity" -> {
+                if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
+                var campaign = client.getCampaign();
+                var zone = queryMap(campaign, parameters);
+                yield NativeActivity.recent(campaign, zone, parameters);
+            }
             case "get_campaign_info" -> campaign(client);
             case "get_runtime_info" -> Map.of("mapToolVersion", MapTool.getVersion().toString(),
                     "adapterVersion", 1, "javaVersion", System.getProperty("java.version"));
@@ -328,7 +336,7 @@ public final class NativeAdapter {
             if (id.isBlank()) throw new IllegalArgumentException();
             var parameters = request.getAsJsonObject("parameters");
             if (parameters == null) throw new IllegalArgumentException();
-            if (Set.of("get_encounter", "list_maps", "list_tokens", "get_token_details",
+            if (Set.of("get_encounter", "get_recent_activity", "list_maps", "list_tokens", "get_token_details",
                     "list_token_macros", "inspect_token_macro").contains(operation)
                     && !client.getConnection().isAlive())
                 throw new IllegalStateException("Native transport unavailable");

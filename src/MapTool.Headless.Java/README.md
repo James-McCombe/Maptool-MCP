@@ -54,7 +54,7 @@ $native = @{
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestHarness
 # Offline focused Increment 6B.2A exporter and restricted launcher tests
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestLauncher
-# Offline integrated suite (53 top-level processes)
+# Offline integrated suite (54 top-level processes)
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
 ```
 
@@ -62,8 +62,8 @@ The offline tests use native model, transport and socket-free registration
 fixtures, including a simulated connection lifecycle. They require no live
 campaign. Each action recompiles the overlay and adapter. A nonzero javac
 exit stops that invocation before any JVM test runs.
-The integrated suite includes the `StageOneTests creature` scenario for
-token property and macro inspection queries.
+The integrated suite includes `StageOneTests creature` and `StageOneTests
+activity` scenarios for token inspection and encounter activity queries.
 The 12 registration lifecycle scenarios include `timeout-return` (timeout
 during an MTScript callback), `timeout-finish` (native completion queued
 ahead of timeout invalidation), the bounded child-process timeout case
@@ -217,6 +217,12 @@ uses the narrower internal `get_token_details` IPC through MCP, alongside
 token inventory and token-scoped macro queries. Property values and macro
 definitions are returned there only on explicit request. These inspection
 queries perform no expression evaluation or macro execution.
+[MVP 1C encounter awareness](../../README.md#encounter-awareness-mvp-1c)
+uses internal `get_encounter` and `get_recent_activity` IPC through MCP.
+The native adapter retains up to 128 observations per map, gathered on the
+EDT independently of queries. Its history and cursors are session-local.
+See [activity IPC](../../docs/PROTOCOL.md#native-encounter-activity-ipc-mvp-1c)
+for event fields, paging and reset behavior.
 The console waits up to two minutes for native readiness, uses 30-second
 request deadlines and a ten-second shutdown request deadline.
 Use `get_current_map`, `set_current_map <mapId>`, `get_selected_tokens`,
