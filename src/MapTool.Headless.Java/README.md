@@ -56,6 +56,8 @@ $native = @{
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestLauncher
 # Offline focused MVP 2B mutation safeguards
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestMutationSafety
+# Offline focused MVP 2C native initiative advancement
+.\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestInitiativeAdvance
 # Offline integrated suite, including spatial, vision, activity, chat and mutation safeguards
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
 ```
@@ -101,6 +103,15 @@ See the [internal safety boundary](../../docs/ARCHITECTURE.md#offline-native-mut
 and [native mutation assessment](../../docs/NATIVE-MUTATION-ASSESSMENT.md)
 for the authorization model and protocol limitations. Connected validation
 and gameplay operations require later milestones and separate approval.
+
+## Offline native initiative advancement (MVP 2C)
+
+`TestInitiativeAdvance` uses two isolated JVMs so an ambiguous reply and
+a disconnect can each retire a fresh synthetic session. It takes no client
+arguments and also runs under `Test`. The Java and C# tests compare the
+baseline, proposed list and full message against a [shared synthetic fixture](../../tests/fixtures/native-initiative-1.18.9.txt).
+The [native Next proof](../../docs/PROTOCOL.md#offline-native-advancement-proof-mvp-2c)
+captures requests in memory. It adds no production MCP tool or mutation IPC.
 
 ## Isolated native pathfinding proof
 

@@ -1,5 +1,28 @@
 # Milestone history and validation
 
+## MVP 2C offline native initiative advancement
+
+Implemented a single [native Next operation](docs/PROTOCOL.md#offline-native-advancement-proof-mvp-2c)
+for a known vanilla synthetic fixture on MapTool 1.18.9. The 2B coordinator
+now requires an explicit eligibility check for each operation. The proof
+captures one full-list update in memory and compares fresh initiative
+snapshots before and after simulated delivery. Only the round and current
+occurrence may change. No live sender, MCP tool or framework callbacks
+were added.
+
+The Java and legacy C# tests matched the same baseline, proposal and
+update bytes. The first preservation check exposed three optional text
+fields that MapTool loads as empty strings. The final test asserts that
+exact conversion at baseline and compares full native token records by ID
+and ordered wire records separately. The pinned heartbeat task ran on
+demand during a pending read. The tests use separate approval fixtures
+and do not exercise a cross-process approval exchange or heartbeat timer.
+
+Both focused Java 21 scenarios and all 66 top-level offline Java
+invocations passed, including 32 scripted transport cases and 12
+simulated sessions. The .NET Release build and 43 targeted tests passed
+with no skips. Independent review found no remaining material defects.
+
 ## MVP 2B offline mutation safeguards
 
 Added an internal C# approval session and a Java coordinator for the

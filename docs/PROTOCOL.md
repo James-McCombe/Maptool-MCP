@@ -822,6 +822,33 @@ zone directly.
 
 The [shared verification and concurrency limits](#shared-verification-and-concurrency-limits) apply to advancement.
 
+#### Offline native advancement proof (MVP 2C)
+
+The [Java operation](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativeInitiativeAdvance.java)
+uses the pinned rules above on a detached native list. The test harness
+must explicitly identify a vanilla synthetic fixture. Passive registration
+cannot establish the absence of veto or change hooks. A direct full-list
+update bypasses those hooks and the desktop notice.
+
+The [approval coordinator](ARCHITECTURE.md#offline-native-mutation-safety-foundation-mvp-2b)
+checks the GM session and campaign policy, including the Initiative panel
+disable flag. Each read checks map identity and token membership. A fresh
+list must match the approved baseline exactly before capture. Duplicate
+initiative occurrences are valid. Duplicate map token IDs and unknown
+initiative fields that the pinned model would discard prevent advancement.
+
+The [offline tests](../src/MapTool.Headless.Java/README.md#offline-native-initiative-advancement-mvp-2c)
+capture the same message shape as `ServerCommandClientImpl.updateInitiative(list, null)`.
+They check the entire list after simulated delivery. Server persistence and
+connected framework behavior remain unverified. The existing C# command
+above remains available in explicit legacy mode.
+
+For preservation checks, compare wire snapshots separately from native
+objects. In the pinned [Token conversion](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java#L3063-L3065),
+missing `notes`, `gm_notes` and `gm_name` become empty strings. `Token.toDto()`
+then emits those fields. This difference already exists on the first
+read, before any initiative update.
+
 ### Initiative entry management
 
 The console supports adding an existing map token with
