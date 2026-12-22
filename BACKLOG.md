@@ -289,6 +289,14 @@ Develop an opt-in integration test harness that launches a disposable MapTool in
 - [ ] Investigate Windows and Linux compatibility.
 - [ ] Investigate GitHub Actions integration.
 
+For [future version comparisons](docs/ROADMAP.md#maptool-and-framework-compatibility),
+build on the Increment 6C [isolated campaign launcher](src/MapTool.Headless.Java/Invoke-IsolatedCampaign.ps1),
+[pinned overlay build](src/MapTool.Headless.Java/Build-IsolatedHost.ps1) and
+[paired passive observer](src/MapTool.Headless.Java/Invoke-IsolatedPf2ePassive.ps1).
+Keep MapTool 1.18.9 as the known-good baseline. When investigating a regression,
+hold the fixture and scenario constant and vary one of the headless client,
+MapTool or framework versions at a time.
+
 Do not distribute personal campaigns, credentials or the MapTool application JAR through the repository.
 
 Keep integration harness infrastructure separate from production code. Keep tests opt-in, including real-server integration tests. Investigate automatic multiplayer server start with a random GM password and an available local port. Review Git exclusions as features are introduced, including personal campaigns, maps, tokens and assets, local configuration, credentials, and generated build/test artifacts. Maintain upstream schema provenance, supported version documentation, licensing and attribution. Consider release tags only when authorized. Mandatory repository hygiene and provenance requirements remain in [AGENTS.md](AGENTS.md).

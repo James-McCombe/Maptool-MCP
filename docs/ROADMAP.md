@@ -64,6 +64,22 @@ is an eventual AI consumer, not the headless client itself.
    player characters, plus optional adapters for external rules and campaign
    memory services.
 
+### MapTool and framework compatibility
+
+The [Increment 6C wrapper](HEADLESS-RUNTIME-INVESTIGATION.md#isolated-pf2e-passive-observer-6c3ab)
+can host a disposable campaign, connect a native client and verify cleanup.
+It could support testing newer MapTool releases alongside the known-good
+1.18.9 baseline without disturbing existing implementations. Where practical,
+keep test orchestration, version-specific runtime configuration and
+behavioural scenarios separate so the same scenarios can check authentication,
+protocol behaviour, campaign synchronization, framework initialization and
+macro execution across versions.
+
+[Controlled comparisons](../BACKLOG.md#compatibility-testing) could isolate
+regressions in the headless client, upstream MapTool or a framework. Holding
+the client and MapTool versions fixed could also support independent framework
+regression testing. This is a future opportunity with no change to current priorities.
+
 ## Spatial Awareness and Movement
 
 Future capability: develop deterministic spatial capabilities that allow AI
