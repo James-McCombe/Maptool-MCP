@@ -5,7 +5,10 @@ import java.awt.Shape;
 import java.awt.geom.Area;
 import java.awt.geom.Path2D;
 import java.awt.geom.PathIterator;
+import java.math.BigDecimal;
 import java.util.*;
+import java.util.function.Function;
+import java.util.function.IntConsumer;
 import net.rptools.lib.GeometryUtil;
 import net.rptools.maptool.model.Token;
 import net.rptools.maptool.model.Zone;
@@ -24,10 +27,18 @@ final class NativeMaskSelection {
     private static final double PADDING = 2 / GeometryUtil.getPrecisionModel().getScale();
     private static final PrecisionModel FINE_PRECISION = new PrecisionModel(1 / NativeTopology.NATIVE_FLATNESS);
 
-    record SelectedInput(Shape shape, boolean token, int rings) {}
+    record SelectedInput(Shape shape, boolean token, int rings, IntConsumer verifyReducedCount) {
+        void validateRingCount(int actual) {
+            if (actual == rings) return;
+            if (actual <= 0 || actual >= rings || verifyReducedCount == null)
+                throw new NativeTopology.InvalidGeometry();
+            verifyReducedCount.accept(actual);
+        }
+    }
     private record Ring(Coordinate[] points, Coordinate[] fine, Coordinate[] coarse, Envelope envelope) {}
     private record Input(Zone.TopologyType type, Area area, boolean token, List<Ring> rings) {}
     private record Edge(int index, Coordinate start, Coordinate end) {}
+    private record BoundaryEnd(Coordinate other, int sign) {}
     private record PrecisionEdge(int index, int ring, int ringIndex, int ringSize,
                                  Coordinate start, Coordinate end, Coordinate roundedStart, Coordinate roundedEnd) {
         boolean moved() { return !start.equals2D(roundedStart) || !end.equals2D(roundedEnd); }
@@ -87,6 +98,7 @@ final class NativeMaskSelection {
             var rings = input.rings().stream().filter(selected::contains).toList();
             if (rings.isEmpty()) continue;
             Shape shape = input.area();
+            IntConsumer verifyReducedCount = null;
             if (rings.size() != input.rings().size()) {
                 // The envelope closure retains all enclosing, contained and touching
                 // rings together. Preserve the original non-zero winding without clipping.
@@ -106,11 +118,15 @@ final class NativeMaskSelection {
                 } else {
                     var area = new Area(path);
                     if (area.isEmpty()) throw new NativeTopology.InvalidGeometry();
+                    // The ordinary retry budget will count the reconstructed
+                    // shape. Only read it again against selection's allowances
+                    // when there is a reduction in ring count to prove safe.
+                    verifyReducedCount = actual -> proveMerge(rings, area, actual);
                     shape = area;
                 }
             }
             result.computeIfAbsent(input.type(), ignored -> new ArrayList<>())
-                    .add(new SelectedInput(shape, input.token(), rings.size()));
+                    .add(new SelectedInput(shape, input.token(), rings.size(), verifyReducedCount));
         }
         return result;
     }
@@ -161,6 +177,72 @@ final class NativeMaskSelection {
         validateInterRingPrecision(rings, true);
         validateInterRingPrecision(rings, false);
         return rings;
+    }
+
+    private void proveMerge(List<Ring> original, Area area, int expectedCount) {
+        var rebuilt = readRings(area);
+        if (rebuilt.size() != expectedCount) throw new NativeTopology.InvalidGeometry();
+        // AWT can erase stationary horizontal seams between independent shells.
+        // A change in ring count is safe only if the oriented boundary still
+        // describes exactly the same coverage at each native precision. Shells
+        // with holes require native hole assignment, so decline them here.
+        if (original.stream().anyMatch(ring -> Orientation.isCCW(ring.points()))
+                || rebuilt.stream().anyMatch(ring -> Orientation.isCCW(ring.points())))
+            throw new NativeTopology.InvalidGeometry();
+        proveBoundary(original, rebuilt, Ring::points);
+        proveBoundary(original, rebuilt, Ring::fine);
+        proveBoundary(original, rebuilt, Ring::coarse);
+    }
+
+    private void proveBoundary(List<Ring> original, List<Ring> rebuilt, Function<Ring, Coordinate[]> coordinates) {
+        // A directed segment contributes +1 at its start and -1 at its end
+        // along its supporting line. Opposite contributions cancel at a seam,
+        // or where collinear segments join. Subtracting the rebuilt boundary
+        // must cancel every endpoint on every line. Since the segments are
+        // bounded, this proves equality of the signed winding boundaries.
+        var ends = new HashMap<Coordinate, List<BoundaryEnd>>();
+        for (var ring : original) addBoundary(ends, coordinates.apply(ring), 1);
+        for (var ring : rebuilt) addBoundary(ends, coordinates.apply(ring), -1);
+        if (!ends.isEmpty()) throw new NativeTopology.InvalidGeometry();
+    }
+
+    private void addBoundary(Map<Coordinate, List<BoundaryEnd>> ends, Coordinate[] ring, int sign) {
+        for (int i = 0; i < ring.length - 1; i++) {
+            addBoundaryEnd(ends, ring[i], ring[i + 1], sign);
+            addBoundaryEnd(ends, ring[i + 1], ring[i], -sign);
+        }
+    }
+
+    private void addBoundaryEnd(Map<Coordinate, List<BoundaryEnd>> ends, Coordinate vertex, Coordinate other, int sign) {
+        // Normalize signed zero so coincident points always use the same key.
+        var key = new Coordinate(vertex.x == 0 ? 0 : vertex.x, vertex.y == 0 ? 0 : vertex.y);
+        var remaining = ends.computeIfAbsent(key, ignored -> new ArrayList<>());
+        for (int i = 0; i < remaining.size(); i++) {
+            spendPairs(1);
+            var candidate = remaining.get(i);
+            if (candidate.sign() != sign && collinear(vertex, other, candidate.other())) {
+                remaining.remove(i);
+                if (remaining.isEmpty()) ends.remove(key);
+                return;
+            }
+        }
+        remaining.add(new BoundaryEnd(other, sign));
+    }
+
+    private static boolean collinear(Coordinate vertex, Coordinate a, Coordinate b) {
+        // Exact endpoint identity and axis-aligned edges are the ordinary seam
+        // cases. For diagonal edges, compare determinants using the exact
+        // binary coordinates, without epsilon or floating-point cancellation.
+        if (a.equals2D(b)) return true;
+        if (a.x == vertex.x) return b.x == vertex.x;
+        if (a.y == vertex.y) return b.y == vertex.y;
+        var x = new BigDecimal(vertex.x);
+        var y = new BigDecimal(vertex.y);
+        var ax = new BigDecimal(a.x).subtract(x);
+        var ay = new BigDecimal(a.y).subtract(y);
+        var bx = new BigDecimal(b.x).subtract(x);
+        var by = new BigDecimal(b.y).subtract(y);
+        return ax.multiply(by).compareTo(ay.multiply(bx)) == 0;
     }
 
     private Ring readRing(List<Coordinate> points) {

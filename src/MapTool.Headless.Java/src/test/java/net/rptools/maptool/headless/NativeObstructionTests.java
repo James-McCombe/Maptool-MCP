@@ -121,6 +121,13 @@ final class NativeObstructionTests {
             var seamWithToken = seamZone(campaign, Zone.TopologyType.MBL, 0, 10, false);
             var farSeamToken = token(seamWithToken, "Medium", 5000, 5000);
             farSeamToken.setMaskTopology(Zone.TopologyType.MBL, area(0, 0, 31, 17));
+            var pairSeam = pairSeamZone(campaign, Zone.TopologyType.MBL, 0);
+            var pairReference = zone(campaign, new SquareGrid());
+            mask(pairReference, Zone.TopologyType.MBL, 0, 0, 30, 30);
+            // A second selected Area overlaps the rebuilt map mask, so the
+            // localized native union must retain its extension beyond that mask.
+            seamToken(pairSeam, Zone.TopologyType.MBL, 25, 15);
+            seamToken(pairReference, Zone.TopologyType.MBL, 25, 15);
             check(horizontalSeam(seamDense.getMaskTopology(Zone.TopologyType.MBL), 0, false), "dense mask retains a shared horizontal edge");
             check(horizontalSeam(movedSeam.getMaskTopology(Zone.TopologyType.MBL), 0, true), "moved mask retains a shared horizontal edge");
             check(horizontalSeam(seamWithHole.getMaskTopology(Zone.TopologyType.MBL), 0, false), "mask with a hole retains a shared horizontal edge");
@@ -140,6 +147,11 @@ final class NativeObstructionTests {
             var sparseActor = localMovementMasks(sparse);
             var scanLimit = zone(campaign, new SquareGrid());
             scanLimit.updateMaskTopology(distantRectangles(3280, 10000), false, Zone.TopologyType.MBL);
+            var nearScanLimit = zone(campaign, new SquareGrid());
+            var nearScanPath = new Path2D.Double();
+            for (int i = 0; i < 3274; i++) nearScanPath.append(new Rectangle(i * 40, 0, 8, 8), false);
+            nearScanLimit.updateMaskTopology(new Area(nearScanPath), false, Zone.TopologyType.MBL);
+            seamToken(nearScanLimit, Zone.TopologyType.MBL, 5000, 5000);
             var curved = zone(campaign, new SquareGrid());
             var curvedMask = distantRectangles(1640, 10000);
             curvedMask.add(new Area(new Ellipse2D.Double(20000, 20000, 20, 20)));
@@ -262,6 +274,11 @@ final class NativeObstructionTests {
             available(line(client, unionPathLimit, point(-10, -10), point(-5, -5)), false);
             workLimit(line(client, tokenPathLimit, point(-10, -10), point(-5, -5)), "token_path", "HILL_VBL", 16384, 16385);
             workLimit(line(client, scanLimit, point(-10, -10), point(-5, -5)), "map_path", "MBL", 16384, 16385);
+            // The selector spends 16,370 paths on the map and ten on the
+            // distant token. Reading the unchanged five-path subset again
+            // would exhaust its allowance even though there is no merge.
+            available(line(client, nearScanLimit, point(-5, 4), point(10, 4)), true);
+            available(line(client, nearScanLimit, point(-5, 3), point(3, -5)), false);
             workLimit(line(client, curved, point(-10, -10), point(-5, -5)), "map_path", "MBL", 16384, 16385);
             // The thin remote donut's individually valid rings collapse onto each
             // other under native precision reduction. The remote location cannot
@@ -284,9 +301,31 @@ final class NativeObstructionTests {
             workLimit(line(client, movedSeam, point(-5, -5), point(65, -5)), "map_path", "MBL", 16384, 16385);
             // The exception requires independent shells without holes in the input.
             workLimit(line(client, seamWithHole, point(-5, -5), point(65, -5)), "map_path", "MBL", 16384, 16385);
-            // The map's seam cannot bypass native union when another input exists,
-            // even though the token itself is outside the retained envelopes.
-            workLimit(line(client, seamWithToken, point(-5, 15), point(65, 15)), "map_path", "MBL", 16384, 16385);
+            // The map's subset can merge the same seam when another native input
+            // exists. It still has to prove equality at both native precisions.
+            sameMovement(line(client, seamWithToken, point(-5, 15), point(65, 15)),
+                    line(client, seamSparse, point(-5, 15), point(65, 15)), true);
+            sameMovement(line(client, seamWithToken, point(-5, -5), point(65, -5)),
+                    line(client, seamSparse, point(-5, -5), point(65, -5)), false);
+
+            // This 6,202-edge map and its four-edge token inputs exhaust the
+            // cross-area preflight at the second token (24,808 + 24,824).
+            // Preserve that first witness when the focused query is also too broad.
+            check(horizontalSeam(pairSeam.getMaskTopology(Zone.TopologyType.MBL), 0, false), "pair-budget map retains its shared edge");
+            workLimit(line(client, pairSeam, point(-10000, -10000), point(10000, 10000)), "union_pairs", "MBL", 32768, 49632);
+            sameMovement(line(client, pairSeam, point(-5, -5), point(65, -5)),
+                    line(client, pairReference, point(-5, -5), point(65, -5)), false);
+            // The diagonal's envelope meets one of the seam-connected shells,
+            // while the line itself stays outside. This exercises the merge
+            // proof for a clear result as well as the blocked probes below.
+            sameMovement(line(client, pairSeam, point(-5, 3), point(3, -5)),
+                    line(client, pairReference, point(-5, 3), point(3, -5)), false);
+            sameMovement(line(client, pairSeam, point(-5, 10), point(65, 10)),
+                    line(client, pairReference, point(-5, 10), point(65, 10)), true);
+            sameMovement(line(client, pairSeam, point(40, 20), point(40, 20)),
+                    line(client, pairReference, point(40, 20), point(40, 20)), true);
+            check(horizontalSeam(pairSeam.getMaskTopology(Zone.TopologyType.MBL), 0, false),
+                    "multi-input movement queries preserve the raw map contours");
 
             // Compare the focused result against the same nearby native geometry
             // without the distant clutter. Point, line, and full sweep must agree.
@@ -427,6 +466,10 @@ final class NativeObstructionTests {
     }
 
     private static Area seamMask(int left, double shortHeight, boolean hole) {
+        return seamMask(left, shortHeight, hole, false);
+    }
+
+    private static Area seamMask(int left, double shortHeight, boolean hole, boolean pairLimit) {
         // At the first sweep row in JDK Area construction, the tall rectangle
         // and 511 short rectangles create 1024 links. The next sweep row flushes
         // intermediate contours, introducing a horizontal seam in the tall box.
@@ -434,14 +477,45 @@ final class NativeObstructionTests {
         path.append(new Rectangle2D.Double(left, 0, 30, 30), false);
         for (int i = 0; i < 511; i++)
             path.append(new Rectangle2D.Double(1000 + i * 3, 0, 1, shortHeight), false);
-        for (int i = 0; i < 1200; i++)
+        for (int i = 0; i < (pairLimit ? 1036 : 1200); i++)
             path.append(new Rectangle2D.Double(3000 + (i % 100) * 3, 100 + (i / 100) * 3, 1, 1), false);
+        if (pairLimit) {
+            // Six additional boundary edges make exactly 6,202 edges in total.
+            path.moveTo(9000, 9000);
+            path.lineTo(9000, 9004);
+            path.lineTo(9002, 9004);
+            path.lineTo(9002, 9002);
+            path.lineTo(9004, 9002);
+            path.lineTo(9004, 9000);
+            path.closePath();
+        }
         if (hole) path.append(donut(1), false);
         return new Area(path);
     }
 
     static Zone seamZone(Campaign campaign, Zone.TopologyType maskType, int left, double shortHeight, boolean hole) {
-        var raw = seamMask(left, shortHeight, hole);
+        return seamZone(campaign, maskType, seamMask(left, shortHeight, hole));
+    }
+
+    static Zone pairSeamZone(Campaign campaign, Zone.TopologyType maskType, int left) {
+        var zone = seamZone(campaign, maskType, seamMask(left, 10, false, true));
+        seamToken(zone, maskType, 5000, 5000);
+        seamToken(zone, maskType, 6000, 6000);
+        return zone;
+    }
+
+    static void seamToken(Zone zone, Zone.TopologyType type, int x, int y) {
+        var token = token(zone, "Medium", x, y);
+        token.setSnapToGrid(false);
+        token.setSnapToScale(false);
+        token.setWidth(20);
+        token.setHeight(10);
+        token.setShape(Token.TokenShape.TOP_DOWN);
+        token.setFacing(-90);
+        token.setMaskTopology(type, area(0, 0, 20, 10));
+    }
+
+    private static Zone seamZone(Campaign campaign, Zone.TopologyType maskType, Area raw) {
         // Supply the exact native Area without another authoring operation that
         // might normalize its shared edge before the query reads it.
         var zone = new Zone() {

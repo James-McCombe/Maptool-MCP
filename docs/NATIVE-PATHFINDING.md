@@ -51,22 +51,33 @@ That discussion proposes explicit inputs captured at a stable model boundary,
 then calculation serialized against updates for each walker. Desktop waypoint
 generation and the separate race in issue #4619 remain outside this change.
 
+The reusable boundary is a synchronous calculation on detached inputs. It
+uses Java geometry classes without creating a hidden frame or renderer.
+A desktop caller could capture a stable view, run the calculation on a
+worker and draw the returned cells only if the view still matches. The
+isolated tests establish that the calculation can run without the UI.
+Measuring desktop latency and integrating result delivery on the event
+thread would require separate work.
+
 ## Isolated native contract
 
 The reusable Java parts are the
 [two-class walker patch](../src/MapTool.Headless.Java/src/isolatedPathfinding/walker.patch)
-and its companion
-[`PathPreview.java`](../src/MapTool.Headless.Java/src/isolatedPathfinding/java/net/rptools/maptool/client/walker/astar/PathPreview.java).
+and its companion helpers
+[`PathPreview.java`](../src/MapTool.Headless.Java/src/isolatedPathfinding/java/net/rptools/maptool/client/walker/astar/PathPreview.java)
+and [`PreviewMasks.java`](../src/MapTool.Headless.Java/src/isolatedPathfinding/java/net/rptools/maptool/client/walker/astar/PreviewMasks.java).
 They compile together against the pin and share the desktop walker's
-existing A* search loop. Neither depends on the MCP application, C#,
+existing A* search loop. These sources do not depend on the MCP application, C#,
 the test launcher or the isolation guards. The patch alone is incomplete.
 
 `net.rptools.maptool.client.walker.astar.PathPreview.compute` operates on
 an explicitly supplied, exclusively owned synthetic zone, square-grid start
 and goal cells, a token footprint, an optional moving-token identifier,
 terrain exemptions, native walker metric, a VBL movement policy and work
-limits. The caller must detach the zone from any live model and keep the
-zone and footprint stable through the synchronous call. Native legacy
+limits. A second overload accepts `initialSearchSquares`, a positive integer
+geometric step window which defaults to 25. The caller must detach the zone
+from any live model and keep the zone and footprint stable through the
+synchronous call. Native legacy
 getters may normalize local values and caches, so a detached model is
 required even when only requesting a preview.
 
@@ -90,6 +101,47 @@ otherwise return a fallback containing the endpoints and zero distance for
 cancellation, timeout or search exhaustion. The search outcome is therefore
 captured directly. A valid same-cell zero distance is a separate case.
 
+## Adaptive search and mask selection
+
+The first window is raised to at least the direct geometric step count.
+It admits cells whose minimum steps from the start plus minimum steps to the
+goal fit within that window, using Manhattan distance for `NO_DIAGONALS`
+and Chebyshev distance for the other square metrics. A retry widens the
+window by five steps. Exhaustion with a reachable neighbor clipped by the
+window triggers a retry. A blocked goal, or exhaustion when no reachable
+neighbor was clipped, yields `EXHAUSTED`.
+
+The walker can accept a found route when the window covers the native
+search domain, its raw cost is zero, or the raw cost is no greater than the
+window and applicable native terrain cannot discount a single step below
+one. Otherwise it widens the window to investigate additional routes. The
+discount check follows native summed multipliers and `FREE` exemptions.
+The native A* heuristic and metric behavior are retained. The heuristic
+can overestimate the remaining cost on discounted or free terrain, so even
+a full search window does not guarantee the cheapest route. The full
+relevant mask bounds, walls, terrain and native padding determine the finite
+native domain even when distant mask contours have been omitted from a round.
+
+`PreviewMasks` validates and indexes relevant source contours once, including
+those outside the initial window. It derives conservative two-end lower
+bounds for each precision-padded envelope from the occupied-cell offsets
+of the moving footprint and the native grid centers. It includes every
+eligible contour and the transitive closure of overlapping envelopes of the
+same topology type. Whole contours preserve winding, holes and islands.
+Token transforms retain their native order, and selected subsets retain the
+original pairwise union tree, including slots for omitted inputs. This uses
+the native `Area`, `MaskTopology` and `MovementBlockingTopology` behavior
+on the selected geometry. Walls and terrain remain available to the walker
+for every attempt.
+
+Each expansion adds previously omitted contours as needed. Unchanged
+selected inputs and unions are cached for the request. Native prepared
+topology and ray checks are reused while the selection remains unchanged.
+A changed selection invalidates those native checks and charges its newly
+prepared polygon points against the same cumulative budget. Each search
+attempt starts with a fresh native search frontier and shares the original
+deadline and expanded-node allowance.
+
 The proof restricts both search input and search work.
 
 | Input | Supported bounds |
@@ -100,20 +152,23 @@ The proof restricts both search input and search work.
 | Footprints | Scale >0 and ≤16, at most 64 occupied cells, absolute cell offsets ≤16 |
 | Models and terrain | At most 128 tokens and 1,024 aggregate terrain cells, finite terrain values with magnitude ≤10,000 and nonnegative ADD |
 | Walls | At most 128 walls and 256 vertices |
-| Masks | Straight polygon paths only, at most 512 aggregate raw path segments and 512 per transformed mask or union, at most 2,048 prepared polygon points |
+| Masks | Straight polygon paths only, 16,384 aggregate source scan segments, 512 per token mask or selected union, 512 distinct selected source segments across attempts |
+| Mask preparation | 32,768 indexed comparison pairs, 262,144 construction pairs and 2,048 native prepared polygon points, cumulative across selection changes |
 | Token mask data | Positive dimensions ≤1,000,000, positive X/Y/size scales ≤16, absolute local and anchor coordinates ≤1,000,000 |
 
 Unsupported grid types, invalid scales, unknown moving token IDs, invalid
-coordinates or curved paths produce invalid input. Materializing a native
-footprint precedes the occupied-cell check. An individual native geometry
+coordinates, curved paths or variable occupied-cell offsets detected during
+footprint use produce `INVALID_INPUT`. The footprint must include its anchor
+and retain its origin-relative occupied cells when translated. Materializing
+a native footprint precedes the occupied-cell check. An individual native geometry
 operation may also run beyond the cooperative deadline. These limits apply
 to trusted synthetic inputs and do not constitute hard bounds on all native
 allocation or runtime work.
 
 Native mask conversion can silently omit invalid or precision-collapsed
 polygons. The preview compares the reconstructed mask areas by topology type
-against the source unions and rejects invalid polygons or any mismatch with
-`GEOMETRY_ERROR`. The externally bounded test JVM provides an additional
+against the selected source unions and rejects invalid polygons or any
+mismatch with `GEOMETRY_ERROR`. The externally bounded test JVM provides an additional
 deadline. The patch retains the desktop entry path and policy preparation.
 The detached restricted profile still requires a desktop GM comparison,
 including snap-to-grid behavior and policy selection, before claiming parity.
@@ -137,8 +192,9 @@ The test token uses the JAR's XStream deserializer on a constant XML literal,
 with native `readResolve` supplying the legacy defaults. No consumer,
 campaign or user-provided data is accepted.
 
-On 22 December 2026, Windows PowerShell 5.1 and Microsoft OpenJDK 21.0.13.1
-compiled the proof without diagnostics. All 64 synthetic route checks passed,
+In the original proof on 22 December 2026, Windows PowerShell 5.1 and
+Microsoft OpenJDK 21.0.13.1 compiled the proof without diagnostics.
+All 64 synthetic route checks passed,
 with 46 successes and 18 expected `EXHAUSTED` outcomes. The separate safety
 suite passed. The JVM trace confirmed initialization of the native square
 walker without initialization of MapTool, its client, server, desktop frame
@@ -166,6 +222,14 @@ cover precision loss, work limits, deterministic timeout,
 interruption during search, invalid inputs, repeatability, immutable results
 and preservation of caller inputs and synthetic zone state including labels.
 
+The additional [adaptive fixtures](../src/MapTool.Headless.Java/src/isolatedPathfinding/test/net/rptools/maptool/client/walker/astar/PathPreviewAdaptiveTests.java)
+cover detours, terrain discounts, cumulative work limits, dense geometry,
+translated footprints, contour selection and malformed token masks. They
+also compare initial windows of 1 and 128 squares on the same small maps.
+The larger window covers all the geometry. For each of four native metrics,
+the tests check a straight route, a diagonal, a blocked goal and a detour
+against explicit expected outcomes. Equivalent routes can use different cells.
+
 ## Remaining limits
 
 The owner review gate precedes any connected route work. A future connected
@@ -187,7 +251,9 @@ footprint, policy and waypoints on both sides.
 Any geometry backport requires separate reproduction of the upstream defect
 and validation against the pin.
 
-The proof is a calculation on synthetic data. Connected route preview,
+The checked-in tests use synthetic data. The separate
+[offline replay](../CHANGELOG.md#native-topology-correction-and-adaptive-pathfinding--offline-checkpoint)
+used numeric geometry on a detached grid. Connected route preview,
 a public MCP contract, server authorization, movement execution,
 callbacks, framework rules and inference of crossed cells remain separate
 future work. Existing `Path` serialization omits search distance and

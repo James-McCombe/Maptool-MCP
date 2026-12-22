@@ -4,15 +4,17 @@ package net.rptools.maptool.client.walker.astar;
 import java.awt.geom.Area;
 import java.awt.geom.Path2D;
 import java.awt.geom.PathIterator;
-import java.util.ArrayList;
+import java.awt.geom.Rectangle2D;
 import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalDouble;
 import java.util.Set;
+import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
-import net.rptools.lib.GeometryUtil;
 import net.rptools.maptool.client.walker.WalkerMetric;
 import net.rptools.maptool.model.CellPoint;
 import net.rptools.maptool.model.GUID;
@@ -41,17 +43,19 @@ import org.locationtech.jts.geom.Polygon;
 public final class PathPreview {
   private static final long MAX_TIMEOUT_MILLIS = 5000;
   private static final int MAX_EXPANDED_NODES = 20000;
+  static final int DEFAULT_INITIAL_SEARCH_SQUARES = 25;
+  private static final int SEARCH_INCREMENT = 5;
   private static final int MAX_CELL_COORDINATE = 2048;
   private static final int MAX_GRID_OFFSET = 100000;
-  private static final int MAX_FOOTPRINT_OFFSET = 16;
+  static final int MAX_FOOTPRINT_OFFSET = 16;
   private static final int MAX_FOOTPRINT_CELLS = 64;
   private static final int MAX_TOKENS = 128;
   private static final int MAX_TERRAIN_CELLS = 1024;
   private static final int MAX_WALLS = 128;
-  private static final int MAX_MASK_SEGMENTS = 512;
+  static final int MAX_MASK_SEGMENTS = 512;
   private static final int MAX_PREPARED_MASK_POINTS = 2048;
   private static final double MAX_COST = 10000;
-  private static final double MAX_LOCAL_COORDINATE = 1000000;
+  static final double MAX_LOCAL_COORDINATE = 1000000;
 
   private PathPreview() {}
 
@@ -92,7 +96,28 @@ public final class PathPreview {
       int maxExpandedNodes) {
     return compute(
         zone, start, goal, footprint, movingTokenId, terrainIgnored, metric, vblBlocksMove,
-        timeoutMillis, maxExpandedNodes, System::nanoTime);
+        timeoutMillis, maxExpandedNodes, DEFAULT_INITIAL_SEARCH_SQUARES);
+  }
+
+  /**
+   * Start with the requested geometric step window, raised if necessary to reach the goal.
+   * A window may grow during a search; the same total work limits apply throughout.
+   */
+  public static Result compute(
+      Zone zone,
+      CellPoint start,
+      CellPoint goal,
+      TokenFootprint footprint,
+      GUID movingTokenId,
+      Set<Token.TerrainModifierOperation> terrainIgnored,
+      WalkerMetric metric,
+      boolean vblBlocksMove,
+      long timeoutMillis,
+      int maxExpandedNodes,
+      int initialSearchSquares) {
+    return compute(
+        zone, start, goal, footprint, movingTokenId, terrainIgnored, metric, vblBlocksMove,
+        timeoutMillis, maxExpandedNodes, initialSearchSquares, System::nanoTime, squares -> {});
   }
 
   static Result compute(
@@ -107,11 +132,31 @@ public final class PathPreview {
       long timeoutMillis,
       int maxExpandedNodes,
       LongSupplier nanoTime) {
+    return compute(
+        zone, start, goal, footprint, movingTokenId, terrainIgnored, metric, vblBlocksMove,
+        timeoutMillis, maxExpandedNodes, DEFAULT_INITIAL_SEARCH_SQUARES, nanoTime, squares -> {});
+  }
+
+  static Result compute(
+      Zone zone,
+      CellPoint start,
+      CellPoint goal,
+      TokenFootprint footprint,
+      GUID movingTokenId,
+      Set<Token.TerrainModifierOperation> terrainIgnored,
+      WalkerMetric metric,
+      boolean vblBlocksMove,
+      long timeoutMillis,
+      int maxExpandedNodes,
+      int initialSearchSquares,
+      LongSupplier nanoTime,
+      IntConsumer attemptStarted) {
     if (Thread.currentThread().isInterrupted()) {
       return failure(Status.CANCELLED);
     }
     if (timeoutMillis <= 0 || timeoutMillis > MAX_TIMEOUT_MILLIS
-        || maxExpandedNodes <= 0 || maxExpandedNodes > MAX_EXPANDED_NODES) {
+        || maxExpandedNodes <= 0 || maxExpandedNodes > MAX_EXPANDED_NODES
+        || initialSearchSquares <= 0) {
       return failure(Status.INVALID_INPUT);
     }
     var budget = new Budget(timeoutMillis, maxExpandedNodes, nanoTime);
@@ -128,18 +173,50 @@ public final class PathPreview {
         throw new Abort(Status.INVALID_INPUT);
       }
       budget.check();
-      var sourceMasks =
-          validateRequest(zone, startCell, goalCell, footprint, movingTokenId, metric,
-              vblBlocksMove, budget);
-      try (var walker = new AStarSquareEuclideanWalker(zone, metric, budget)) {
-        var path =
-            walker.calculatePreviewPath(startCell, goalCell, footprint, movingTokenId, ignored,
-                vblBlocksMove, sourceMasks);
-        var cells = path.stream().map(point -> new Cell(point.x, point.y)).toList();
-        double distance = walker.getDistance();
-        require(Double.isFinite(distance) && distance >= 0);
-        budget.check();
-        return new Result(Status.SUCCESS, cells, OptionalDouble.of(distance));
+      var validated =
+          validateRequest(zone, startCell, goalCell, footprint, movingTokenId, metric, budget);
+      var movingFootprint = validated.movingFootprint();
+      var masks = PreviewMasks.validate(zone, movingTokenId, vblBlocksMove, budget);
+      int searchSquares =
+          Math.max(initialSearchSquares, SearchWindow.steps(startCell, goalCell, metric));
+      try (var walker =
+          new AStarSquareEuclideanWalker(zone, metric, budget, validated.terrainCells())) {
+        while (true) {
+          budget.checkExpansion();
+          attemptStarted.accept(searchSquares);
+          budget.check();
+          var window = new SearchWindow(startCell, goalCell, metric, searchSquares);
+          var sourceMasks = masks.select(startCell, goalCell, metric, searchSquares, movingFootprint, budget);
+          try {
+            var path =
+                walker.calculatePreviewPath(
+                    startCell, goalCell, movingFootprint, ignored, sourceMasks, masks.bounds(), window);
+            double rawCost = path.getLast().distanceTraveled;
+            double distance = walker.getDistance();
+            require(Double.isFinite(rawCost) && rawCost >= 0
+                && Double.isFinite(distance) && distance >= 0);
+            budget.check();
+
+            // A route leaving this window needs strictly more than searchSquares steps.
+            // Only rely on that lower bound if all applicable native step costs are at least one.
+            if (walker.previewCoveredDomain()
+                || rawCost == 0
+                || (rawCost <= searchSquares && !walker.previewHasDiscountedTerrain())) {
+              var cells = path.stream().map(point -> new Cell(point.x, point.y)).toList();
+              budget.check();
+              return new Result(Status.SUCCESS, cells, OptionalDouble.of(distance));
+            }
+          } catch (Abort abort) {
+            // If any reachable edge was excluded by the window, the native search may still
+            // find a detour after widening it. All other failure outcomes are terminal.
+            if (abort.status != Status.EXHAUSTED || !walker.previewClippedNeighbor()) {
+              throw abort;
+            }
+          }
+          // A retry is only possible while the window excludes part of the finite native envelope.
+          budget.check();
+          searchSquares += SEARCH_INCREMENT;
+        }
       }
     } catch (Abort abort) {
       return failure(abort.status);
@@ -157,14 +234,16 @@ public final class PathPreview {
     return new Result(status, List.of(), OptionalDouble.empty());
   }
 
-  private static Map<Zone.TopologyType, Area> validateRequest(
+  private record ValidatedRequest(
+      VerifiedFootprint movingFootprint, Map<GUID, Set<CellPoint>> terrainCells) {}
+
+  private static ValidatedRequest validateRequest(
       Zone zone,
       CellPoint start,
       CellPoint goal,
       TokenFootprint footprint,
       GUID movingTokenId,
       WalkerMetric metric,
-      boolean vblBlocksMove,
       Budget budget) {
     require(zone != null && footprint != null && metric != null);
     require(zone.getGrid() != null && zone.getGrid().getClass() == SquareGrid.class);
@@ -175,7 +254,9 @@ public final class PathPreview {
         && zone.getAStarRounding() != null);
     validateCell(start);
     validateCell(goal);
-    validateFootprint(footprint);
+    var verifiedFootprint = new VerifiedFootprint(footprint, budget);
+    // Even when start and goal coincide, reject a footprint whose anchor changes its offsets.
+    verifiedFootprint.getOccupiedCells(start);
     budget.check();
 
     if (movingTokenId != null) {
@@ -184,16 +265,7 @@ public final class PathPreview {
 
     limit(zone.getTokenCount() <= MAX_TOKENS);
     int terrainCells = 0;
-    int maskSegments = 0;
-    var areasByType = new EnumMap<Zone.TopologyType, List<Area>>(Zone.TopologyType.class);
-    for (var type : Zone.TopologyType.values()) {
-      if (!vblBlocksMove && type != Zone.TopologyType.MBL) {
-        continue;
-      }
-      maskSegments += validateArea(zone.getMaskTopology(type), grid, budget);
-      limit(maskSegments <= MAX_MASK_SEGMENTS);
-      areasByType.put(type, new ArrayList<>());
-    }
+    var validatedTerrainCells = new HashMap<GUID, Set<CellPoint>>();
     for (var token : zone.getAllTokens()) {
       budget.check();
       var operation = token.getTerrainModifierOperation();
@@ -205,8 +277,7 @@ public final class PathPreview {
       }
 
       require(worldWithin(token.getX(), token.getY(), grid));
-      var tokenFootprint = token.getFootprint(grid);
-      int occupied = validateFootprint(tokenFootprint);
+      var tokenFootprint = new VerifiedFootprint(token.getFootprint(grid), budget);
       var origin = grid.convert(new ZonePoint(token.getX(), token.getY()));
       validateCell(origin);
       if (contributesTerrain) {
@@ -215,31 +286,13 @@ public final class PathPreview {
           // Bound the supported proof-of-concept costs to non-negative steps.
           require(token.getTerrainModifier() >= 0);
         }
-        terrainCells += occupied;
+        var occupied = tokenFootprint.verifyActual(origin, token.getOccupiedCells(grid));
+        terrainCells += occupied.size();
         limit(terrainCells <= MAX_TERRAIN_CELLS);
-      }
-      if (contributesMasks) {
-        require(token.getWidth() > 0 && token.getHeight() > 0
-            && within(token.getWidth(), MAX_LOCAL_COORDINATE)
-            && within(token.getHeight(), MAX_LOCAL_COORDINATE));
-        require(token.getScaleX() > 0 && token.getScaleX() <= MAX_FOOTPRINT_OFFSET
-            && token.getScaleY() > 0 && token.getScaleY() <= MAX_FOOTPRINT_OFFSET
-            && token.getSizeScale() > 0 && token.getSizeScale() <= MAX_FOOTPRINT_OFFSET);
-        require(within(token.getAnchorX(), MAX_LOCAL_COORDINATE)
-            && within(token.getAnchorY(), MAX_LOCAL_COORDINATE));
-
-        for (var type : token.getMaskTopologyTypes()) {
-          maskSegments += validateArea(token.getMaskTopology(type), null, budget);
-          limit(maskSegments <= MAX_MASK_SEGMENTS);
-          var transformed = token.getTransformedMaskTopology(zone, type);
-          // The native getter transforms the original area without changing the token.
-          require(transformed != null && !transformed.isEmpty());
-          validateArea(transformed, grid, budget);
-          var areas = areasByType.get(type);
-          if (areas != null) {
-            areas.add(transformed);
-          }
-        }
+        validatedTerrainCells.put(token.getId(), occupied);
+      } else {
+        // Native token mask transforms use the footprint bounds at the actual token origin.
+        tokenFootprint.getOccupiedCells(origin);
       }
     }
 
@@ -263,29 +316,43 @@ public final class PathPreview {
         edges.next();
       }
     }
-    // Match Zone.getMasks ordering: transformed token areas, in zone order, then the map area.
-    // Bound the union itself before the native walker's geometry conversion. Preserve the
-    // original union for checking that native precision reduction does not discard topology.
-    var sourceMasks = new EnumMap<Zone.TopologyType, Area>(Zone.TopologyType.class);
-    for (var entry : areasByType.entrySet()) {
-      budget.check();
-      var mapArea = zone.getMaskTopology(entry.getKey());
-      if (mapArea != null) {
-        entry.getValue().add(mapArea);
-      }
-      var union = GeometryUtil.union(entry.getValue());
-      validateArea(union, grid, budget);
-      sourceMasks.put(entry.getKey(), union);
-    }
     budget.check();
-    return sourceMasks;
+    return new ValidatedRequest(verifiedFootprint, validatedTerrainCells);
   }
 
-  private static boolean within(double value, double max) {
+  /**
+   * Geometric lower bound on the number of native moves needed to visit a cell en route to
+   * the goal. Only NO_DIAGONALS has four neighbors in the pinned walker.
+   */
+  record SearchWindow(CellPoint start, CellPoint goal, WalkerMetric metric, int searchSquares) {
+    static int steps(CellPoint first, CellPoint second, WalkerMetric metric) {
+      int dx = Math.abs(first.x - second.x);
+      int dy = Math.abs(first.y - second.y);
+      return metric == WalkerMetric.NO_DIAGONALS ? dx + dy : Math.max(dx, dy);
+    }
+
+    boolean contains(CellPoint cell) {
+      return steps(start, cell, metric) + steps(cell, goal, metric) <= searchSquares;
+    }
+
+    boolean covers(Rectangle2D nativeBounds, Grid grid) {
+      // Native A* checks the parent cell for intersection with its bounds and may advance one
+      // further cell. Include that last ring. The sum of two grid distances is convex, so
+      // checking all four corners encloses every possible candidate in the native rectangle.
+      int minX = (int) Math.floor((nativeBounds.getMinX() - grid.getOffsetX()) / grid.getSize()) - 1;
+      int minY = (int) Math.floor((nativeBounds.getMinY() - grid.getOffsetY()) / grid.getSize()) - 1;
+      int maxX = (int) Math.ceil((nativeBounds.getMaxX() - grid.getOffsetX()) / grid.getSize());
+      int maxY = (int) Math.ceil((nativeBounds.getMaxY() - grid.getOffsetY()) / grid.getSize());
+      return contains(new CellPoint(minX, minY)) && contains(new CellPoint(minX, maxY))
+          && contains(new CellPoint(maxX, minY)) && contains(new CellPoint(maxX, maxY));
+    }
+  }
+
+  static boolean within(double value, double max) {
     return Double.isFinite(value) && Math.abs(value) <= max;
   }
 
-  private static boolean worldWithin(double x, double y, Grid grid) {
+  static boolean worldWithin(double x, double y, Grid grid) {
     return within((x - grid.getOffsetX()) / grid.getSize(), MAX_CELL_COORDINATE)
         && within((y - grid.getOffsetY()) / grid.getSize(), MAX_CELL_COORDINATE);
   }
@@ -294,19 +361,68 @@ public final class PathPreview {
     require(within(cell.x, MAX_CELL_COORDINATE) && within(cell.y, MAX_CELL_COORDINATE));
   }
 
-  private static int validateFootprint(TokenFootprint footprint) {
-    // Square-grid footprint offsets are relative to the origin. TokenFootprint always includes it.
-    require(footprint != null && footprint.getScale() > 0
-        && footprint.getScale() <= MAX_FOOTPRINT_OFFSET);
-    var cells = footprint.getOccupiedCells(new CellPoint(0, 0));
-    limit(cells.size() <= MAX_FOOTPRINT_CELLS);
-    for (var cell : cells) {
-      require(within(cell.x, MAX_FOOTPRINT_OFFSET) && within(cell.y, MAX_FOOTPRINT_OFFSET));
+  /**
+   * The square search window is based on fixed occupied-cell offsets. Native footprints may
+   * apply arbitrary position-dependent translators. Check every actual set the detached walker
+   * and mask selector use against the offsets captured at the origin.
+   */
+  private static final class VerifiedFootprint extends TokenFootprint {
+    private final TokenFootprint original;
+    private final Budget budget;
+    private final Set<CellPoint> offsets;
+
+    VerifiedFootprint(TokenFootprint footprint, Budget budget) {
+      require(footprint != null && footprint.getScale() > 0
+          && footprint.getScale() <= MAX_FOOTPRINT_OFFSET);
+      this.original = footprint;
+      this.budget = budget;
+      var origin = new CellPoint(0, 0);
+      var cells = original.getOccupiedCells(origin);
+      budget.check();
+      require(origin.x == 0 && origin.y == 0 && cells != null);
+      limit(cells.size() <= MAX_FOOTPRINT_CELLS);
+      var captured = new HashSet<CellPoint>();
+      for (var cell : cells) {
+        require(cell != null && within(cell.x, MAX_FOOTPRINT_OFFSET)
+            && within(cell.y, MAX_FOOTPRINT_OFFSET));
+        captured.add(new CellPoint(cell.x, cell.y));
+      }
+      require(captured.size() == cells.size() && captured.contains(new CellPoint(0, 0)));
+      this.offsets = Set.copyOf(captured);
     }
-    return cells.size();
+
+    @Override
+    public Set<CellPoint> getOccupiedCells(CellPoint anchor) {
+      budget.check();
+      // Some native calls pass an A* node's position directly. Do not expose that mutable
+      // point to arbitrary translators, but preserve the values they would otherwise receive.
+      var input = new CellPoint(anchor.x, anchor.y, anchor.distanceTraveled,
+          anchor.distanceTraveledWithoutTerrain);
+      input.setAStarCanceled(anchor.isAStarCanceled());
+      var actual = original.getOccupiedCells(input);
+      budget.check();
+      require(input.x == anchor.x && input.y == anchor.y);
+      return verifyActual(anchor, actual);
+    }
+
+    Set<CellPoint> verifyActual(CellPoint anchor, Set<CellPoint> cells) {
+      budget.check();
+      require(cells != null && cells.size() == offsets.size());
+      var verified = new HashSet<CellPoint>();
+      for (var cell : cells) {
+        require(cell != null);
+        long xOffset = (long) cell.x - anchor.x;
+        long yOffset = (long) cell.y - anchor.y;
+        require(within(xOffset, MAX_FOOTPRINT_OFFSET) && within(yOffset, MAX_FOOTPRINT_OFFSET)
+            && offsets.contains(new CellPoint((int) xOffset, (int) yOffset)));
+        verified.add(new CellPoint(cell.x, cell.y));
+      }
+      require(verified.size() == offsets.size());
+      return verified;
+    }
   }
 
-  private static int validateArea(Area area, Grid grid, Budget budget) {
+  static int validateArea(Area area, Grid grid, Budget budget) {
     if (area == null) {
       return 0;
     }
@@ -330,13 +446,13 @@ public final class PathPreview {
     return count;
   }
 
-  private static void require(boolean condition) {
+  static void require(boolean condition) {
     if (!condition) {
       throw new Abort(Status.INVALID_INPUT);
     }
   }
 
-  private static void limit(boolean condition) {
+  static void limit(boolean condition) {
     if (!condition) {
       throw new Abort(Status.WORK_LIMIT);
     }
@@ -356,6 +472,7 @@ public final class PathPreview {
     private final long timeoutNanos;
     private final int maxExpanded;
     private int expanded;
+    private int preparedMaskPointsRemaining = MAX_PREPARED_MASK_POINTS;
 
     Budget(long timeoutMillis, int maxExpanded, LongSupplier nanoTime) {
       this.nanoTime = nanoTime;
@@ -373,14 +490,17 @@ public final class PathPreview {
       }
     }
 
-    void expand() {
+    void checkExpansion() {
       check();
       limit(expanded < maxExpanded);
+    }
+
+    void expand() {
+      checkExpansion();
       expanded++;
     }
 
     void checkPreparedMasks(List<MaskTopology> masks, Map<Zone.TopologyType, Area> sourceMasks) {
-      int points = 0;
       check();
       var reconstructed = new EnumMap<Zone.TopologyType, Area>(Zone.TopologyType.class);
       for (var type : sourceMasks.keySet()) {
@@ -389,8 +509,9 @@ public final class PathPreview {
       for (var mask : masks) {
         check();
         var polygon = mask.getPolygon();
-        points += polygon.getNumPoints();
-        limit(points <= MAX_PREPARED_MASK_POINTS);
+        int points = polygon.getNumPoints();
+        limit(points <= preparedMaskPointsRemaining);
+        preparedMaskPointsRemaining -= points;
         if (!polygon.isValid()) {
           throw new Abort(Status.GEOMETRY_ERROR);
         }

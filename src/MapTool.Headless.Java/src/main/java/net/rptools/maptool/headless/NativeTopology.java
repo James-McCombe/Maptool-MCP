@@ -354,7 +354,7 @@ final class NativeTopology {
             for (var input : inputs) {
                 var reason = input.token() ? WorkLimitReason.TRANSFORMED_PATH : WorkLimitReason.MAP_PATH;
                 var complexity = budget.checkArea(input.shape(), reason, type);
-                if (complexity.rings() != input.rings()) throw new InvalidGeometry();
+                input.validateRingCount(complexity.rings());
                 edges = budget.addUnionInput(edges, complexity.edges(), type);
                 if (input.shape() instanceof Area area) {
                     areas.add(area);

@@ -1596,9 +1596,25 @@ contours. Rebuilding a smaller `Area` can merge them again. For a topology
 type with one original input, the native union only copies that area. A
 selected subset therefore passes its complete paths to the same native
 polygon conversion and `MaskTopology.create` without renormalizing them.
-With multiple inputs, a changed ring count during reconstruction stops the
-retry. These checks do not certify the full union of discarded inputs or
-guarantee latency.
+With multiple inputs, the selector normally reconstructs each selected subset
+as an `Area` for native union. A reduction in ring count is accepted only when
+both sets contain clockwise shells exclusively, the rebuilt rings pass the
+same precision validation, and an exact signed boundary comparison proves
+equal winding coverage at the original, fine and coarse native precisions.
+Directed segment endpoint contributions cancel along each supporting line,
+including coincident internal seams and collinear subdivisions. Collinearity
+uses exact coordinate arithmetic for non-axis-aligned edges. Any residual
+boundary contribution, hole, ring-count increase or failed validation in this
+merge case aborts the retry. The additional path reads and comparisons share
+the existing selector allowances, and native union and noding retain their
+original budgets. These checks do not certify the full union of discarded
+inputs or guarantee latency.
+
+See [`NativeMaskSelection`](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativeMaskSelection.java),
+[`NativeObstructionTests`](../src/MapTool.Headless.Java/src/test/java/net/rptools/maptool/headless/NativeObstructionTests.java)
+and [`NativeVisionTests`](../src/MapTool.Headless.Java/src/test/java/net/rptools/maptool/headless/NativeVisionTests.java)
+for the shared segment and sight implementation and synthetic dense-seam
+comparisons against smaller reference geometry.
 
 When provided, segment `workLimit` describes the first exhausted budget, for
 example `{"reason":"map_path","topologyType":"MBL","limit":16384,"attempted":16385}`.
@@ -1698,8 +1714,9 @@ legality. See the [reuse assessment](REUSE-ASSESSMENT.md#native-capability-regis
 for the native A* adaptation decision.
 
 The [isolated native pathfinding design](NATIVE-PATHFINDING.md) records
-the synthetic GM single-leg preview, pinned compatibility evidence and
-the validation required before connected route queries.
+the approved synthetic GM single-leg preview, adaptive two-end search window,
+bounded mask selection and native topology reuse, pinned compatibility
+evidence and the validation required before connected route queries.
 
 ## Native selection IPC (7.2f)
 

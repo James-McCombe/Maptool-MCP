@@ -202,13 +202,15 @@ final class PathPreviewSafetyTests {
         var maskZone = zone(new SquareGrid());
         var mask = new Area();
         // Each separate rectangle contributes five path segments, including its closing segment.
+        // Keep all rectangles near the start-goal corridor: the prepared-geometry limit
+        // must still apply to relevant geometry after distant masks can be omitted.
         for (int i = 0; i < 102; i++) {
-            mask.add(new Area(new Rectangle2D.Double(600 + i * 4, 500, 2, 2)));
+            mask.add(new Area(new Rectangle2D.Double(10 + i * 2, 60, 1, 2)));
         }
         maskZone.updateMaskTopology(mask, false, Zone.TopologyType.MBL);
         check(compute(maskZone, start, goal, footprint, ignored, TIMEOUT_MILLIS, WORK_LIMIT).status()
                 == PathPreview.Status.SUCCESS, "510 mask segments stay within budget");
-        maskZone.updateMaskTopology(new Area(new Rectangle2D.Double(600 + 102 * 4, 500, 2, 2)),
+        maskZone.updateMaskTopology(new Area(new Rectangle2D.Double(10 + 102 * 2, 60, 1, 2)),
                 false, Zone.TopologyType.MBL);
         failure(compute(maskZone, start, goal, footprint, ignored, TIMEOUT_MILLIS, WORK_LIMIT),
                 PathPreview.Status.WORK_LIMIT, "515 mask segments exceed budget");

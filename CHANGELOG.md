@@ -1,5 +1,46 @@
 # Milestone history and validation
 
+## Native topology correction and adaptive pathfinding — offline checkpoint
+
+The Java adapter's existing movement and sight queries can now accept a
+localized mask whose touching shells merge during reconstruction. Acceptance
+requires [equal oriented boundaries](docs/PROTOCOL.md#movement-segment-contacts)
+at all three precisions. The first work-limit diagnostic is preserved when
+the retry cannot establish a result.
+
+The [isolated 1.18.9 walker](docs/NATIVE-PATHFINDING.md#adaptive-search-and-mask-selection)
+starts at 25 squares by default, covers at least the direct grid steps to the
+target and widens by five as needed. It reuses prepared topology across
+unchanged selections within a request. Route preview remains outside the
+connected adapter and MCP interface.
+
+On 22 December 2026, Java 21 compiled both the adapter and isolated proof.
+The four focused adapter checks passed and all 15 passive `StageOneTests`
+scenarios passed in separate offline JVMs with in-memory preferences. Cases
+include the 49,632-pair preflight, multi-input seams and an unchanged subset
+near the selector limit. The original 64 isolated route cases passed
+(46 successful, 18 expected exhausted), as did the safety and adaptive suites.
+All 16 comparisons between adaptive and broad search windows agreed on status
+and distance across the four native square-grid metrics.
+Review led to checks for changing footprint offsets, cumulative polygon
+preparation and unchanged subsets retaining their full work allowance.
+
+A separate offline comparison reconstructed 410 movement-mask contours and
+83 object rectangles from the owner-supplied map on a detached square grid.
+Only numeric geometry passed into the test JVM. The native preview matched
+the short and long references (10 and 50 units), the blocked destination
+(no route or distance) and the left detour (30 units). For the inferred
+longer destination, the search widened from 26 to 31 squares and returned
+29 steps costing 155 units. Independent checks confirmed the step costs
+and found no intersection with the original barriers on the returned routes.
+
+The adapter's localized mask calculation was also exercised directly with
+the 595 wall-vision contours and both masks on all 83 objects. All five
+center-line checks and two repeats with padded selection bounds matched
+the original geometry. The 30- and 155-unit routes both had blocked direct
+lines. These were geometry checks only. No campaign was opened in MapTool,
+and no connected preview or desktop responsiveness measurement was performed.
+
 ## MVP 1D–1F — Owner observation and corrective validation
 
 One persistent read-only GM connection observed a disposable campaign.

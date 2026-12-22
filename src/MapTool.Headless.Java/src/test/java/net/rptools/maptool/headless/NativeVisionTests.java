@@ -156,6 +156,12 @@ final class NativeVisionTests {
             var seamSparse = zone(campaign, new SquareGrid());
             var seamSparseViewer = dayViewer(seamSparse);
             seamSparse.updateMaskTopology(area(75, 0, 30, 30), false, Zone.TopologyType.WALL_VBL);
+            // The same seam with multiple native union inputs encounters the
+            // dense union budget before noding and must rebuild the local Area.
+            var pairSeam = NativeObstructionTests.pairSeamZone(campaign, Zone.TopologyType.WALL_VBL, 75);
+            var pairViewer = dayViewer(pairSeam);
+            check(NativeObstructionTests.horizontalSeam(pairSeam.getMaskTopology(Zone.TopologyType.WALL_VBL), 75, false),
+                    "multi-input dense sight mask retains its shared edge");
 
             // The retained wall reaches beyond the sight bounds and overlaps a
             // distant HILL_VBL, which in turn overlaps all the distant MBL rings.
@@ -328,8 +334,12 @@ final class NativeVisionTests {
             equalSamples(client, fragmented, fragmentedViewer, day, dayViewer, point(-30, 16), "true");
             equalSamples(client, seamDense, seamViewer, seamSparse, seamSparseViewer, point(130, 16), "false");
             equalSamples(client, seamDense, seamViewer, seamSparse, seamSparseViewer, point(130, -45), "true");
+            equalSamples(client, pairSeam, pairViewer, seamSparse, seamSparseViewer, point(130, 16), "false");
+            equalSamples(client, pairSeam, pairViewer, seamSparse, seamSparseViewer, point(130, -45), "true");
             check(NativeObstructionTests.horizontalSeam(seamDense.getMaskTopology(Zone.TopologyType.WALL_VBL), 75, false),
                     "sight queries preserve the raw contours");
+            check(NativeObstructionTests.horizontalSeam(pairSeam.getMaskTopology(Zone.TopologyType.WALL_VBL), 75, false),
+                    "multi-input sight queries preserve the raw map contours");
             sample(inspect(client, isolatedWall, isolatedViewer, point(-30, 16)).getAsJsonObject("token"),
                     "available", "true");
             workLimit(inspect(client, connectedMasks, connectedViewer, point(-30, 16)).getAsJsonObject("token"),

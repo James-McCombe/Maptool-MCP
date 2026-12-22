@@ -93,7 +93,10 @@ directory is unnecessary for this launcher.
 ```
 
 The launcher builds and tests the isolated native walker adaptation with
-synthetic GM single-leg inputs. Each invocation has fresh build and runtime
+synthetic GM single-leg inputs, adaptive search and cumulative work limits.
+The isolated Java API accepts an optional initial step window, defaulting to
+25 and increasing as needed within the native domain and request budgets.
+Each invocation has fresh build and runtime
 directories. The regular client and host overlays are outside its classpath.
 See the [native pathfinding design](../../docs/NATIVE-PATHFINDING.md) for
 the supported inputs, limits and owner review gate.

@@ -1,34 +1,54 @@
 --- a/net/rptools/maptool/client/walker/astar/AbstractAStarWalker.java
 +++ b/net/rptools/maptool/client/walker/astar/AbstractAStarWalker.java
-@@ -84,6 +84,8 @@
+@@ -50,6 +50,7 @@
+ import net.rptools.maptool.model.Token;
+ import net.rptools.maptool.model.TokenFootprint;
+ import net.rptools.maptool.model.Zone;
++import net.rptools.maptool.model.topology.MaskTopology;
+ import net.rptools.maptool.model.zones.MaskTopologyChanged;
+ import net.rptools.maptool.model.zones.WallTopologyChanged;
+ import org.apache.logging.log4j.LogManager;
+@@ -84,6 +85,13 @@
    private Map<CellPoint, Map<CellPoint, Boolean>> vblBlockedMovesByGoal = new ConcurrentHashMap<>();
    private Map<CellPoint, Map<CellPoint, Boolean>> fowBlockedMovesByGoal = new ConcurrentHashMap<>();
    private final Map<CellPoint, List<TerrainModifier>> terrainCells = new HashMap<>();
 +  // Non-null only for a fresh, detached, single-leg preview walker.
 +  private final PathPreview.Budget previewBudget;
++  private PathPreview.SearchWindow previewWindow;
++  private Rectangle2D previewFullMaskBounds;
++  private Map<Zone.TopologyType, Area> previewPreparedMasks;
++  private boolean previewClippedNeighbor;
++  private boolean previewCoveredDomain;
  
    /**
     * The IDs of all debugging labels, so we can remove them again later. Only access this on the
-@@ -92,10 +94,18 @@
+@@ -92,11 +100,24 @@
    private static final List<GUID> debugLabels = new ArrayList<>();
  
    public AbstractAStarWalker(Zone zone) {
-+    this(zone, null);
++    this(zone, null, null);
 +  }
 +
-+  protected AbstractAStarWalker(Zone zone, PathPreview.Budget previewBudget) {
++  protected AbstractAStarWalker(
++      Zone zone, PathPreview.Budget previewBudget, Map<GUID, Set<CellPoint>> previewTerrainCells) {
      super(zone);
 +    this.previewBudget = previewBudget;
  
      // Get tokens on map that may affect movement
      for (Token token : zone.getTokensWithTerrainModifiers()) {
+-      Set<CellPoint> cells = token.getOccupiedCells(zone.getGrid());
 +      if (previewBudget != null) {
 +        previewBudget.check();
 +      }
-       Set<CellPoint> cells = token.getOccupiedCells(zone.getGrid());
++      // The detached caller validates the exact native occupied cells before search.
++      Set<CellPoint> cells =
++          previewBudget == null
++              ? token.getOccupiedCells(zone.getGrid())
++              : Objects.requireNonNull(previewTerrainCells.get(token.getId()));
        for (CellPoint cell : cells) {
          terrainCells
-@@ -106,12 +116,16 @@
+             .computeIfAbsent(cell, ignored -> new ArrayList<>())
+@@ -106,12 +127,16 @@
        }
      }
  
@@ -47,7 +67,7 @@
    }
  
    private void onTopologyChanged() {
-@@ -189,27 +203,37 @@
+@@ -189,27 +214,92 @@
      this.footprint = footprint;
    }
  
@@ -80,33 +100,88 @@
 +      CellPoint start,
 +      CellPoint goal,
 +      TokenFootprint footprint,
-+      GUID movingTokenId,
 +      Set<Token.TerrainModifierOperation> terrainIgnored,
-+      boolean vblBlocksMove,
-+      Map<Zone.TopologyType, Area> sourceMasks) {
++      Map<Zone.TopologyType, Area> sourceMasks,
++      Rectangle2D fullMaskBounds,
++      PathPreview.SearchWindow window) {
 +    if (previewBudget == null) {
 +      throw new IllegalStateException("Preview requires a detached walker");
 +    }
 +    this.footprint = footprint;
 +    this.restrictMovement = true;
 +    this.terrainModifiersIgnored = terrainIgnored;
-+    var topologyTypes =
-+        vblBlocksMove
-+            ? EnumSet.allOf(Zone.TopologyType.class)
-+            : EnumSet.of(Zone.TopologyType.MBL);
++    this.previewWindow = window;
++    this.previewFullMaskBounds = fullMaskBounds;
++    this.previewClippedNeighbor = false;
++    this.previewCoveredDomain = false;
++    // PreviewMasks retains the same map instance while the selected source geometry is unchanged.
++    // In that case the prepared native topology and previous ray checks remain valid.
++    if (previewPreparedMasks != sourceMasks) {
++      this.vblBlockedMovesByGoal.clear();
++      var masks = new ArrayList<MaskTopology>();
++      for (var entry : sourceMasks.entrySet()) {
++        previewBudget.check();
++        masks.addAll(MaskTopology.createFromLegacy(entry.getKey(), entry.getValue()));
++      }
++      previewBudget.checkPreparedMasks(masks, sourceMasks);
++      this.preparedTopology = new MovementBlockingTopology(zone.getWalls(), masks);
++      this.previewPreparedMasks = sourceMasks;
++    }
 +    previewBudget.check();
-+    var masks = zone.getMasks(topologyTypes, movingTokenId);
-+    previewBudget.checkPreparedMasks(masks, sourceMasks);
-+    this.preparedTopology = new MovementBlockingTopology(zone.getWalls(), masks);
++    // Every entry into a blocked goal would be rejected by getNeighbors, regardless of the
++    // search window. Preserve the native zero-cost path when start and goal coincide.
++    boolean blockedGoal =
++        !start.equals(goal) && (tokenFootprintIntersectsVBL(goal) || previewTerrainBlocks(goal));
 +    previewBudget.check();
++    if (blockedGoal) {
++      throw new PathPreview.Abort(PathPreview.Status.EXHAUSTED);
++    }
 +    return calculatePath(start, goal);
++  }
++
++  boolean previewClippedNeighbor() {
++    return previewClippedNeighbor;
++  }
++
++  boolean previewCoveredDomain() {
++    return previewCoveredDomain;
++  }
++
++  private boolean previewTerrainBlocks(CellPoint goal) {
++    return !terrainModifiersIgnored.contains(Token.TerrainModifierOperation.BLOCK)
++        && terrainCells.getOrDefault(goal, Collections.emptyList()).stream()
++            .anyMatch(modifier -> modifier.operation == Token.TerrainModifierOperation.BLOCK);
++  }
++
++  boolean previewHasDiscountedTerrain() {
++    // Match the pinned terrain accumulation rule. A zero net multiplier means an ordinary
++    // step and the absolute value of a nonzero sum is used. FREE overrides the cost entirely.
++    for (var modifiers : terrainCells.values()) {
++      previewBudget.check();
++      double multiplier = 0;
++      for (var modifier : modifiers) {
++        if (terrainModifiersIgnored.contains(modifier.operation)) {
++          continue;
++        }
++        if (modifier.operation == Token.TerrainModifierOperation.FREE) {
++          return true;
++        }
++        if (modifier.operation == Token.TerrainModifierOperation.MULTIPLY) {
++          multiplier += modifier.value;
++        }
++      }
++      if (multiplier != 0 && Math.abs(multiplier) < 1) {
++        return true;
++      }
++    }
++    return false;
 +  }
 +
 +  private void prepareDesktop() {
      // Get current VBL for map...
      // Using JTS because AWT Area can only intersect with Area and we want to use simple lines here.
      // Render VBL to Geometry class once and store.
-@@ -264,10 +288,37 @@
+@@ -264,20 +354,52 @@
            }
            debugLabels.clear();
          });
@@ -148,7 +223,12 @@
      }
  
      Rectangle2D pathfindingBounds = this.getPathfindingBounds(start, goal);
-@@ -277,7 +328,9 @@
++    if (previewBudget != null) {
++      previewCoveredDomain = previewWindow.covers(pathfindingBounds, zone.getGrid());
++    }
+ 
+     log.debug("Starting pathfinding");
+     log.debug("Pathfinding bounds are {}", pathfindingBounds);
      while (!openList.isEmpty()) {
        log.debug("Open list has {} elements", openList.size());
  
@@ -159,7 +239,7 @@
          log.info("Timing out after " + estimatedTimeoutNeeded);
          break;
        }
-@@ -293,7 +346,9 @@
+@@ -293,7 +415,9 @@
        for (AStarCellPoint currentNeighbor :
            getNeighbors(currentNode, closedSet, pathfindingBounds)) {
          currentNeighbor.h = hScore(currentNeighbor, goal);
@@ -170,7 +250,7 @@
  
          if (openSet.containsKey(currentNeighbor)) {
            // check if it is cheaper to get here the way that we just came, versus the previous path
-@@ -323,9 +378,16 @@
+@@ -323,9 +447,16 @@
          If the token moves, we cancel the thread and restart so we're only calculating the most
          recent path request. Clearing the list effectively finishes this thread gracefully.
        */
@@ -188,7 +268,18 @@
        }
      }
  
-@@ -418,6 +480,9 @@
+@@ -390,6 +521,10 @@
+             vblEnvelope.getWidth(),
+             vblEnvelope.getHeight());
+ 
++    if (previewBudget != null && previewFullMaskBounds != null) {
++      // Unselected masks still contribute to the original native search envelope.
++      pathfindingBounds = pathfindingBounds.createUnion(previewFullMaskBounds);
++    }
+     pathfindingBounds = pathfindingBounds.createUnion(fowExposedArea.getBounds());
+     // ... and the footprints of all terrain tokens ...
+     for (var cellPoint : terrainCells.keySet()) {
+@@ -418,6 +553,9 @@
  
      // Find all the neighbors.
      for (int[] neighborArray : neighborMap) {
@@ -198,7 +289,20 @@
        double terrainMultiplier = 0;
        double terrainAdder = 0;
        boolean terrainIsFree = false;
-@@ -592,6 +657,9 @@
+@@ -442,6 +580,12 @@
+         log.debug("Rejected neighbor for being out of bounds: {}", neighbor.position);
+         // This position is too far out to possibly be part of the optimal path.
+         closedSet.add(neighbor);
++        continue;
++      }
++
++      // Reject cells outside the current window before consulting the selected geometry.
++      if (previewBudget != null && !previewWindow.contains(neighbor.position)) {
++        previewClippedNeighbor = true;
+         continue;
+       }
+ 
+@@ -592,6 +736,9 @@
      try {
        blocksMovement = preparedTopology.intersects(centerRay);
      } catch (Exception e) {
@@ -210,15 +314,31 @@
      }
 --- a/net/rptools/maptool/client/walker/astar/AStarSquareEuclideanWalker.java
 +++ b/net/rptools/maptool/client/walker/astar/AStarSquareEuclideanWalker.java
-@@ -40,6 +40,10 @@
+@@ -15,8 +15,11 @@
+ package net.rptools.maptool.client.walker.astar;
+ 
+ import java.util.Arrays;
++import java.util.Map;
++import java.util.Set;
+ import net.rptools.maptool.client.walker.WalkerMetric;
+ import net.rptools.maptool.model.CellPoint;
++import net.rptools.maptool.model.GUID;
+ import net.rptools.maptool.model.Zone;
+ import org.apache.logging.log4j.LogManager;
+ import org.apache.logging.log4j.Logger;
+@@ -40,6 +43,14 @@
    private double diagonalMultiplier = 1;
  
    public AStarSquareEuclideanWalker(Zone zone, WalkerMetric metric) {
 -    super(zone);
-+    this(zone, metric, null);
++    this(zone, metric, null, null);
 +  }
 +
-+  AStarSquareEuclideanWalker(Zone zone, WalkerMetric metric, PathPreview.Budget previewBudget) {
-+    super(zone, previewBudget);
++  AStarSquareEuclideanWalker(
++      Zone zone,
++      WalkerMetric metric,
++      PathPreview.Budget previewBudget,
++      Map<GUID, Set<CellPoint>> previewTerrainCells) {
++    super(zone, previewBudget, previewTerrainCells);
  
      this.metric = metric;

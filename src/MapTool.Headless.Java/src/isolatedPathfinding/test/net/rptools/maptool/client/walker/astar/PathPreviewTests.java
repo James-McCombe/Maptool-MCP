@@ -49,6 +49,7 @@ public final class PathPreviewTests {
         tokenMasksAndFootprints();
         System.out.printf("Route cases passed: %d successful, %d unavailable%n", successfulRoutes, unavailableRoutes);
         PathPreviewSafetyTests.run();
+        PathPreviewAdaptiveTests.run();
         System.out.println("PASS isolated native pathfinding");
     }
 
