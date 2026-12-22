@@ -80,11 +80,13 @@ public static partial class NativeMcpServer
         var sample = token.GetProperty("sightSample");
         string status = ReadSpatialChoice(sample, "status", "not_requested", "vision_off", "no_sight", "missing_sight", "unsupported_grid",
             "unsupported_shape", "invalid_scale", "invalid_geometry", "work_limit", "empty_or_indeterminate", "available");
+        var workLimit = ProjectWorkLimit(sample, status, sightSample: true);
         var center = ReadSegmentPoint(sample.GetProperty("center"));
         bool? containsPoint = ReadNullableBoolean(sample.GetProperty("containsPoint"));
         bool hasSight = token.GetProperty("hasSight").GetBoolean();
         if ((status == "not_requested") == hasPoint || (status == "available") != containsPoint.HasValue ||
-            (status == "available" && (center is null || visionMode == "OFF" || !hasSight || sight.ValueKind == JsonValueKind.Null)) ||
+            (status == "available" && center is null) ||
+            ((status == "available" || workLimit is not null) && (visionMode == "OFF" || !hasSight || sight.ValueKind == JsonValueKind.Null)) ||
             (status == "not_requested" && center is not null))
             throw new JsonException("Unexpected native sight sample availability.");
 
@@ -111,7 +113,7 @@ public static partial class NativeMcpServer
             },
             historicalFog = ProjectFog(token.GetProperty("historicalFog"), hasPoint, true),
             attachedLights = ProjectAttachedLights(token.GetProperty("attachedLights")),
-            sightSample = new { status, center, containsPoint }
+            sightSample = new { status, center, containsPoint, workLimit }
         };
     }
 

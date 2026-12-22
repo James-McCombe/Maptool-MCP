@@ -69,6 +69,27 @@ public partial class NativeMcpServerTests
                     $d.globalFog=@{status='work_limit';empty=$null;containsPoint=$null}
                     $d.token.sightSample=@{status='work_limit';center=$null;containsPoint=$null}
                   }
+                  if ($p.tokenId -clike 'diagnostic-*') {
+                    $detail=@{reason='noding_points';topologyType='PIT_VBL';limit=10000;attempted=10001}
+                    $d.token.sightSample=@{status='work_limit';center=$null;containsPoint=$null;workLimit=$detail}
+                    switch -CaseSensitive ($p.tokenId) {
+                      'diagnostic-vision_extent' { $detail.reason='vision_extent'; $detail.topologyType=$null }
+                      'diagnostic-vision_path' { $detail.reason='vision_path'; $detail.topologyType=$null }
+                      'diagnostic-visible_path' { $detail.reason='visible_path'; $detail.topologyType=$null }
+                      'diagnostic-map_path' { $detail.reason='map_path' }
+                      'diagnostic-token_count' { $detail.reason='token_count'; $detail.topologyType=$null }
+                      'diagnostic-wrong-status' { $d.token.sightSample.status='empty_or_indeterminate' }
+                      'diagnostic-known-containment' { $d.token.sightSample.containsPoint=$false }
+                      'diagnostic-vision-off' { $d.visionMode='OFF' }
+                      'diagnostic-no-sight' { $d.token.hasSight=$false }
+                      'diagnostic-missing-sight' { $d.token.sight=$null }
+                      'diagnostic-wrong-type' { $detail.reason='vision_path' }
+                      'diagnostic-unknown-reason' { $detail.reason='fixture-private-diagnostic' }
+                      'diagnostic-negative-limit' { $detail.limit=-1 }
+                      'diagnostic-count-below-limit' { $detail.attempted=9999 }
+                      'diagnostic-extra' { $detail.private='fixture-private-diagnostic' }
+                    }
+                  }
                   if ($p.tokenId -ceq 'unnamed') {
                     $d.token.attachedLights.lights[0].name=$null
                   }
@@ -120,6 +141,7 @@ public partial class NativeMcpServerTests
             Assert.AreEqual(JsonValueKind.Null, creature.GetProperty("sightType").ValueKind);
             Assert.AreEqual("available", creature.GetProperty("sightSample").GetProperty("status").GetString());
             Assert.IsFalse(creature.GetProperty("sightSample").GetProperty("containsPoint").GetBoolean());
+            Assert.AreEqual(JsonValueKind.Null, creature.GetProperty("sightSample").GetProperty("workLimit").ValueKind);
             var lights = creature.GetProperty("attachedLights").GetProperty("lights");
             Assert.AreEqual("Torch", lights[0].GetProperty("name").GetString());
             Assert.AreEqual("missing_reference", lights[1].GetProperty("status").GetString());
@@ -134,6 +156,22 @@ public partial class NativeMcpServerTests
             result = Success(await client.CallToolAsync("get_vision_context", VisionArgs("limited"), cancellationToken: token));
             Assert.AreEqual("work_limit", result.GetProperty("globalFog").GetProperty("status").GetString());
             Assert.AreEqual(0, result.GetProperty("token").GetProperty("attachedLights").GetProperty("lights").GetArrayLength());
+            Assert.AreEqual(JsonValueKind.Null, result.GetProperty("token").GetProperty("sightSample").GetProperty("workLimit").ValueKind);
+            Assert.IsFalse(result.GetProperty("globalFog").TryGetProperty("workLimit", out _));
+            Assert.IsFalse(result.GetProperty("token").GetProperty("attachedLights").TryGetProperty("workLimit", out _));
+            foreach (var reason in new[] { "vision_extent", "vision_path", "visible_path", "noding_points", "map_path", "token_count" })
+            {
+                result = Success(await client.CallToolAsync("get_vision_context", VisionArgs("diagnostic-" + reason), cancellationToken: token));
+                sample = result.GetProperty("token").GetProperty("sightSample");
+                Assert.AreEqual("work_limit", sample.GetProperty("status").GetString());
+                Assert.AreEqual(JsonValueKind.Null, sample.GetProperty("containsPoint").ValueKind);
+                var detail = sample.GetProperty("workLimit");
+                Assert.AreEqual(4, detail.EnumerateObject().Count());
+                Assert.AreEqual(reason, detail.GetProperty("reason").GetString());
+                Assert.AreEqual(reason is "noding_points" or "map_path" ? "PIT_VBL" : null, detail.GetProperty("topologyType").GetString());
+                Assert.AreEqual(10000L, detail.GetProperty("limit").GetInt64());
+                Assert.AreEqual(10001L, detail.GetProperty("attempted").GetInt64());
+            }
             result = Success(await client.CallToolAsync("get_vision_context", VisionArgs("unnamed"), cancellationToken: token));
             Assert.AreEqual(JsonValueKind.Null, result.GetProperty("token").GetProperty("attachedLights").GetProperty("lights")[0].GetProperty("name").ValueKind);
             result = Success(await client.CallToolAsync("get_vision_context", VisionArgs("component-limit"), cancellationToken: token));
@@ -146,6 +184,8 @@ public partial class NativeMcpServerTests
             foreach (var invalid in new[] { "wrong-token", "wrong-point", "invalid-fog", "invalid-sight", "invalid-vision-mode", "invalid-no-sight",
                 "invalid-missing-sight", "invalid-light", "invalid-component-limit", "over-cap" })
                 Error(await client.CallToolAsync("get_vision_context", VisionArgs(invalid), cancellationToken: token));
+            foreach (var invalid in new[] { "wrong-status", "known-containment", "vision-off", "no-sight", "missing-sight", "wrong-type", "unknown-reason", "negative-limit", "count-below-limit", "extra" })
+                Error(await client.CallToolAsync("get_vision_context", VisionArgs("diagnostic-" + invalid), cancellationToken: token));
         });
     }
 }

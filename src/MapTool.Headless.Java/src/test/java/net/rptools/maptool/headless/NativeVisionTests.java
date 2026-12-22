@@ -117,6 +117,95 @@ final class NativeVisionTests {
                 final int x = 1000 + i * 2;
                 complex.getWalls().string(new Point2D.Double(x, 0), builder -> builder.push(new Point2D.Double(x, 10)));
             }
+            var complexMasks = zone(campaign, new SquareGrid());
+            complexMasks.setVisionType(Zone.VisionType.DAY);
+            var maskViewer = sightToken(complexMasks, "Fixture Circle");
+            var inRange = rectangles(103, -120, 70);
+            complexMasks.updateMaskTopology(inRange, false, Zone.TopologyType.COVER_VBL);
+            var complexMbl = zone(campaign, new SquareGrid());
+            var mblViewer = dayViewer(complexMbl);
+            complexMbl.updateMaskTopology(inRange, false, Zone.TopologyType.MBL);
+
+            // A shape-wide retry can discard distant independent masks, but must
+            // retain local walls and MBL for the very same native visibility solver.
+            var denseOpen = zone(campaign, new SquareGrid());
+            var openViewer = dayViewer(denseOpen);
+            distantMasks(denseOpen, 103);
+            var dense = zone(campaign, new SquareGrid());
+            var denseViewer = dayViewer(dense);
+            distantMasks(dense, 1640);
+            var reference = zone(campaign, new SquareGrid());
+            var referenceViewer = dayViewer(reference);
+            for (var map : List.of(dense, reference)) {
+                map.updateMaskTopology(area(75, -200, 5, 400), false, Zone.TopologyType.WALL_VBL);
+                map.updateMaskTopology(area(-10, -200, 5, 400), false, Zone.TopologyType.MBL);
+            }
+            var fragmented = zone(campaign, new SquareGrid());
+            var fragmentedViewer = dayViewer(fragmented);
+            var fragmentedWall = rectangles(103, 1000, 1000);
+            fragmentedWall.add(area(75, -200, 5, 400));
+            fragmented.updateMaskTopology(fragmentedWall, false, Zone.TopologyType.WALL_VBL);
+
+            // AWT can emit two touching contours for the tall rectangle when
+            // building a sufficiently large Area. Preserve that raw seam in
+            // the single-input legacy WALL path and exercise native noding.
+            var seamDense = NativeObstructionTests.seamZone(campaign, Zone.TopologyType.WALL_VBL, 75, 10, false);
+            check(NativeObstructionTests.horizontalSeam(seamDense.getMaskTopology(Zone.TopologyType.WALL_VBL), 75, false),
+                    "dense sight mask retains its shared edge");
+            var seamViewer = dayViewer(seamDense);
+            var seamSparse = zone(campaign, new SquareGrid());
+            var seamSparseViewer = dayViewer(seamSparse);
+            seamSparse.updateMaskTopology(area(75, 0, 30, 30), false, Zone.TopologyType.WALL_VBL);
+
+            // The retained wall reaches beyond the sight bounds and overlaps a
+            // distant HILL_VBL, which in turn overlaps all the distant MBL rings.
+            // These MBL rings have no direct intersection with the wall or sight.
+            var connectedMasks = zone(campaign, new SquareGrid());
+            var connectedViewer = dayViewer(connectedMasks);
+            var longWall = area(75, -200, 5, 700);
+            connectedMasks.updateMaskTopology(longWall, false, Zone.TopologyType.WALL_VBL);
+            connectedMasks.updateMaskTopology(area(70, 490, 140, 700), false, Zone.TopologyType.HILL_VBL);
+            connectedMasks.updateMaskTopology(rectangles(103, 75, 1000), false, Zone.TopologyType.MBL);
+            var isolatedWall = zone(campaign, new SquareGrid());
+            var isolatedViewer = dayViewer(isolatedWall);
+            isolatedWall.updateMaskTopology(longWall, false, Zone.TopologyType.WALL_VBL);
+            var mixed = zone(campaign, new SquareGrid());
+            var mixedViewer = dayViewer(mixed);
+            distantMasks(mixed, 103);
+            mixed.getWalls().string(new Point2D.Double(1000, 1000),
+                    builder -> builder.push(new Point2D.Double(1000, 1010)));
+
+            var ownMask = zone(campaign, new SquareGrid());
+            var ownViewer = ownMaskViewer(ownMask);
+            distantMasks(ownMask, 103);
+            var ownReference = zone(campaign, new SquareGrid());
+            var ownReferenceViewer = ownMaskViewer(ownReference);
+
+            var hole = zone(campaign, new SquareGrid());
+            var holeViewer = dayViewer(hole);
+            distantMasks(hole, 103);
+            var holeReference = zone(campaign, new SquareGrid());
+            var holeReferenceViewer = dayViewer(holeReference);
+            var ring = area(-300, -300, 700, 700);
+            ring.subtract(area(10, -5, 70, 50));
+            for (var map : List.of(hole, holeReference))
+                map.updateMaskTopology(ring, false, Zone.TopologyType.WALL_VBL);
+            var obscured = zone(campaign, new SquareGrid());
+            var obscuredViewer = dayViewer(obscured);
+            distantMasks(obscured, 103);
+            obscured.updateMaskTopology(area(-300, -300, 700, 700), false, Zone.TopologyType.WALL_VBL);
+            var obscuredReference = zone(campaign, new SquareGrid());
+            var obscuredReferenceViewer = dayViewer(obscuredReference);
+            obscuredReference.updateMaskTopology(area(-300, -300, 700, 700), false, Zone.TopologyType.WALL_VBL);
+
+            var fractionalExtent = zone(campaign, new SquareGrid());
+            fractionalExtent.setVisionType(Zone.VisionType.DAY);
+            fractionalExtent.setUnitsPerCell(0.00049999995);
+            var fractionalViewer = sightToken(fractionalExtent, "Fixture Circle");
+            var saturatedExtent = zone(campaign, new SquareGrid());
+            saturatedExtent.setVisionType(Zone.VisionType.DAY);
+            saturatedExtent.setUnitsPerCell(1e-300);
+            var saturatedViewer = sightToken(saturatedExtent, "Fixture Circle");
 
             client.setCampaign(campaign);
             client.getPlayer().setRole(Player.Role.GM);
@@ -190,6 +279,7 @@ final class NativeVisionTests {
             resolved = attached(lights, tooManyComponents.getId());
             equal(resolved, "status", "work_limit");
             equal(resolved, "range", "null");
+            check(!resolved.has("workLimit"), "light diagnostics remain status-only");
 
             result = inspect(client, square, viewer, point(-30, 16));
             fog(result.getAsJsonObject("globalFog"), "available", "false", "false");
@@ -214,13 +304,46 @@ final class NativeVisionTests {
             sample(inspect(client, square, missingSight, point(0, 0)).getAsJsonObject("token"), "missing_sight", "null");
             sample(inspect(client, square, gridSight, point(0, 0)).getAsJsonObject("token"), "unsupported_shape", "null");
             sample(inspect(client, square, invalidSight, point(0, 0)).getAsJsonObject("token"), "invalid_geometry", "null");
-            sample(inspect(client, square, largeSight, point(0, 0)).getAsJsonObject("token"), "work_limit", "null");
+            workLimit(inspect(client, square, largeSight, point(0, 0)).getAsJsonObject("token"),
+                    "vision_extent", "null", 1000000, 2000000);
+            workLimit(inspect(client, fractionalExtent, fractionalViewer, point(0, 0)).getAsJsonObject("token"),
+                    "vision_extent", "null", 1000000, 1000001);
+            workLimit(inspect(client, saturatedExtent, saturatedViewer, point(0, 0)).getAsJsonObject("token"),
+                    "vision_extent", "null", 1000000, Long.MAX_VALUE);
             sample(inspect(client, off, offViewer, point(0, 0)).getAsJsonObject("token"), "vision_off", "null");
             sample(inspect(client, iso, isoViewer, point(0, 0)).getAsJsonObject("token"), "unsupported_grid", "null");
             sample(inspect(client, invalidScale, scaleViewer, point(0, 0)).getAsJsonObject("token"), "invalid_scale", "null");
             sample(inspect(client, gridless, gridlessViewer, point(-30, 16)).getAsJsonObject("token"), "available", "true");
             sample(inspect(client, noVisionArea, zeroViewer, point(32, 16)).getAsJsonObject("token"), "empty_or_indeterminate", "null");
-            sample(inspect(client, complex, complexViewer, point(0, 0)).getAsJsonObject("token"), "work_limit", "null");
+            workLimit(inspect(client, complex, complexViewer, point(0, 0)).getAsJsonObject("token"),
+                    "wall_count", "null", 512, 513);
+            workLimit(inspect(client, complexMasks, maskViewer, point(0, 0)).getAsJsonObject("token"),
+                    "noding_points", "COVER_VBL", 512, 515);
+            workLimit(inspect(client, complexMbl, mblViewer, point(0, 0)).getAsJsonObject("token"),
+                    "noding_points", "MBL", 512, 515);
+            sample(inspect(client, denseOpen, openViewer, point(0, 0)).getAsJsonObject("token"), "available", "true");
+            equalSamples(client, dense, denseViewer, reference, referenceViewer, point(100, 16), "false");
+            equalSamples(client, dense, denseViewer, reference, referenceViewer, point(-30, 16), "true");
+            equalSamples(client, fragmented, fragmentedViewer, day, dayViewer, point(100, 16), "false");
+            equalSamples(client, fragmented, fragmentedViewer, day, dayViewer, point(-30, 16), "true");
+            equalSamples(client, seamDense, seamViewer, seamSparse, seamSparseViewer, point(130, 16), "false");
+            equalSamples(client, seamDense, seamViewer, seamSparse, seamSparseViewer, point(130, -45), "true");
+            check(NativeObstructionTests.horizontalSeam(seamDense.getMaskTopology(Zone.TopologyType.WALL_VBL), 75, false),
+                    "sight queries preserve the raw contours");
+            sample(inspect(client, isolatedWall, isolatedViewer, point(-30, 16)).getAsJsonObject("token"),
+                    "available", "true");
+            workLimit(inspect(client, connectedMasks, connectedViewer, point(-30, 16)).getAsJsonObject("token"),
+                    "noding_points", "MBL", 512, 515);
+            workLimit(inspect(client, mixed, mixedViewer, point(0, 0)).getAsJsonObject("token"),
+                    "noding_points", "COVER_VBL", 512, 516);
+            equalSamples(client, ownMask, ownViewer, ownReference, ownReferenceViewer, point(100, 16), "false");
+            equalSamples(client, ownMask, ownViewer, ownReference, ownReferenceViewer, point(-30, 16), "true");
+            equalSamples(client, hole, holeViewer, holeReference, holeReferenceViewer, point(32, 16), "true");
+            equalSamples(client, hole, holeViewer, holeReference, holeReferenceViewer, point(100, 16), "false");
+            sample(inspect(client, obscuredReference, obscuredReferenceViewer, point(32, 16)).getAsJsonObject("token"),
+                    "empty_or_indeterminate", "null");
+            workLimit(inspect(client, obscured, obscuredViewer, point(32, 16)).getAsJsonObject("token"),
+                    "noding_points", "COVER_VBL", 512, 515);
             result = inspect(client, complexFog, fogViewer, point(0, 0));
             fog(result.getAsJsonObject("globalFog"), "work_limit", "null", "null");
             fog(result.getAsJsonObject("token").getAsJsonObject("historicalFog"), "work_limit", "null", "null");
@@ -253,6 +376,7 @@ final class NativeVisionTests {
             equal(lights, "status", "work_limit");
             equal(lights, "truncated", "true");
             equal(lights, "lights", "[]");
+            check(!lights.has("workLimit"), "light catalogue diagnostics remain status-only");
 
             policy.setUseIndividualFOW(false);
             policy.setUseIndividualViews(true);
@@ -299,6 +423,46 @@ final class NativeVisionTests {
         return result;
     }
 
+    private static Token dayViewer(Zone zone) {
+        zone.setVisionType(Zone.VisionType.DAY);
+        return sightToken(zone, "Fixture Circle");
+    }
+
+    private static Token ownMaskViewer(Zone zone) {
+        var viewer = dayViewer(zone);
+        viewer.setSnapToGrid(false);
+        viewer.setSnapToScale(false);
+        viewer.setWidth(50);
+        viewer.setHeight(50);
+        viewer.setScaleX(1);
+        viewer.setScaleY(1);
+        viewer.setShape(Token.TokenShape.TOP_DOWN);
+        viewer.setFacing(-90);
+        // The image-coordinate strip is on the east side of the viewer's center.
+        viewer.setMaskTopology(Zone.TopologyType.WALL_VBL, area(38, -191, 5, 400));
+        return viewer;
+    }
+
+    private static Area rectangles(int count, int x, int y) {
+        var path = new Path2D.Double();
+        for (int i = 0; i < count; i++)
+            path.append(new Rectangle(x + (i % 30) * 4, y + (i / 30) * 4, 2, 2), false);
+        return new Area(path);
+    }
+
+    private static void distantMasks(Zone zone, int count) {
+        zone.updateMaskTopology(rectangles(count, 1000, 1000), false, Zone.TopologyType.COVER_VBL);
+    }
+
+    private static void equalSamples(MapToolClient client, Zone dense, Token denseViewer, Zone reference,
+                                     Token referenceViewer, String point, String contains) {
+        var expected = inspect(client, reference, referenceViewer, point).getAsJsonObject("token");
+        sample(expected, "available", contains);
+        var actual = inspect(client, dense, denseViewer, point).getAsJsonObject("token");
+        sample(actual, "available", contains);
+        equal(actual, "sightSample", expected.getAsJsonObject("sightSample").toString());
+    }
+
     private static Area area(int x, int y, int width, int height) { return new Area(new Rectangle(x, y, width, height)); }
 
     private static Light light(double range, int lumens) {
@@ -329,12 +493,19 @@ final class NativeVisionTests {
         equal(result, "status", status);
         equal(result, "empty", empty);
         equal(result, "containsPoint", contains);
+        check(!result.has("workLimit"), "fog diagnostics remain status-only");
     }
 
     private static void sample(JsonObject token, String status, String contains) {
         var result = token.getAsJsonObject("sightSample");
         equal(result, "status", status);
         equal(result, "containsPoint", contains);
+        check(result.has("workLimit") == status.equals("work_limit"), "sight diagnostics occur only for work_limit");
+    }
+
+    private static void workLimit(JsonObject token, String reason, String type, long limit, long attempted) {
+        sample(token, "work_limit", "null");
+        NativeObstructionTests.workLimit(token.getAsJsonObject("sightSample"), reason, type, limit, attempted);
     }
 
     private static JsonObject attached(JsonObject lights, GUID id) {

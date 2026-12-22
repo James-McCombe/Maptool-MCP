@@ -2,6 +2,7 @@
 package net.rptools.maptool.headless;
 
 import com.google.gson.JsonObject;
+import java.awt.Shape;
 import java.awt.geom.Area;
 import java.awt.geom.PathIterator;
 import java.util.*;
@@ -18,17 +19,48 @@ import org.locationtech.jts.geom.*;
 final class NativeTopology {
     private static final int MAX_TOKENS = 4096;
     private static final int MAX_WALLS = 4096;
-    private static final int MAX_PATH_SEGMENTS = 16_384;
-    private static final int MAX_UNION_PAIRS = 32_768;
+    static final int MAX_PATH_SEGMENTS = 16_384;
+    static final int MAX_UNION_PAIRS = 32_768;
     private static final int MAX_CONTACTS = 64;
     // GeometryUtil flattens paths at 1e-10 and uses a precision scale of 1e10 before
     // its final reduction. This range leaves headroom for that intermediate arithmetic.
     private static final double MAX_GEOMETRY_COORDINATE = 100_000_000;
-    private static final double NATIVE_FLATNESS = 1e-10;
+    static final double NATIVE_FLATNESS = 1e-10;
 
     private NativeTopology() {}
 
-    static final class WorkLimit extends RuntimeException {}
+    enum WorkLimitReason {
+        TOKEN_COUNT, WALL_COUNT, MAP_PATH, TOKEN_PATH, TRANSFORMED_PATH, UNION_PAIRS, UNION_PATH,
+        VISION_EXTENT, VISION_PATH, NODING_POINTS, VISIBLE_PATH
+    }
+
+    static final class WorkLimit extends RuntimeException {
+        private final WorkLimitReason reason;
+        private final Zone.TopologyType type;
+        private final long limit;
+        private final long attempted;
+
+        // Historical fog and light catalogue limits keep their existing status-only contract.
+        WorkLimit() {
+            this(null, null, 0, 0);
+        }
+
+        WorkLimit(WorkLimitReason reason, Zone.TopologyType type, long limit, long attempted) {
+            this.reason = reason;
+            this.type = type;
+            this.limit = limit;
+            this.attempted = attempted;
+        }
+
+        Map<String, Object> detail() {
+            var result = new LinkedHashMap<String, Object>();
+            result.put("reason", reason.name().toLowerCase(Locale.ROOT));
+            result.put("topologyType", type == null ? null : type.name());
+            result.put("limit", limit);
+            result.put("attempted", attempted);
+            return result;
+        }
+    }
     static final class InvalidGeometry extends RuntimeException {}
 
     record PathComplexity(int rings, int edges) {}
@@ -38,11 +70,16 @@ final class NativeTopology {
         private long unionPairsRemaining = MAX_UNION_PAIRS;
 
         PathComplexity checkPath(PathIterator path) {
+            return checkPath(path, null, null);
+        }
+
+        private PathComplexity checkPath(PathIterator path, WorkLimitReason reason, Zone.TopologyType type) {
             int rings = 0;
             int edges = 0;
             var coordinates = new double[6];
             while (!path.isDone()) {
-                if (--segmentsRemaining < 0) throw new WorkLimit();
+                if (--segmentsRemaining < 0)
+                    throw new WorkLimit(reason, type, MAX_PATH_SEGMENTS, MAX_PATH_SEGMENTS - segmentsRemaining);
                 int kind = path.currentSegment(coordinates);
                 if (kind == PathIterator.SEG_MOVETO) rings++;
                 // Weight curves by polynomial degree to also bound intersections
@@ -69,18 +106,20 @@ final class NativeTopology {
             return new PathComplexity(rings, edges);
         }
 
-        PathComplexity checkArea(Area area) {
-            var raw = checkPath(area.getPathIterator(null));
-            var flattened = checkPath(area.getPathIterator(null, NATIVE_FLATNESS));
+        PathComplexity checkArea(Shape area, WorkLimitReason reason, Zone.TopologyType type) {
+            var raw = checkPath(area.getPathIterator(null), reason, type);
+            var flattened = checkPath(area.getPathIterator(null, NATIVE_FLATNESS), reason, type);
             return new PathComplexity(flattened.rings(), Math.max(raw.edges(), flattened.edges()));
         }
 
-        long addUnionInput(long previousEdges, int nextEdges) {
+        long addUnionInput(long previousEdges, int nextEdges, Zone.TopologyType type) {
             // Pairwise Area.add() can produce a quadratic number of new boundary
             // segments (e.g., intersecting stripes). Reserve worst-case cross-area
             // intersections across all input areas before attempting the union.
             unionPairsRemaining -= previousEdges * nextEdges;
-            if (unionPairsRemaining < 0) throw new WorkLimit();
+            if (unionPairsRemaining < 0)
+                throw new WorkLimit(WorkLimitReason.UNION_PAIRS, type, MAX_UNION_PAIRS,
+                        MAX_UNION_PAIRS - unionPairsRemaining);
             return previousEdges + nextEdges;
         }
     }
@@ -142,10 +181,13 @@ final class NativeTopology {
 
             // The native token accessor copies its list. The wall accessor is a stream
             // over the graph's edges, so stop reading it once the work limit is known.
-            if (zone.getTokenCount() > MAX_TOKENS) throw new WorkLimit();
+            int tokenCount = zone.getTokenCount();
+            if (tokenCount > MAX_TOKENS)
+                throw new WorkLimit(WorkLimitReason.TOKEN_COUNT, null, MAX_TOKENS, tokenCount);
             var walls = zone.getWalls();
             var wallList = walls.getWalls().limit(MAX_WALLS + 1L).toList();
-            if (wallList.size() > MAX_WALLS) throw new WorkLimit();
+            if (wallList.size() > MAX_WALLS)
+                throw new WorkLimit(WorkLimitReason.WALL_COUNT, null, MAX_WALLS, wallList.size());
             var tokens = zone.getAllTokens();
             var wallContacts = new ArrayList<Map<String, Object>>();
             boolean blocked = false;
@@ -173,10 +215,29 @@ final class NativeTopology {
                     .thenComparing(wall -> (String) wall.get("fromId"))
                     .thenComparing(wall -> (String) wall.get("toId")));
 
-            var budget = new Budget();
+            Set<Zone.TopologyType> contactedTypes;
+            try {
+                var budget = new Budget();
+                contactedTypes = EnumSet.noneOf(Zone.TopologyType.class);
+                for (var maskType : Zone.TopologyType.values()) {
+                    if (touchesMask(zone, tokens, from.token(), maskType, shape, budget))
+                        contactedTypes.add(maskType);
+                }
+            } catch (WorkLimit original) {
+                try {
+                    contactedTypes = EnumSet.noneOf(Zone.TopologyType.class);
+                    for (var mask : localizedMaskPolygons(zone, tokens, from.token(), envelope, false, new Budget())) {
+                        if (shape.intersects(mask.getPolygon())) contactedTypes.add(mask.getType());
+                    }
+                } catch (RuntimeException unavailable) {
+                    // The bounded retry could not establish a complete result. Preserve
+                    // the original failure and its diagnostic, never partial contacts.
+                    throw original;
+                }
+            }
             var maskContacts = new ArrayList<Map<String, Object>>();
             for (var maskType : Zone.TopologyType.values()) {
-                if (touchesMask(zone, tokens, from.token(), maskType, shape, budget)) {
+                if (contactedTypes.contains(maskType)) {
                     boolean movement = vbl || maskType == Zone.TopologyType.MBL;
                     blocked |= movement;
                     maskContacts.add(Map.of("type", maskType.name(), "blocksMovement", movement));
@@ -230,6 +291,7 @@ final class NativeTopology {
             result.put("terrainHints", terrain.stream().limit(MAX_CONTACTS).toList());
             return status(result, "available");
         } catch (WorkLimit error) {
+            result.put("workLimit", error.detail());
             return status(result, "work_limit");
         } catch (RuntimeException error) {
             // Invalid native topology or geometry conversion cannot establish a clear segment.
@@ -249,7 +311,7 @@ final class NativeTopology {
         long edges = 0;
         var mapArea = zone.getMaskTopology(type);
         if (mapArea != null && !mapArea.isEmpty()) {
-            edges = budget.addUnionInput(edges, budget.checkArea(mapArea).edges());
+            edges = budget.addUnionInput(edges, budget.checkArea(mapArea, WorkLimitReason.MAP_PATH, type).edges(), type);
             areas.add(mapArea);
         }
         for (var token : tokens) {
@@ -258,29 +320,77 @@ final class NativeTopology {
             if (mask == null || mask.isEmpty()) continue;
             // Validate original shape complexity before native transformation. Native
             // TokenUtil scales from stored image dimensions, without fetching the image.
-            budget.checkArea(mask);
-            if (token.getWidth() <= 0 || token.getHeight() <= 0
-                    || token.isSnapToScale() && (!Double.isFinite(token.getSizeScale()) || token.getSizeScale() <= 0)
-                    || NativeSpatial.tokenGeometry(zone, token).bounds() == null) throw new InvalidGeometry();
-            // TokenUtil may normalize the scalar shape of an older token; the shallow
-            // clone prevents that write reaching the cached token. Its raw mask is read
-            // only and the native transformation produces a new Area.
-            var detached = token.clone();
-            if (detached == null) throw new InvalidGeometry();
-            var transformed = detached.getTransformedMaskTopology(zone, type);
-            if (transformed == null || transformed.isEmpty()) throw new InvalidGeometry();
-            edges = budget.addUnionInput(edges, budget.checkArea(transformed).edges());
+            budget.checkArea(mask, WorkLimitReason.TOKEN_PATH, type);
+            var transformed = transformMask(zone, token, type);
+            edges = budget.addUnionInput(edges,
+                    budget.checkArea(transformed, WorkLimitReason.TRANSFORMED_PATH, type).edges(), type);
             areas.add(transformed);
         }
+        return unionMasks(areas, type, budget);
+    }
+
+    static Area transformMask(Zone zone, Token token, Zone.TopologyType type) {
+        if (token.getWidth() <= 0 || token.getHeight() <= 0
+                || token.isSnapToScale() && (!Double.isFinite(token.getSizeScale()) || token.getSizeScale() <= 0)
+                || NativeSpatial.tokenGeometry(zone, token).bounds() == null) throw new InvalidGeometry();
+        // TokenUtil may normalize the scalar shape of an older token; the shallow
+        // clone prevents that write reaching the cached token. Its raw mask is read
+        // only and the native transformation produces a new Area.
+        var detached = token.clone();
+        if (detached == null) throw new InvalidGeometry();
+        var transformed = detached.getTransformedMaskTopology(zone, type);
+        if (transformed == null || transformed.isEmpty()) throw new InvalidGeometry();
+        return transformed;
+    }
+
+    static List<MaskTopology> localizedMaskPolygons(Zone zone, List<Token> tokens, Token actor, Envelope query,
+                                                    boolean crossType, Budget budget) {
+        var selected = NativeMaskSelection.select(zone, tokens, actor, query, crossType);
+        var masks = new ArrayList<MaskTopology>();
+        for (var type : Zone.TopologyType.values()) {
+            var inputs = selected.getOrDefault(type, List.of());
+            var areas = new ArrayList<Area>();
+            long edges = 0;
+            for (var input : inputs) {
+                var reason = input.token() ? WorkLimitReason.TRANSFORMED_PATH : WorkLimitReason.MAP_PATH;
+                var complexity = budget.checkArea(input.shape(), reason, type);
+                if (complexity.rings() != input.rings()) throw new InvalidGeometry();
+                edges = budget.addUnionInput(edges, complexity.edges(), type);
+                if (input.shape() instanceof Area area) {
+                    areas.add(area);
+                } else {
+                    if (inputs.size() != 1) throw new InvalidGeometry();
+                    int rings = budget.checkArea(input.shape(), WorkLimitReason.UNION_PATH, type).rings();
+                    if (rings != input.rings()) throw new InvalidGeometry();
+                    // The native singleton union performs no geometric union;
+                    // MaskTopology.createFromLegacy delegates to these same two
+                    // methods. Preserve the selected original contours directly.
+                    var part = new ArrayList<MaskTopology>();
+                    for (var polygon : GeometryUtil.toJtsPolygons(input.shape()))
+                        part.add(MaskTopology.create(type, polygon));
+                    masks.addAll(validateMasks(part, rings));
+                }
+            }
+            masks.addAll(unionMasks(areas, type, budget));
+        }
+        return masks;
+    }
+
+    private static List<MaskTopology> unionMasks(List<Area> areas, Zone.TopologyType type, Budget budget) {
         if (areas.isEmpty()) return List.of();
 
         // Zone.getMasks uses this native copying union and MaskTopology conversion.
         // Group by type to report the contacts, and preflight path complexity before
         // conversion so the native model thread does not attempt an unconstrained query.
         var union = GeometryUtil.union(areas);
-        int rings = budget.checkArea(union).rings();
+        int rings = budget.checkArea(union, WorkLimitReason.UNION_PATH, type).rings();
         var masks = MaskTopology.createFromLegacy(type, union);
-        if (union.isEmpty() || masks.isEmpty()) throw new InvalidGeometry();
+        if (union.isEmpty()) throw new InvalidGeometry();
+        return validateMasks(masks, rings);
+    }
+
+    private static List<MaskTopology> validateMasks(List<MaskTopology> masks, int rings) {
+        if (masks.isEmpty()) throw new InvalidGeometry();
         int convertedRings = 0;
         for (var mask : masks) {
             var polygon = mask.getPolygon();

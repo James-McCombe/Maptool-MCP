@@ -48,10 +48,35 @@ public partial class NativeMcpServerTests
                   $d = '{"campaignId":"campaign-fixture","mapId":"map-fixture","from":{},"to":{},"mode":"line","gridType":"square","status":"available","coordinateSpace":"zone_pixels","start":{"x":-1.5,"y":0,"private":"fixture-private-diagnostic"},"end":{"x":10.5,"y":0},"geometryBounds":{"x":-1.5,"y":0,"width":12,"height":0,"private":"fixture-private-diagnostic"},"excludedTokenId":null,"vblBlocksMovement":false,"blocked":false,"maskContacts":[{"type":"WALL_VBL","blocksMovement":false,"private":"fixture-private-diagnostic"}],"wallContactCount":1,"wallContactsTruncated":false,"wallContacts":[{"fromId":"a","toId":"b","from":{"x":0,"y":0,"private":"fixture-private-diagnostic"},"to":{"x":0,"y":5},"movementModifier":"Disabled","direction":"Left","sightModifier":"SameDirection","lightModifier":"ReverseDirection","auraModifier":"ForceBoth","private":"fixture-private-diagnostic"}],"terrainHintCount":2,"terrainUnavailable":1,"terrainHintsTruncated":false,"terrainHints":[{"tokenId":"token-b","operation":"BLOCK","value":null,"private":"fixture-private-diagnostic"},{"tokenId":"token-c","operation":"MULTIPLY","value":1.5}],"private":"fixture-private-diagnostic"}' | ConvertFrom-Json
                   $d.from=$p.from; $d.to=$p.to; $d.mode=$p.mode; $d.excludedTokenId=$p.from.tokenId
                   if ($p.mode -ceq 'sweep') { $d.geometryBounds.height=25; $d.blocked=$true; $d.maskContacts[0].blocksMovement=$true; $d.maskContacts[0].type='MBL' }
-                  if ($p.from.tokenId -ceq 'missing-policy' -or $p.from.tokenId -ceq 'work-limit') {
+                  if ($p.from.tokenId -ceq 'missing-policy' -or $p.from.tokenId -ceq 'work-limit' -or $p.from.tokenId -clike 'diagnostic-*') {
                     $d.status=if ($p.from.tokenId -ceq 'missing-policy') {'missing_policy'} else {'work_limit'}
                     $d.start=$null; $d.end=$null; $d.geometryBounds=$null; $d.vblBlocksMovement=$null; $d.blocked=$null
                     $d.maskContacts=@(); $d.wallContactCount=0; $d.wallContacts=@(); $d.terrainHintCount=0; $d.terrainUnavailable=0; $d.terrainHints=@()
+                  }
+                  if ($p.from.tokenId -clike 'diagnostic-*') {
+                    $detail=@{reason='union_pairs';topologyType='WALL_VBL';limit=2500;attempted=4294967296}
+                    switch -CaseSensitive ($p.from.tokenId) {
+                      'diagnostic-token_count' { $detail.reason='token_count'; $detail.topologyType=$null }
+                      'diagnostic-wall_count' { $detail.reason='wall_count'; $detail.topologyType=$null }
+                      'diagnostic-map_path' { $detail.reason='map_path' }
+                      'diagnostic-token_path' { $detail.reason='token_path' }
+                      'diagnostic-transformed_path' { $detail.reason='transformed_path' }
+                      'diagnostic-union_path' { $detail.reason='union_path' }
+                      'diagnostic-reason' { $detail.reason='fixture-private-diagnostic' }
+                      'diagnostic-sight-reason' { $detail.reason='noding_points' }
+                      'diagnostic-type' { $detail.topologyType='fixture-private-diagnostic' }
+                      'diagnostic-null-type' { $detail.topologyType=$null }
+                      'diagnostic-extra-type' { $detail.reason='wall_count' }
+                      'diagnostic-zero-limit' { $detail.limit=0 }
+                      'diagnostic-equal-count' { $detail.attempted=$detail.limit }
+                      'diagnostic-noninteger' { $detail.attempted=2500.5 }
+                      'diagnostic-text-count' { $detail.attempted='4294967296' }
+                      'diagnostic-extra' { $detail.private='fixture-private-diagnostic' }
+                      'diagnostic-missing' { $detail.Remove('topologyType') }
+                      'diagnostic-nonobject' { $detail='fixture-private-diagnostic' }
+                      'diagnostic-wrong-status' { $d.status='missing_policy' }
+                    }
+                    $d | Add-Member -NotePropertyName workLimit -NotePropertyValue $detail
                   }
                   if ($p.from.tokenId -ceq 'capped' -or $p.from.tokenId -ceq 'over-cap') {
                     $d.wallContactCount=70; $d.wallContactsTruncated=$true; $wall=$d.wallContacts[0]
@@ -85,6 +110,7 @@ public partial class NativeMcpServerTests
             Assert.AreEqual(-1.5, result.GetProperty("start").GetProperty("x").GetDouble());
             Assert.AreEqual(0d, result.GetProperty("geometryBounds").GetProperty("height").GetDouble());
             Assert.IsFalse(result.GetProperty("blocked").GetBoolean());
+            Assert.AreEqual(JsonValueKind.Null, result.GetProperty("workLimit").ValueKind);
             Assert.IsFalse(result.GetProperty("vblBlocksMovement").GetBoolean());
             Assert.AreEqual(JsonValueKind.Null, result.GetProperty("excludedTokenId").ValueKind);
             Assert.AreEqual("WALL_VBL", result.GetProperty("maskContacts")[0].GetProperty("type").GetString());
@@ -108,8 +134,21 @@ public partial class NativeMcpServerTests
                 result = Success(await client.CallToolAsync("check_movement_segment", DistanceArgs(new { tokenId = status }, new { x = 0, y = 0 }), cancellationToken: token));
                 Assert.AreEqual(status.Replace('-', '_'), result.GetProperty("status").GetString());
                 Assert.AreEqual(JsonValueKind.Null, result.GetProperty("blocked").ValueKind);
+                Assert.AreEqual(JsonValueKind.Null, result.GetProperty("workLimit").ValueKind);
                 Assert.AreEqual(0, result.GetProperty("wallContacts").GetArrayLength());
                 Assert.AreEqual(0, result.GetProperty("terrainHints").GetArrayLength());
+            }
+            foreach (var reason in new[] { "token_count", "wall_count", "map_path", "token_path", "transformed_path", "union_pairs", "union_path" })
+            {
+                result = Success(await client.CallToolAsync("check_movement_segment", DistanceArgs(new { tokenId = "diagnostic-" + reason }, new { x = 0, y = 0 }), cancellationToken: token));
+                Assert.AreEqual("work_limit", result.GetProperty("status").GetString());
+                Assert.AreEqual(JsonValueKind.Null, result.GetProperty("blocked").ValueKind);
+                var detail = result.GetProperty("workLimit");
+                Assert.AreEqual(4, detail.EnumerateObject().Count());
+                Assert.AreEqual(reason, detail.GetProperty("reason").GetString());
+                Assert.AreEqual(reason is "token_count" or "wall_count" ? null : "WALL_VBL", detail.GetProperty("topologyType").GetString());
+                Assert.AreEqual(2500L, detail.GetProperty("limit").GetInt64());
+                Assert.AreEqual(4294967296L, detail.GetProperty("attempted").GetInt64());
             }
             result = Success(await client.CallToolAsync("check_movement_segment", DistanceArgs(new { tokenId = "capped" }, new { x = 0, y = 0 }), cancellationToken: token));
             Assert.IsTrue(result.GetProperty("wallContactsTruncated").GetBoolean());
@@ -118,6 +157,8 @@ public partial class NativeMcpServerTests
             Assert.AreEqual(64, result.GetProperty("terrainHints").GetArrayLength());
             foreach (var invalid in new[] { "over-cap", "incorrect-exclusion", "incorrect-endpoint", "invalid-contact", "invalid-terrain", "invalid-policy", "invalid-blocked", "partial-failure" })
                 Error(await client.CallToolAsync("check_movement_segment", DistanceArgs(new { tokenId = invalid }, new { x = 0, y = 0 }), cancellationToken: token));
+            foreach (var invalid in new[] { "reason", "sight-reason", "type", "null-type", "extra-type", "zero-limit", "equal-count", "noninteger", "text-count", "extra", "missing", "nonobject", "wrong-status" })
+                Error(await client.CallToolAsync("check_movement_segment", DistanceArgs(new { tokenId = "diagnostic-" + invalid }, new { x = 0, y = 0 }), cancellationToken: token));
         });
     }
 }

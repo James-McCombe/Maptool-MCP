@@ -11,6 +11,8 @@ import net.rptools.maptool.client.ui.zone.vbl.NodedTopology;
 import net.rptools.maptool.model.*;
 import net.rptools.maptool.model.topology.MaskTopology;
 import net.rptools.maptool.model.topology.VisibilityType;
+import org.locationtech.jts.geom.Envelope;
+import static net.rptools.maptool.headless.NativeTopology.WorkLimitReason.*;
 
 /** Stored GM vision facts and a bounded native topology-only token sight point sample. */
 final class NativeVision {
@@ -226,18 +228,18 @@ final class NativeVision {
             var nominal = detached.getFootprint(grid).getBounds(grid);
             if (nominal.width <= 0 || nominal.height <= 0) throw new NativeTopology.InvalidGeometry();
             if (nominal.width > MAX_VISION_PIXELS || nominal.height > MAX_VISION_PIXELS)
-                throw new NativeTopology.WorkLimit();
+                throw visionExtentLimit(Math.max(nominal.width, nominal.height));
             double range = sight.getDistance() == 0 ? zone.getTokenVisionDistance() : sight.getDistance();
             if (!Double.isFinite(range) || range < 0) throw new NativeTopology.InvalidGeometry();
             double pixels = range * grid.getSize() / units;
             if (sight.isScaleWithToken()) pixels += grid.getCellShape() == null ? bounds.width / 2d
                     : Math.min(nominal.width, nominal.height) / 2d;
             if (!Double.isFinite(pixels)) throw new NativeTopology.InvalidGeometry();
-            if (pixels > MAX_VISION_PIXELS) throw new NativeTopology.WorkLimit();
+            if (pixels > MAX_VISION_PIXELS) throw visionExtentLimit(pixels);
             if (sight.getShape() == ShapeType.BEAM) {
                 double width = sight.getWidth() * grid.getSize() / units;
                 if (!Double.isFinite(width) || width < 0) throw new NativeTopology.InvalidGeometry();
-                if (width > MAX_VISION_PIXELS) throw new NativeTopology.WorkLimit();
+                if (width > MAX_VISION_PIXELS) throw visionExtentLimit(width);
             }
             if (sight.getShape() == ShapeType.BEAM || sight.getShape() == ShapeType.CONE) {
                 long facing = -(long) detached.getFacing();
@@ -254,15 +256,18 @@ final class NativeVision {
             var vision = sight.getVisionShape(detached, zone);
             vision.transform(AffineTransform.getTranslateInstance(center.x, center.y));
             var budget = new NativeTopology.Budget();
-            budget.checkArea(vision);
+            budget.checkArea(vision, VISION_PATH, null);
 
             // The desktop prepares every topology kind including the source's own mask.
             // Bound the original input and the noding problem independently before invoking
             // the native visibility sweep. MBL participates in noding but not vision blocking.
-            if (zone.getTokenCount() > MAX_TOKENS) throw new NativeTopology.WorkLimit();
+            int tokenCount = zone.getTokenCount();
+            if (tokenCount > MAX_TOKENS)
+                throw new NativeTopology.WorkLimit(TOKEN_COUNT, null, MAX_TOKENS, tokenCount);
             var walls = zone.getWalls();
             var wallList = walls.getWalls().limit(MAX_NODING_SEGMENTS + 1L).toList();
-            if (wallList.size() > MAX_NODING_SEGMENTS) throw new NativeTopology.WorkLimit();
+            if (wallList.size() > MAX_NODING_SEGMENTS)
+                throw new NativeTopology.WorkLimit(WALL_COUNT, null, MAX_NODING_SEGMENTS, wallList.size());
             for (var wall : wallList) {
                 var segment = walls.asLineSegment(wall);
                 if (!NativeTopology.validCoordinate(segment.p0.x) || !NativeTopology.validCoordinate(segment.p0.y)
@@ -270,28 +275,70 @@ final class NativeVision {
                         || segment.p0.equals2D(segment.p1)) throw new NativeTopology.InvalidGeometry();
             }
             var tokens = zone.getAllTokens();
-            var masks = new ArrayList<MaskTopology>();
-            int segments = wallList.size();
-            for (var type : Zone.TopologyType.values()) {
-                var part = NativeTopology.maskPolygons(zone, tokens, null, type, budget);
-                for (var mask : part) {
-                    segments += mask.getPolygon().getNumPoints();
-                    if (segments > MAX_NODING_SEGMENTS) throw new NativeTopology.WorkLimit();
-                    masks.add(mask);
+            List<MaskTopology> masks = new ArrayList<>();
+            long segments = wallList.size();
+            NativeTopology.WorkLimit firstLimit = null;
+            try {
+                for (var type : Zone.TopologyType.values()) {
+                    var part = NativeTopology.maskPolygons(zone, tokens, null, type, budget);
+                    for (var mask : part) {
+                        segments += mask.getPolygon().getNumPoints();
+                        if (segments > MAX_NODING_SEGMENTS)
+                            throw new NativeTopology.WorkLimit(NODING_POINTS, type, MAX_NODING_SEGMENTS, segments);
+                        masks.add(mask);
+                    }
                 }
+            } catch (NativeTopology.WorkLimit error) {
+                // A selective retry is supported only for legacy masks on a map
+                // with no graph walls. The full mask preparation may already have
+                // exhausted its budget; this permits one fresh, bounded attempt.
+                if (!wallList.isEmpty()) throw error;
+                firstLimit = error;
             }
-            var topology = NodedTopology.prepare(walls, masks);
-            var visible = FogUtil.calculateVisibility(VisibilityType.Sight, center, vision, topology);
-            budget.checkArea(visible);
-            // FogUtil can return empty for genuine obstruction or its caught solver
-            // failure. Do not identify the latter as a confirmed point result.
-            if (visible.isEmpty()) return sampleResult("empty_or_indeterminate", centerResult, null);
-            return sampleResult("available", centerResult, visible.contains(point.x(), point.y()));
+            try {
+                if (firstLimit != null) {
+                    var bounds2D = vision.getBounds2D();
+                    var envelope = new Envelope(bounds2D.getMinX(), bounds2D.getMaxX(),
+                            bounds2D.getMinY(), bounds2D.getMaxY());
+                    // Native masks can affect sight by containing the origin as
+                    // well as by contributing edges anywhere in the vision bounds.
+                    envelope.expandToInclude(center.x, center.y);
+                    budget = new NativeTopology.Budget();
+                    budget.checkArea(vision, VISION_PATH, null);
+                    masks = NativeTopology.localizedMaskPolygons(zone, tokens, null, envelope, true, budget);
+                    segments = 0;
+                    for (var mask : masks) {
+                        segments += mask.getPolygon().getNumPoints();
+                        if (segments > MAX_NODING_SEGMENTS)
+                            throw new NativeTopology.WorkLimit(NODING_POINTS, mask.getType(), MAX_NODING_SEGMENTS, segments);
+                    }
+                }
+                var topology = NodedTopology.prepare(walls, masks);
+                var visible = FogUtil.calculateVisibility(VisibilityType.Sight, center, vision, topology);
+                budget.checkArea(visible, VISIBLE_PATH, null);
+                // FogUtil can return empty for genuine obstruction or its caught
+                // solver failure. A retry establishes no result in either case.
+                if (visible.isEmpty()) {
+                    if (firstLimit != null) throw firstLimit;
+                    return sampleResult("empty_or_indeterminate", centerResult, null);
+                }
+                return sampleResult("available", centerResult, visible.contains(point.x(), point.y()));
+            } catch (RuntimeException error) {
+                if (firstLimit != null) throw firstLimit;
+                throw error;
+            }
         } catch (NativeTopology.WorkLimit error) {
-            return sampleResult("work_limit", centerResult, null);
+            var result = sampleResult("work_limit", centerResult, null);
+            result.put("workLimit", error.detail());
+            return result;
         } catch (RuntimeException error) {
             return sampleResult("invalid_geometry", centerResult, null);
         }
+    }
+
+    private static NativeTopology.WorkLimit visionExtentLimit(double extent) {
+        // Round up to an integer witness. Java's narrowing conversion saturates at Long.MAX_VALUE.
+        return new NativeTopology.WorkLimit(VISION_EXTENT, null, MAX_VISION_PIXELS, (long) Math.ceil(extent));
     }
 
     private static Map<String, Object> sampleResult(String status, Map<String, Integer> center, Boolean contains) {

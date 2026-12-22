@@ -42,6 +42,7 @@ public static partial class NativeMcpServer
 
         string gridType = ReadGridType(result, "gridType");
         string status = ReadSpatialChoice(result, "status", "available", "missing_policy", "unsupported_grid", "gridless", "invalid_geometry", "work_limit");
+        var workLimit = ProjectWorkLimit(result, status, sightSample: false);
         string coordinateSpace = ReadSpatialChoice(result, "coordinateSpace", "zone_pixels");
         var start = ReadSegmentPoint(result.GetProperty("start"));
         var end = ReadSegmentPoint(result.GetProperty("end"));
@@ -103,10 +104,36 @@ public static partial class NativeMcpServer
 
         return JsonSerializer.SerializeToElement(new
         {
-            campaignId, mapId, from, to, mode, gridType, status, coordinateSpace, start, end, geometryBounds,
+            campaignId, mapId, from, to, mode, gridType, status, workLimit, coordinateSpace, start, end, geometryBounds,
             excludedTokenId, vblBlocksMovement, blocked, maskContacts = masks, wallContactCount, wallContactsTruncated,
             wallContacts = walls, terrainHintCount, terrainUnavailable, terrainHintsTruncated, terrainHints = terrain
         });
+    }
+
+    private static object? ProjectWorkLimit(JsonElement source, string status, bool sightSample)
+    {
+        if (!source.TryGetProperty("workLimit", out var detail) || detail.ValueKind == JsonValueKind.Null)
+            return null; // Older adapters report only the work_limit status.
+        if (status != "work_limit" || detail.ValueKind != JsonValueKind.Object || detail.EnumerateObject().Count() != 4)
+            throw new JsonException("Unexpected native work limit detail.");
+
+        string reason = ReadString(detail.GetProperty("reason"));
+        bool requiresTopology = reason switch
+        {
+            "token_count" or "wall_count" => false,
+            "map_path" or "token_path" or "transformed_path" or "union_pairs" or "union_path" => true,
+            "vision_extent" or "vision_path" or "visible_path" when sightSample => false,
+            "noding_points" when sightSample => true,
+            _ => throw new JsonException("Unexpected native work limit reason.")
+        };
+        string? topologyType = detail.GetProperty("topologyType").ValueKind == JsonValueKind.Null ? null :
+            ReadSpatialChoice(detail, "topologyType", "MBL", "WALL_VBL", "HILL_VBL", "PIT_VBL", "COVER_VBL");
+        long limit = detail.GetProperty("limit").GetInt64();
+        long attempted = detail.GetProperty("attempted").GetInt64();
+        if (requiresTopology != (topologyType is not null) || limit <= 0 || attempted <= limit)
+            throw new JsonException("Unexpected native work limit values.");
+
+        return new { reason, topologyType, limit, attempted };
     }
 
     private static bool ValidSegmentCount(int total, int returned, bool truncated) => total >= 0 &&
