@@ -96,11 +96,11 @@ It exercises proposal preparation, scope and approval validation, serialized
 map refresh, one simulated dispatch, bounded verification, cancellation and
 the freeze on an uncertain result.
 
-The internal Java safeguards use the existing model-thread reconciliation
+The MVP 2B internal Java safeguards use the existing model-thread reconciliation
 boundary and preserve detached native state for comparison. Map replacement
-can reset the activity cursor, which the verification result records. The
-MCP surface continues to expose the existing observer tools. The safeguards
-have no mutation IPC, owner interaction workflow or concrete mutation sender.
+can reset the activity cursor, which the verification result records. At that
+checkpoint, MCP exposed the existing observer tools. Mutation IPC, owner
+interaction and concrete native transmission were introduced in later milestones.
 See the [internal safety boundary](../../docs/ARCHITECTURE.md#offline-native-mutation-safety-foundation-mvp-2b)
 and [native mutation assessment](../../docs/NATIVE-MUTATION-ASSESSMENT.md)
 for the authorization model and protocol limitations. Connected validation
@@ -149,6 +149,59 @@ paths assigned above.
 Host validation requires separate authorization and uses the same command
 with `-HostValidation`. See the [verification design](../../docs/NATIVE-MUTATION-ASSESSMENT.md#mvp-2e-synthetic-only-validation)
 and [recorded result](../../CHANGELOG.md#mvp-2e-isolated-vanilla-mutation-validation).
+
+## Isolated MCP encounter readiness (MVP 2F)
+
+The production MCP launch and tool arguments for the two conditional
+mutation tools are documented in [vanilla mutation readiness](../../README.md#vanilla-mutation-readiness-mvp-2f).
+The ordinary native console and default MCP observer retain their passive
+mode. The C# MCP host privately enables Java mutation control for the one
+attested campaign and map, validates each native proposal, and handles
+approval on the local interactive Windows desktop. Java performs the
+authoritative refreshes, scope checks, proposal expiry, one dispatch and
+bounded verification. Scope loss retires mutation control.
+
+`TestMutationSafety` and the integrated `Test` action include focused native
+mutation IPC scenarios. The separate `Test-IsolatedEncounter.ps1` launcher
+exercises the MVP 2F synthetic encounter. Its default mode tests the
+supervisors, builds the pinned isolated host and client, tests the synthetic
+fixtures and builds the .NET MCP driver. It starts no host. Use the Windows,
+Java 21 and pinned MapTool 1.18.9 prerequisites above, along with PowerShell,
+.NET 10 SDK and the locked NuGet dependencies for the test project.
+
+From the repository root, after assigning the `$native` paths shown above,
+restore the test driver dependencies and run the default mode.
+
+```powershell
+dotnet restore .\tests\MapTool.IsolatedEncounter\MapTool.IsolatedEncounter.csproj --locked-mode
+.\src\MapTool.Headless.Java\Test-IsolatedEncounter.ps1 @native
+```
+
+A separately authorized `-HostValidation` run adds a disposable native host
+and synthetic fixture. The design exercises MCP default previews, blocked
+movement, denied approval, alternating movement and initiative writes through
+ten turns, and an independent observer joined after the writer disconnects.
+The supervisor compares step counts, native writes and state digests from the
+writer, host and fresh observer, then checks owned process and TCP closure and
+removes the isolated run directories. The host and clients are supervised
+with synthetic inputs and an internal test approval provider. They require no
+owner credentials, campaign files or personal MapTool server. The
+[validation history](../../CHANGELOG.md#mvp-2f-persistent-vanilla-encounter-readiness)
+records both full runs and their timings. The hidden
+desktop runtime and test approvals do not establish that the actual Windows
+owner dialog or the hosting GM/player UI behaves as intended.
+
+The separate MVP 2F.9 owner trial remains pending. Arrange an identified,
+disposable vanilla campaign with no macro, add-on, fog or concurrent editing
+dependencies, an active Windows owner desktop, and an independent settled
+server or fresh-session verification method. Explicit approval must name
+each operation and any permitted restoration before live testing. Stop on
+unexpected state, failure or uncertainty. Record the owner's observations
+separately from protocol verification, verify the authoritative baseline and
+results, and obtain direct player observation when validating a major release.
+Do not save the campaign or restore automatically. See the
+[mutation assessment](../../docs/NATIVE-MUTATION-ASSESSMENT.md) for the
+operation risks and scope.
 
 ## Isolated native pathfinding proof
 

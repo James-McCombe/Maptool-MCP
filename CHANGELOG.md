@@ -1,5 +1,49 @@
 # Milestone history and validation
 
+## MVP 2F persistent vanilla encounter readiness
+
+MVP 2F.1–8 introduced a [scoped MCP mode](README.md#vanilla-mutation-readiness-mvp-2f) with
+`move_token` and `advance_initiative` on the existing native connection.
+Both preview by default. An execution request needs a fresh, single-use
+Windows owner decision for one exact proposal. Default MCP sessions retain
+16 read-only tools. The [native control protocol](docs/PROTOCOL.md#native-mutation-ipc-mvp-2f-readiness)
+rechecks scope and authoritative state, sends at most one update and
+retires writes if the outcome is uncertain.
+
+The [isolated encounter](src/MapTool.Headless.Java/README.md#isolated-mcp-encounter-readiness-mvp-2f)
+used the MCP SDK client and server, the C# bridge and the Java adapter on
+MapTool 1.18.9. Only the synthetic test driver supplied automated decisions.
+One writer completed two five-token rounds, ending on the first entry in
+round 3. The host checked all ten moves and ten advances against independent
+expected states, including native A* route cells, endpoint waypoints and
+previous positions. A fresh passive GM matched the final map with zero
+writes. Owned processes, sockets and temporary run directories were cleared.
+An earlier trial stopped after step 20 at the driver's shutdown check.
+The driver now retains the JVM handle through exit and checks the final
+writer record separately. Two fresh runs passed the full shutdown check.
+
+| Isolated run | Movement in ms, mean (range) | Initiative in ms, mean (range) | All 20 steps with host coordination |
+| --- | --- | --- | --- |
+| First complete run | 132 (62–411) | 33 (26–44) | 29.89 s |
+| Final cleanup regression | 104 (59–358) | 33 (26–45) | 30.47 s |
+
+Step timings include MCP reads, preview, the fixture decision and verified
+execution. They exclude human response time.
+
+The .NET Release build had zero warnings or errors. All 61 focused Release
+tests and all 470 tests in the full Debug suite passed with no skips.
+All 70 top-level Java regression invocations passed, including 32 scripted
+transport cases and 12 simulated sessions. Offline
+checks covered denial, stale evidence, overlapping requests, cancellation
+before and after handoff, and uncertain outcomes. The isolation suite and
+original 2E hosted regression also passed.
+
+[Read-only 2G research](docs/NATIVE-MUTATION-ASSESSMENT.md#framework-compatibility-research-mvp-2g)
+confirmed the initiating desktop's framework hooks and fog effects require
+separate handling. No framework execution or personal campaign was involved.
+The production launch, real owner dialog and GM observation remain for a
+separately authorized 2F.9 trial. Bounded production authorization remains deferred.
+
 ## MVP 2E isolated vanilla mutation validation
 
 One [isolated MapTool 1.18.9 run](docs/NATIVE-MUTATION-ASSESSMENT.md#mvp-2e-synthetic-only-validation)

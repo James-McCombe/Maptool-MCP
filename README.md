@@ -14,13 +14,16 @@ includes [creature inspection](#creature-inspection-mvp-1b) and
 [encounter awareness](#encounter-awareness-mvp-1c). The independent
 [spatial queries](#spatial-queries-mvp-1d) and [focused activity and chat](#focused-activity-and-chat-mvp-1e)
 extend that observer and use the same persistent connection per MCP server
-process. [Tool discovery](#discover-tools-and-guides-mvp-1f) lists 16
-read-only tools and four optional guides. The movement preview matched
+process. Default [tool discovery](#discover-tools-and-guides-mvp-1f) lists 16
+read-only tools and four optional guides. The [vanilla mutation readiness
+mode](#vanilla-mutation-readiness-mvp-2f) adds two conditional tools for an
+explicitly scoped map with individual Windows owner approval. Live owner
+validation remains a separate checkpoint. The movement preview matched
 [five GM desktop cases](CHANGELOG.md#mvp-1d4d-desktop-validation).
 Separate diagonal segment and geometric sight checks reached work limits,
 so broader spatial verification remains open.
 
-**Native runtime work is paused at 6C.3D.** Following
+**Framework runtime work is paused at 6C.3D.** Following
 [isolated hosting and rehearsal](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2)
 and the reviewed PF2E startup fog-history correction,
 the [passive PF2E observer](docs/HEADLESS-RUNTIME-INVESTIGATION.md#isolated-pf2e-passive-observer-6c3ab)
@@ -33,6 +36,7 @@ passive verification remains outstanding. The approved attempt is spent.
 | --- | --- |
 | Default C# console | Launches one persistent Java `NativeAdapter` GM session. Passive campaign/map/token/initiative and game-data synchronization, local map and token selection, macro definition discovery/inspection, verified MTLib preparation and script inspection. |
 | [`--mcp` observer](#read-only-mcp-observer-mvp-1a) | Read-only status, maps, initiative, [creature inspection](#creature-inspection-mvp-1b), [encounter awareness](#encounter-awareness-mvp-1c), [spatial queries](#spatial-queries-mvp-1d), and [focused activity and chat](#focused-activity-and-chat-mvp-1e) for a trusted local MCP consumer. |
+| [Explicit vanilla mutation readiness](#vanilla-mutation-readiness-mvp-2f) | Conditional initiative advance and single-token movement in a declared vanilla single-writer map. Owner approval and live validation boundaries apply. |
 | Explicit `--legacy-protocol` | Independent C# TCP client. Snapshot, watch, inspection, targeting, confirmed token/initiative operations and outbound GM chat. |
 | Java `StageOne` | Historical bounded native GM connectivity and observation entry point, still available with the native launcher. |
 | Isolated Java fixtures | Synthetic controlled registration, semantic/presentation callbacks, ordinary-init preflight and rejected native peer dispatch. Includes a supervised in-memory connected-client probe and synchronized model comparison. |
@@ -227,7 +231,7 @@ were conducted offline.
 
 ## Discover tools and guides (MVP 1F)
 
-The `--mcp` server exposes 16 read-only tools. During initialization it provides
+The default `--mcp` server exposes 16 read-only tools. During initialization it provides
 short server instructions describing GM authority, session readiness and untrusted
 campaign content. Standard `tools/list` returns stable tool names, descriptive
 titles grouped by purpose, input schemas and read-only annotations. Use the
@@ -251,6 +255,94 @@ initialize Java or consume history. For clients without resource support, the
 tool list and documented arguments remain sufficient. These guides are part of
 the current observer's discovery interface. See the
 [MCP discovery contract](docs/PROTOCOL.md#mcp-tool-and-guide-discovery-mvp-1f).
+
+## Vanilla mutation readiness (MVP 2F)
+
+MVP 2F.1–8 provides an opt-in native write path for a trusted local MCP
+consumer and an interactive Windows owner. A separately authorized live
+trial and observation of the real owner dialog remain pending in MVP 2F.9.
+Keep normal MCP operation read-only.
+
+For an authorized isolated, disposable vanilla session, build the console and
+native adapter as described above. Configure the same inherited native settings
+and GM credential. The following argument syntax is schematic. Substitute the
+explicitly authorized disposable endpoint and actual IDs only after identifying
+them through an ordinary observer session. Read `campaign.id` from the settled
+`get_status` result and the matching map ID from `list_maps`. Close that observer
+before starting the scoped session.
+
+```text
+dotnet ./src/MapTool.Console/bin/Release/net10.0/MapTool.Console.dll --mcp --host 127.0.0.1 --port <isolated-port> --username <distinct-gm> --vanilla-single-writer <CAMPAIGNID>/<MAPID>
+```
+
+Both IDs must be exactly 32 uppercase hexadecimal characters. The flag attests
+to one known vanilla campaign and map, with a controlled single writer and no
+other GM editing. It requires an explicit IPv4 loopback address, port and GM
+username, with each option supplied at most once. It requires an active,
+unlocked interactive Windows desktop. A GM login alone establishes neither
+exclusivity nor permission to change the campaign. The native adapter checks
+campaign identity, policy, readiness, a stable GM-only roster, empty advertised
+add-ons, absence of campaign, GM and token macros or library tokens, and no fog
+on the selected map. The owner must independently ensure vanilla and
+single-writer conditions.
+
+`tools/list` contains 18 tools in this opted-in session. Two of these tools
+have a preview mode, used by default when `previewOnly` is omitted or true.
+The following are schematic **preview arguments**, using placeholders for IDs
+obtained from the authorized campaign, `list_maps` and token inspection.
+
+| Tool | Preview arguments |
+| --- | --- |
+| `advance_initiative` | `{"mapId":"<MAPID>"}` |
+| `move_token` | `{"mapId":"<MAPID>","tokenId":"<TOKENID>","to":{"cellX":4,"cellY":2}}` |
+
+The first follows native Next semantics for holds, round and current index.
+The second requires an aligned single-cell token on the token layer with snap
+to grid and snap to scale enabled, a square grid, native A* pathfinding and
+a complete eligible route to the specified cell. Movement cell
+coordinates range from −2048 to 2048, independently on each axis. Further
+limits include a 256-cell route, 128 tokens on a movement map, a 1 MiB token,
+a 16 MiB map, 128 campaign maps, 4096 campaign tokens and 1024 initiative
+entries (1 MiB initiative data). A session permits up to 128 distinct
+proposals, including previews. Gameplay and movement allowances remain the
+owner's responsibility.
+
+Each preview prepares a fresh proposal and releases it. Setting `previewOnly`
+to `false` requests a new proposal and a separate local Windows dialog for
+one exact operation. Review the campaign, map, target, before and after state,
+and full route for movement. Use **Approve once** only if that proposal matches
+the authorized operation. Deny, close or expiry rejects approval. The grant
+expires within two minutes. Deny is the default dialog action. Approval cannot
+be supplied in MCP arguments. Automated decisions are restricted to the
+isolated synthetic test driver.
+
+The native adapter refreshes and rechecks state and scope before sending one
+update, then performs bounded verification reads. Interpret the outcome as
+follows.
+
+| Outcome | Meaning |
+| --- | --- |
+| `preview` | Fresh proposal for review, with no update sent. |
+| `unsent` | No update sent, including stale or ineligible state, denial, cancellation, expiry or a no-op. Stop and review the reason. |
+| `verified` | The authoritative read matched the proposed native update. |
+| `uncertain` | A possible transfer could not be conclusively verified. Further mutations are retired. Stop, reconcile through independent settled evidence and obtain owner review before resuming. |
+
+Map refresh may reset the activity cursor (`activityCursorReset`). Scope loss,
+unexpected state, transport failure, verification mismatch or timeout require
+stopping the trial. Cancellation after possible dispatch cannot undo an update.
+The native host can defer writes behind a read, and exposes no atomic
+compare-and-swap or request-correlated map refresh. Full token and initiative
+updates can overwrite concurrent edits or recreate a deleted token. The direct
+native writes bypass initiating-client vetoes, callbacks, desktop presentation
+and fog effects. Framework-dependent operations and concurrent writers remain
+ineligible. Never automatically retry an uncertain update or restore state.
+
+See the [isolated encounter launcher](src/MapTool.Headless.Java/README.md#isolated-mcp-encounter-readiness-mvp-2f)
+for validation instructions. A future live trial requires separate owner
+authorization identifying the disposable campaign, exact operations, and any
+permitted restoration, with an authoritative baseline, per-operation and final
+checks and direct owner observation. Command execution approval alone carries
+no campaign mutation permission.
 
 ## Validation and references
 

@@ -6,8 +6,10 @@ MapTool MCP gives AI clients a persistent connection to MapTool. It works
 independently of the game system, with or without an installed framework.
 Using it requires no Robo-GM, procedural skill or rules provider.
 MapTool remains authoritative for campaign state and execution.
-The C# application provides an interactive console and an opt-in, read-only
-MCP interface over local standard input and output.
+The C# application provides an interactive console and an opt-in MCP interface
+over local standard input and output. MCP is read-only by default. An explicitly
+scoped vanilla single-writer mode can request individual human approval for
+initiative advancement and token movement.
 
 The client implements operations and maintains operational state. Interfaces
 expose client capabilities to AI applications and other consumers. AI
@@ -23,7 +25,8 @@ Established decisions and design rationale. Mandatory development constraints re
   snapshot handling, the in-memory cache, persistent session lifecycle,
   and confirmed token and initiative mutation operations.
 - `src/MapTool.Console` provides the console entry point, process lifecycle,
-  correlated consumer requests, legacy command validation and confirmations.
+  correlated consumer requests, legacy command validation and confirmations,
+  and the trusted MCP mutation authorization boundary.
 - `src/MapTool.Headless.Java` contains the native adapter, pinned source
   overlay, bounded StageOne entry point and isolated synthetic fixtures.
 - `tests/MapTool.Protocol.Tests` contains focused unit and simulated-TCP tests.
@@ -123,8 +126,8 @@ MVP 1C adds bounded per-map encounter observations owned by Java's native EDT.
 `NativeEvents` captures compact token and initiative changes when applying
 native messages. `NativeActivity` retains up to 128 observations per map,
 independent of MCP requests, and supplies non-consuming cursor-based reads.
-Each MCP server process retains one native observer connection across
-requests, including activity polling.
+Each MCP server process retains one native connection across requests,
+including observer activity polling and the opt-in mutation requests.
 The encounter query captures an initiative snapshot and current activity
 cursor on the same EDT operation. C# projects the documented fields for the
 trusted GM consumer without maintaining another history.
@@ -195,7 +198,7 @@ to consumers with differing privileges. Subscriptions, access to a tool's
 description and receipt of events confer no execution or mutation authority.
 Per-consumer visibility enforcement and shared notification delivery remain
 future work. Existing MCP processes serve trusted GM consumers through local
-stdio and retain their own native observer sessions.
+stdio and retain their own native sessions.
 
 ## Native mechanics and integration boundaries
 
@@ -305,10 +308,11 @@ completion require separate approval. See [current runtime disposition](HEADLESS
 
 ### Offline native mutation safety foundation (MVP 2B)
 
-The default MCP observer remains read-only. MVP 2B establishes internal
+The default MCP observer remains read-only. MVP 2B established internal
 authorization and verification components using synthetic operations against
-the pinned 1.18.9 runtime. The foundation has no production mutation IPC,
-concrete mutation sender, owner interaction workflow or connected proof.
+the pinned 1.18.9 runtime. The foundation at that milestone had no production
+mutation IPC, concrete mutation sender, owner interaction workflow or
+connected proof.
 
 Use native MapTool operations on the Java connection first. Reuse the
 [legacy C# verification sequence](PROTOCOL.md#mutation-verification-cancellation-and-uncertain-outcomes)
@@ -351,11 +355,11 @@ can precede an already-submitted write. An unsolicited same-map response can
 be ambiguous. The map does not establish fresh campaign policy or prove
 which client caused a change. Keep initial trials to a single writer and
 require independent settled evidence and owner review of uncertainty.
-The internal coordinator cancels its current operation. Bind cancellation
-to an individual proposal before introducing cross-process requests.
-Real movement and initiative operations require separate approval and
-validation of operation-specific callbacks and
-preservation. See the [native mutation assessment](NATIVE-MUTATION-ASSESSMENT.md#operation-findings)
+The original internal coordinator cancels its current operation. MVP 2F
+binds cross-process cancellation to an individual request.
+Framework-dependent movement and initiative operations require separate
+approval and validation of operation-specific callbacks and preservation.
+See the [native mutation assessment](NATIVE-MUTATION-ASSESSMENT.md#operation-findings)
 and [offline safety tests](../src/MapTool.Headless.Java/README.md#offline-native-mutation-safeguards-mvp-2b).
 
 ### Isolated synthetic native mutation validation (MVP 2E)
@@ -381,8 +385,61 @@ The preview slot remains busy until the worker exits.
 
 The [synthetic movement proof](PROTOCOL.md#offline-native-movement-proof-mvp-2d)
 retains the original map snapshot locally for revalidation. Approval binds
-the target and full before/after token records. Only the test harness can
-capture a movement message. The read-only observer has no movement command.
+the target and full before/after token records. At MVP 2D only the test
+harness captured movement messages. The default read-only observer still
+offers only route preview and inspection.
+
+### Scoped native mutation control (MVP 2F readiness)
+
+The owner can explicitly select a known vanilla, single-writer campaign and
+map on a local 1.18.9 host. The C# launch option is
+`--mcp --host 127.0.0.1 --port <port> --username <name> --vanilla-single-writer CAMPAIGNID/MAPID`.
+The C# application passes the scope to its native child as a private
+`--mutation-control CAMPAIGNID:MAPID` argument, requiring MCP observer mode
+and the literal loopback host. The IDs are canonical 32-character uppercase
+hexadecimal native GUIDs.
+
+Opt-in attests the operating conditions and exposes two additional tools.
+Each tool previews by default. A separate execution request obtains a fresh
+proposal for one operation. The C# bridge checks the full native evidence and
+requests approval in a local interactive Windows dialog. Authority is bound
+to the immutable, expiring proposal, including the campaign, map, GM,
+operation, exact baseline and proposed state. The child holds that proposal
+and consumes the matching grant once. MCP arguments, earlier previews,
+observer access and launch attestation convey no individual write authority.
+Java sends the approved native message on the existing connection and owns
+authoritative verification. C# projects compact evidence and the disposition
+to MCP without exposing the private grant exchange or maintaining a separate
+campaign cache.
+
+Java pins the initial campaign instance and generation, local GM identity,
+map and roster. Eligibility requires present native policy and an explicitly
+empty initial add-on advertisement, no later add-on changes, no campaign,
+GM or token macro buttons or library tokens, and a fog-free target map.
+The roster comprises the local GM and at most one other GM. The owner must
+establish the host's agreement to remain passive and the absence of framework
+callbacks and other writers. These observable guards cannot establish
+exclusivity or detect hidden server behaviour. Permanent scope loss retires
+the mutation coordinator. Temporary reconciliation can instead return an
+unsent result while the existing uncorrelated read slot drains.
+
+Advancement and movement reuse the 2C and 2D operation implementations.
+The bounded native reads and before/after evidence, private control contract,
+cursor resets, cancellation and terminal dispositions are described in
+[native mutation IPC](PROTOCOL.md#native-mutation-ipc-mvp-2f-readiness).
+Cancellation before possible dispatch prevents transmission. After possible
+dispatch, independent verification continues while the connection remains
+available. An uncertain result retires further writes and requires settled
+authoritative evidence and owner review. The native protocol still lacks an
+atomic compare-and-swap. Direct updates bypass MapTool's desktop initiative
+and movement callbacks. This scope does not authorize framework operations,
+fog effects, rule interpretation, automatic retries or restoration.
+
+The isolated end-to-end test path uses the production adapter and private
+control protocol through a restricted synthetic loopback transport, with
+fixture-specific permissions, independent host observations and fresh join
+checks. Its test approval mechanism is outside the production console's
+interactive authorization path.
 
 ## Human authority and incremental development
 

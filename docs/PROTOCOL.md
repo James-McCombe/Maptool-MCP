@@ -12,6 +12,7 @@ Established behaviour and limitations for MapTool 1.18.9. See [supported version
 - [Token targeting and macro discovery](#token-targeting-and-macro-discovery)
 - [Native macro execution investigation](#native-macro-execution-investigation)
 - [Persistent native adapter IPC (7.2d)](#persistent-native-adapter-ipc-72d)
+- [Native mutation IPC (MVP 2F readiness)](#native-mutation-ipc-mvp-2f-readiness)
 - [Native campaign event synchronization (7.2e)](#native-campaign-event-synchronization-72e)
 - [Native encounter activity IPC (MVP 1C)](#native-encounter-activity-ipc-mvp-1c)
 - [Native spatial queries IPC (MVP 1D)](#native-spatial-queries-ipc-mvp-1d)
@@ -1129,7 +1130,8 @@ Verified against the pinned MapTool 1.18.9 source and matching JAR:
 ## Persistent native adapter IPC (7.2d)
 
 `Program.cs` dispatches to `NativeConsole` by default. A first argument of
-`--mcp` selects the read-only observer. A first argument of
+`--mcp` selects the MCP observer, read-only by default. Explicitly scoped
+mutation mode is described below. A first argument of
 `--legacy-protocol` selects the independent C# client. Both native modes
 reuse `NativeAdapterProcess`, which correlates requests, delivers asynchronous
 events in order and bounds child shutdown. `NativeAdapter` owns the native
@@ -1228,11 +1230,14 @@ or guarantee of consistency across separate calls.
 Map and token results contain identifiers and basic metadata. The console
 renders results and events as JSON, with commands detailed in the
 [native launcher README](../src/MapTool.Headless.Java/README.md#persistent-c-console-72e).
-There is no initialization, arbitrary macro execution, peer execution or
-campaign mutation request in this dispatch table. Java owns the native model;
-C# stores only the responses needed by the caller. Unexpected process exit
-or malformed output fails pending requests. Request cancellation stops waiting
-for a result; read-only operations already submitted may complete. Shutdown
+The table contains inspection and client-local context operations. The private
+mutation control requests described below require a separate launch scope.
+General runtime initialization, macro execution and peer execution remain
+outside this interface. Java owns the native model. C# retains the evidence
+needed for responses and any pending approvals. Unexpected process exit
+or malformed output fails pending requests. Cancelling a read stops waiting
+for its result, although the submitted operation may still complete. A possible
+mutation dispatch requires independent verification as described below. Shutdown
 acknowledgement precedes native close and the disconnected event. C# checks
 process exit status and bounds shutdown duration.
 
@@ -1253,6 +1258,7 @@ Version-1 asynchronous events from the dispatcher are:
 | Local context | selection_changed |
 | Library resources | add_on_libraries_changed, add_on_archive_changed |
 | Runtime observations | game_data_status, presentation |
+| Mutation authorization | mutation_session_invalidated (private, on permanent scope loss) |
 
 Presentation observations outside a controlled callback scope use the
 `presentation` event. Controlled observations are retained with their
@@ -1260,15 +1266,118 @@ initialization in memory for fixture verification. Native source provenance
 and limitations remain in the runtime investigation. Chat uses the confirmed
 MessageMsg/TextMessageDto contract and EDT dispatch.
 
+## Native mutation IPC (MVP 2F readiness)
+
+The [scoped mode](ARCHITECTURE.md#scoped-native-mutation-control-mvp-2f-readiness)
+adds `advance_initiative` and `move_token` to the MCP catalogue only when
+the owner explicitly launches an attested vanilla, single-writer campaign
+and map. Each call accepts `mapId` and optional `previewOnly` (default
+`true`). Movement also requires `tokenId` and `to: {cellX, cellY}` in
+square-grid cells, with both coordinates in -2048 through 2048. Native IDs
+must be 32-character uppercase hexadecimal strings. Preview completes a fresh
+read and proposal, then cancels that proposal without dispatch. Execution
+requires a new proposal and independent human approval in the local Windows
+dialog. The result projects `outcome`, `reason`, `operation`, `mapId`,
+`target`, `activityCursorReset` and a bounded `summary` when available.
+Outcomes are `preview`, `unsent`, `verified` and `uncertain`. The movement
+summary contains before/after native position and cell coordinates, step count,
+route SHA-256 and bounded endpoint cell samples. Initiative summary contains
+before/after round, occurrence index and token ID, and entry count.
+
+The C# host and Java child use the following private requests over their
+existing line-delimited JSON channel. The C# launch implementation supplies
+`--mutation-control CAMPAIGNID:MAPID` to the child alongside MCP observer mode.
+The child rejects a scoped launch outside that mode or the literal
+`127.0.0.1` host. It does not enable mutation control from environment
+or inherited vanilla-scope JVM properties.
+
+| Private request | Parameters |
+| --- | --- |
+| `prepare_mutation` | requestKey, operation, mapId, plus tokenId and to (x, y cell coordinates) for movement |
+| `approve_mutation` | requestKey, id, sessionId |
+| `cancel_mutation` | requestKey |
+
+`requestKey` is a unique C# request UUID. Proposal IDs and session IDs are
+Java-generated UUIDs. All use canonical lowercase hyphenated form. The
+proposal response carries `id`, `sessionId`, `operation`, `target`,
+`expected`, `proposed`, `expiresAtEpochMillis`, `activityCursorReset`
+and a `scope` object with campaign and map IDs, campaign generation, GM
+name, server policy, the Initiative panel, owner permission and movement-lock
+flags, and policy epoch. The full before/after protobuf records (`expected`
+and `proposed`) and server policy are base64 encoded. Movement includes a
+`grid` object with size and offsets. These records remain in the private
+child/host exchange. C# independently validates the native DTO change and
+projects the human prompt and the compact MCP result. An approval request
+references only the exact proposal retained in Java. The interface excludes
+caller-supplied grants and replacement protobuf data.
+
+`NativeMutationIpc` validates the explicit campaign/map scope, unchanged
+native campaign generation and GM roster, known policy, absence of add-on
+changes, library tokens and macro buttons, and disabled target-map fog.
+It accepts only the local GM and at most one hosting GM. The original
+handshake must explicitly include the empty add-on list. The pinned
+[ServerHandshake](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerHandshake.java)
+provides that field through the library manager. The owner attestation
+remains necessary for absence of hidden callbacks and other writers.
+The catalogue guard rejects campaigns exceeding 128 maps and 4,096 tokens
+across them. Native collection getters can allocate before these bounds
+apply. Mutation snapshots are limited to 16 MiB per map and initiative
+lists to 1,024 entries and 1 MiB. Movement also retains the
+[2D operation bounds](#offline-native-movement-proof-mvp-2d).
+
+Java uses `NativeMutation` and the established map-replacement barrier.
+Each authoritative read is bounded to five seconds and the planning
+deadline is six seconds, including the movement worker's five-second
+search window. Grants expire after two minutes. The second read and
+planning pass may not extend the approval. On dispatch, Java sends one
+`UpdateInitiativeMsg` or `PutTokenMsg` using the pinned native connection.
+It does not perform the initiating desktop's local model update. Native
+verification compares the exact approved complete initiative list or token
+against authoritative reads. The Java verification window is ten seconds,
+with a 200 ms interval between reads while only the old baseline persists.
+C# allows 25 seconds for preparation and 30 seconds for the post-handoff
+disposition. No write retry or automated restoration is authorized.
+
+Private terminal responses carry `id` (null if preparation did not produce
+a proposal), `sessionId`, uppercase `outcome` and `reason`, and
+`activityCursorReset`. Possible outcomes are `UNSENT`, `VERIFIED`
+and `UNCERTAIN`. Cancellation is bound to its request key and prevents
+dispatch when possible. For a potentially sent operation, cancellation
+preserves the independent verification task and its terminal result.
+A cancelled map read retains the uncorrelated `GetZone` slot until drained.
+During this interval a new preparation receives a temporary unsent refresh
+failure. The bounded drain may terminate the native session if its response
+does not arrive. A cursor reset observed before result completion is
+reported. A late authoritative map replacement can still invalidate the
+cursor after a terminal unsent result. Subsequent activity reads expose
+that scope change.
+
+The native protocol supplies no request identifier for `GetZone`, revision
+check, or atomic compare-and-swap. A read can overtake the queued server
+write. An unsolicited same-map replacement can be ambiguous. The initiating
+client cannot prove native application from its send or a heartbeat.
+Movement's full-token replacement can overwrite concurrent edits or recreate
+a deleted token. Advancing initiative bypasses native veto and commit hooks.
+Moving a token bypasses movement hooks and fog exposure. Framework-dependent
+operations and game-rule adjudication remain outside the supported scope.
+Uncertain verification freezes further mutation requests. The owner needs
+independent settled authoritative evidence before deciding how to recover.
+The isolated supervised fixture uses a restricted loopback transport,
+fixture-specific operation allowlist, host observations and a fresh join
+for validation.
+
 ## MCP tool and guide discovery (MVP 1F)
 
 `NativeMcpServer` uses the MCP SDK over stdio. Its `ServerInstructions` provide
 concise guidance on trusted GM access, readiness, native IDs, untrusted campaign
 content and the discovery interface. MVP 1F introduced 15 read-only tools.
-The movement preview extends the SDK `tools/list` catalogue to 16 tools, each
+The movement preview extends the default SDK `tools/list` catalogue to 16 tools, each
 with a stable name, descriptive title, short description,
 input schema and read-only/idempotent annotations. Title groups are Session,
 Tokens, Spatial and History. Invocations continue to use the stable names.
+The explicitly scoped 2F mode adds two individually approved mutation tools
+and a static mutation guide to this catalogue. Default discovery remains
+read-only.
 
 `NativeMcpDiscovery` serves four static resource entries through the standard
 SDK `resources/list` and `resources/read` handlers. Each entry has name, title,
