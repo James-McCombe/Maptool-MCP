@@ -73,7 +73,10 @@ runs four C# MCP checks against a synthetic Java process over stdio.
 These require the [.NET SDK](../../README.md#prerequisites) and previously
 restored test dependencies. The launcher uses `dotnet test --no-restore`.
 The integrated Java `Test` action includes the Java cases only. A standalone
-.NET run without the fixture reports the four cross-language rows as skipped.
+.NET run without the fixture reports the four cross-language rows and three
+isolated approval rows as skipped. The four vanilla rows cover preview and
+execution for movement and initiative. The isolated cases cover the full
+sequence, conflicting readback and a partial write.
 No server, campaign file or credentials are needed.
 
 The offline tests use native model, transport and socket-free registration
@@ -219,6 +222,38 @@ results, and obtain direct player observation when validating a major release.
 Do not save the campaign or restore automatically. See the
 [mutation assessment](../../docs/NATIVE-MUTATION-ASSESSMENT.md) for the
 operation risks and scope.
+
+## Isolated gameplay and datastore proofs (MVP 2H)
+
+`Test-IsolatedGameplay.ps1` runs the offline synthetic checks by default. It
+builds the pinned isolated host and client, checks guarded Java transport and
+fixture behavior, and runs four vanilla MCP callback-boundary cases plus
+three C# synthetic approval cases. It starts no host in this mode. Restore
+the isolated driver dependencies first.
+
+```powershell
+dotnet restore .\tests\MapTool.IsolatedEncounter\MapTool.IsolatedEncounter.csproj --locked-mode
+.\src\MapTool.Headless.Java\Test-IsolatedGameplay.ps1 @native
+```
+
+For a separately authorized synthetic host run, add `-HostValidation` and
+select `-Trial Gameplay`, `Datastore` or `Both`. This uses a fresh disposable
+synthetic host, writer and late observer. The Gameplay trial runs five native
+frames across four individual synthetic approvals. A fixed handler in the
+writer's local library vetoes the first move after one property effect.
+Reset clears the path and retains the effect. The next move records the
+original path through the first pit crossing. The final approval advances
+initiative. Both routes are checked against native A*. Production callback
+execution remains disabled.
+
+The Datastore trial changes one synthetic JSON value. It checks native
+asynchronous notification, exact frame, dispatch, native delegate return and
+script completion as separate evidence, then compares the imported value at
+the fresh observer. This does not establish first-initialization behavior,
+independent server persistence or the outcome of 6C.3D. Neither profile
+tests the desktop initiative panel or requires personal campaign data.
+See the [2H assessment](../../docs/NATIVE-MUTATION-ASSESSMENT.md#isolated-mcp-gameplay-and-datastore-validation)
+and [validation record](../../CHANGELOG.md#mvp-2h4-and-2h5-isolated-synthetic-validation).
 
 ## Isolated native pathfinding proof
 

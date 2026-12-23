@@ -1,5 +1,39 @@
 # Milestone history and validation
 
+## MVP 2H.4 and 2H.5 isolated synthetic validation
+
+The [isolated launcher](src/MapTool.Headless.Java/README.md#isolated-gameplay-and-datastore-proofs-mvp-2h)
+verified two in-memory MapTool 1.18.9 scenarios on separate loopback hosts.
+
+- **Gameplay.** The MCP writer used four individual test approvals. A
+  movement veto retained one property effect and blocked Next. Reset
+  cleared the path, a fresh move recorded only the first two cells of
+  travel to the pit, and Next preserved that path and the effect. The
+  host verified all five native publications. A fresh read-only observer
+  matched the final zone.
+- **Datastore.** One fixed script changed a synthetic JSON value. The
+  exact notification and frame, command return, host receipt and import
+  all passed. A fresh observer imported the changed value without writing.
+  The initiative list, tokens, unrelated data and initialization flag
+  stayed unchanged.
+
+The first gameplay host rejected its startup baseline before admitting a
+writer. The first datastore script failed before sending an update. The
+[assessment](docs/NATIVE-MUTATION-ASSESSMENT.md#isolated-mcp-gameplay-and-datastore-validation)
+records the GM's empty exposure histories and the required top-level
+parser context. Both corrected trials verified process and TCP cleanup.
+These proofs grant no production callback or standing approval authority.
+The earlier 6C.3D attempt remains unresolved.
+
+The Release solution built with zero warnings and errors. All 485 .NET
+tests passed without skips, including seven cross-language cases covering
+the vanilla boundary, the full sequence, partial and conflicting readback.
+The integrated Java suite passed, including all 39 offline gameplay cases.
+All 14 isolated Java checks passed. The original two-operation vanilla
+regression passed. The two-round MCP regression verified ten moves and
+ten initiative advances in 31.70 seconds including host checks. Both
+regressions confirmed final state from a new observer.
+
 ## MVP 2H offline synthetic gameplay proofs
 
 Added [guarded 1.18.9 callback fixtures](docs/NATIVE-MUTATION-ASSESSMENT.md#offline-synthetic-gameplay-evidence-mvp-2h)
@@ -8,8 +42,8 @@ The pit fixture verifies a reset followed by a freshly approved move along
 the original route to the first crossing. The retained effect occurs once.
 A separate Next in the same synthetic session preserves the shortened path.
 Four MCP checks verify refusal of both tools under vanilla authorization when
-handlers are present. Hosted execution remains unverified and the connected
-6C.3D outcome remains unknown.
+handlers are present. At this checkpoint hosted execution had not been
+verified and the connected 6C.3D outcome was unknown.
 
 The integrated Java run passed all 70 existing top-level invocations and
 the first 38 gameplay cases. The final [focused run](src/MapTool.Headless.Java/README.md#build-and-test)

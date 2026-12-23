@@ -98,7 +98,9 @@ function Test-MutationSupervisor {
 }
 
 function Format-MutationFailure($Record, [string] $Source, [string] $Phase) {
-    $allowedStages = @('startup', 'admission', 'admission-mvp2e-writer', 'next', 'move', 'admission-mvp2e-observer',
+    $allowedStages = @('startup', 'admission', 'admission-mvp2e-writer', 'next', 'move', 'reset', 'prefix', 'data', 'admission-mvp2e-observer',
+        'synthetic-source-baseline', 'synthetic-start-server', 'synthetic-server-baseline', 'synthetic-expected-frames',
+        'synthetic-desktop-baseline', 'synthetic-datastore-baseline', 'synthetic-policy-baseline', 'synthetic-settle', 'synthetic-server-ready',
         'final-baseline', 'arguments', 'credentials', 'passive-runtime', 'connection', 'initial-campaign', 'initial-authoritative-read',
         'await-next', 'next-proposal', 'next-approval-verification', 'await-move', 'move-proposal',
         'move-approval-verification', 'await-stop', 'final-cache-comparison', 'client-cleanup', 'closed')
@@ -112,8 +114,21 @@ function Format-MutationFailure($Record, [string] $Source, [string] $Phase) {
         'native desktop message failed', 'unexpected application message')
     $clientCategories = @('rejected', 'timeout', 'outbound', 'outbound-write', 'inbound', 'inbound-handshake', 'disconnect-before-close',
         'receiver-close-timeout', 'unexpected-close', 'disconnect', 'handler-add', 'handler-remove')
-    $details = @("Isolated $Source reported failure during $Phase")
+    $details = if ($Record.type -is [string] -and $Record.type -cin @('ready', 'applied', 'dataArmed', 'dataVerified',
+            'admissionArmed', 'clientAdmitted', 'clientDeparted', 'stopped', 'shutdown')) {
+        "Isolated $Source event=$($Record.type) during $Phase"
+    } else { "Isolated $Source reported failure during $Phase" }
+    $details = @($details)
     if ($Record.stage -is [string] -and $Record.stage -cin $allowedStages) { $details += "stage=$($Record.stage)" }
+    if ($Record.modelCheck -is [string] -and $Record.modelCheck -cin @('server-campaign', 'desktop-campaign')) {
+        $details += "model=$($Record.modelCheck)"
+    }
+    if ($Record.fieldPaths -is [string] -and $Record.fieldPaths.Length -le 512) {
+        $fields = @($Record.fieldPaths -split ', ')
+        if ($fields.Count -le 8 -and !($fields | Where-Object {
+            $_ -cnotmatch '\A[a-z][a-z0-9_]*(?:\[[0-9]+\])?(?:\.[a-z][a-z0-9_]*(?:\[[0-9]+\])?)*\z'
+        })) { $details += "fields=$($Record.fieldPaths)" }
+    }
     if ($Record.reason -is [string] -and $Record.reason -cin $hostReasons) { $details += "reason=$($Record.reason)" }
     if ($Record.category -is [string] -and ($Record.category -cin $clientCategories -or
         $Record.category -cmatch '\Ainbound-[A-Z0-9_]{1,80}\z')) { $details += "category=$($Record.category)" }
@@ -137,11 +152,13 @@ function Format-MutationFailure($Record, [string] $Source, [string] $Phase) {
             break
         }
     }
-    foreach ($field in @('admissionCount', 'departureCount', 'nextCount', 'moveCount', 'initiativeWrites', 'movementWrites', 'wireWrites')) {
+    foreach ($field in @('admissionCount', 'departureCount', 'nextCount', 'moveCount', 'initiativeWrites', 'movementWrites',
+            'wireWrites', 'desktopWrites', 'verifiedWrites', 'dataCount', 'importCount', 'dataWrites')) {
         $number = $Record.$field
         if (($number -is [int] -or $number -is [long]) -and $number -ge 0 -and $number -le 128) { $details += "$field=$number" }
     }
     if ($Record.uncertain -is [bool]) { $details += "uncertain=$($Record.uncertain)" }
+    if ($Record.writesComplete -is [bool]) { $details += "writesComplete=$($Record.writesComplete)" }
     $details -join '. '
 }
 
@@ -155,10 +172,15 @@ function Send-MutationControl($Child, [string] $Control, [switch] $Close) {
 function Wait-MutationPhase($HostChild, [string] $HostReport, [int] $HostCount,
     $ClientChild, [string] $ClientReport, [int] $ClientCount, [bool] $Observer,
     [int] $Port, [int] $RetiredClientPort, [string] $TcpPhase,
-    [int] $Timeout, [string] $Phase, [switch] $ClientExit, [switch] $HostExit) {
+    [int] $Timeout, [string] $Phase, [switch] $ClientExit, [switch] $HostExit, [switch] $Datastore) {
     $hostSequence = @('ready', 'admissionArmed', 'clientAdmitted', 'nextArmed', 'nextVerified', 'moveArmed',
         'moveVerified', 'clientDeparted', 'admissionArmed', 'clientAdmitted', 'clientDeparted', 'shutdown')
     $clientSequence = if ($Observer) { @('ready', 'stopped') } else { @('ready', 'nextVerified', 'moveVerified', 'stopped') }
+    if ($Datastore) {
+        $hostSequence = @('ready', 'admissionArmed', 'clientAdmitted', 'dataArmed', 'dataVerified',
+            'clientDeparted', 'admissionArmed', 'clientAdmitted', 'clientDeparted', 'shutdown')
+        if (!$Observer) { $clientSequence = @('ready', 'applied', 'stopped') }
+    }
     $hostId = $HostChild.Process.Id
     $clientId = if ($ClientChild) { $ClientChild.Process.Id } else { 0 }
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -170,6 +192,11 @@ function Wait-MutationPhase($HostChild, [string] $HostReport, [int] $HostCount,
         if ($ClientChild) { $clientRecords = @(Read-IsolatedHostReport $ClientReport -Complete:$clientExited) }
         $hostFailure = $hostRecords | Where-Object type -ceq 'failure' | Select-Object -First 1
         $clientFailure = $clientRecords | Where-Object type -ceq 'failure' | Select-Object -First 1
+        if ($Datastore -and ($hostFailure -or $clientFailure)) {
+            if ($clientFailure) { Write-Host (Format-DatastoreFailure $clientFailure $Phase) }
+            if ($hostFailure) { Write-Host (Format-MutationFailure $hostFailure 'host' $Phase) }
+            throw "Synthetic datastore validation rejected during $Phase"
+        }
         if ($hostFailure) { throw (Format-MutationFailure $hostFailure 'host' $Phase) }
         if ($clientFailure) { throw (Format-MutationFailure $clientFailure 'client' $Phase) }
         Assert-MutationSequence $hostRecords $hostSequence $HostCount 'host'
@@ -211,11 +238,22 @@ function Wait-MutationDeparture($HostChild, $ClientChild, [int] $Port, [int] $Re
     throw 'The departed mutation validation client still has a live TCP socket'
 }
 
-function Invoke-IsolatedMutationOfflineTest($Build, [string] $Mode, [string] $MainClass, [string] $Marker, [string] $TemporaryDirectory) {
+function Invoke-IsolatedMutationOfflineTest($Build, [string] $Mode, [string] $MainClass, [string] $Marker, [string] $TemporaryDirectory,
+    [string[]] $TestArguments = @()) {
     $stage = New-IsolatedEmptyStage $TemporaryDirectory
     $child = $null
     try {
-        $child = Start-IsolatedJava $Build $stage $Mode $MainClass @()
+        # These two socket-free transport tests require the native client guard. Their
+        # first action permanently disables the one connection before using fake delegates.
+        $port = 0
+        if ($Mode -ceq 'client') {
+            if ($MainClass -cnotin @('net.rptools.maptool.headless.IsolatedGameplayTransportTests',
+                    'net.rptools.maptool.headless.IsolatedDatastoreTransportTests')) {
+                throw 'Unknown offline transport test'
+            }
+            $port = 1
+        }
+        $child = Start-IsolatedJava $Build $stage $Mode $MainClass $TestArguments $port
         $child.Process.StandardInput.Close()
         if (!$child.Process.WaitForExit(90000)) { throw "Offline mutation tests timed out ($MainClass)" }
         $output = $child.Output.GetAwaiter().GetResult()

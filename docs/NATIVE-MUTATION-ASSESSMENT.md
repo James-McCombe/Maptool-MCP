@@ -229,14 +229,48 @@ tests only. A local command sink records token envelopes and applies the
 single permitted property update. This does not establish desktop parity,
 remote application, fog recovery or automatic rollback.
 
-### MCP boundary and initialization readiness (2H.4–2H.5)
+## Isolated MCP gameplay and datastore validation
 
 The production Java observer queries check local encounter and token details
 against the same synthetic models. [Four MCP cases](../tests/MapTool.Protocol.Tests/NativeMcpCallbackBoundaryTests.cs)
 use the real C# client, server and Java responder over process pipes. On
 a campaign with handlers, both tools reject preview and execution under
 vanilla authorization, without prompting or changing state. Reads remain
-available. Positive MCP callback execution and host verification remain open.
+available. Three further offline cases cover the full four-operation
+sequence, a conflicting position and a partial write. Both fault cases
+return `uncertain` and freeze further writes.
+
+For 2H.4 the [isolated launcher](../src/MapTool.Headless.Java/README.md#isolated-gameplay-and-datastore-proofs-mvp-2h)
+uses a fixed library local to the writer. The host contains no framework.
+The MCP driver checks both paths against native A* and authorizes each
+operation once. The initial move and retained property effect require two
+full-token publications. The desktop property sender needs a renderer to
+resolve the zone. The [synthetic handler](../src/MapTool.Headless.Java/src/isolatedMutation/client/IsolatedGameplayCallbacks.java)
+applies the single allowed effect with `Token.updateProperty` and publishes
+the resulting token. This leaves desktop property-delta delivery untested.
+A held veto blocks Next. Reset, movement to the first crossing and Next
+each require one more publication. The host checks
+all five frames, the authoritative zone and the hosting GM model. A new
+read-only observer verifies the final zone after the writer leaves.
+
+In 1.18.9, `Campaign(Campaign)` invokes `Zone(Zone, true)`. Its call to
+`getExposedAreaMetaData` creates an empty fog history on the GM source
+for each token's original exposure GUID, even with fog off. Empty
+areas are skipped on the server copy. The fixture requires exactly the
+two original exposure keys with empty values on the GM and none on the
+server. It checks movement history separately.
+
+The 2H.5 trial isolates one synthetic `data.setData` call. The pinned
+`MapToolLineParser.runMacroBlock` overload looks up the current macro
+source on the context stack. For a top-level invocation, the
+[writer](../src/MapTool.Headless.Java/src/isolatedMutation/client/IsolatedDatastoreClient.java)
+uses `parseLine` with an explicit GM context and a fixed script. This
+same entry point runs first without a socket. The trial checks the
+asynchronous notification, exact encoded frame, native dispatch and
+return, script completion, host import and a fresh observer's imported
+value separately. The hosting GM and server share a JVM. This cannot
+prove independent persistence, first-init behavior, desktop parity or
+the outcome of 6C.3D. Production framework execution remains disabled.
 
 [NativeGameplayReadinessTests](../src/MapTool.Headless.Java/src/test/java/net/rptools/maptool/headless/NativeGameplayReadinessTests.java)
 distinguishes success, rejection before the local write, a frame mismatch,

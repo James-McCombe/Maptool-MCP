@@ -13,7 +13,7 @@ function Assert-EncounterStep($Record, [int] $Step) {
     Assert-MutationCount $Record.step $Step 'encounter step'
 }
 
-function Assert-EncounterClient($Record, [int] $Step, [bool] $Observer) {
+function Assert-EncounterClient($Record, [int] $Step, [bool] $Observer, [bool] $Gameplay = $false) {
     Assert-EncounterStep $Record $Step
     Assert-MutationDigest $Record
     $name = if ($Observer) { 'mvp2e-observer' } else { 'mvp2e-writer' }
@@ -29,14 +29,26 @@ function Assert-EncounterClient($Record, [int] $Step, [bool] $Observer) {
         Assert-MutationClientWrites $Record 0 0
         Assert-MutationReadCount $Record 1 1
     } else {
-        Assert-MutationClientWrites $Record ([int][Math]::Floor($Step / 2)) ([int][Math]::Ceiling($Step / 2))
+        if ($Gameplay) {
+            if ($Step -lt 0 -or $Step -gt 4) { throw 'Unexpected synthetic callback step' }
+            # The first approved move has two distinct token frames, including the retained effect.
+            Assert-MutationClientWrites $Record ([int]($Step -eq 4)) (@(0, 2, 3, 4, 4)[$Step])
+        } else {
+            Assert-MutationClientWrites $Record ([int][Math]::Floor($Step / 2)) ([int][Math]::Ceiling($Step / 2))
+        }
         Assert-MutationReadCount $Record $Step 512
     }
 }
 
-function Assert-EncounterDriverStep($Record, [int] $Step) {
+function Assert-EncounterDriverStep($Record, [int] $Step, [bool] $Gameplay = $false) {
     Assert-EncounterStep $Record $Step
     Assert-MutationCount $Record.approvals $Step 'MCP approvals'
+    if ($Gameplay) {
+        $expected = if ($Step -eq 1) { 'veto_held' } else { 'verified' }
+        if ($Record.disposition -isnot [string] -or $Record.disposition -cne $expected) {
+            throw 'Incorrect callback outcome'
+        }
+    }
     if (($Record.elapsedMs -isnot [int] -and $Record.elapsedMs -isnot [long] -and $Record.elapsedMs -isnot [double]) -or
         [double]::IsNaN($Record.elapsedMs) -or $Record.elapsedMs -lt 0 -or $Record.elapsedMs -gt 45000) {
         throw 'Invalid encounter operation timing'
@@ -89,27 +101,23 @@ function Test-EncounterSupervisor {
     Write-Host 'PASS offline encounter supervisor report and cleanup ownership assertions (8 rejection cases) and diagnostic formatting.'
 }
 
-function Get-EncounterHostSequence {
+function Get-EncounterHostSequence([string[]] $Operations) {
     @('ready', 'admissionArmed', 'clientAdmitted')
-    for ($pair = 1; $pair -le 10; $pair++) { @('moveArmed', 'moveVerified', 'nextArmed', 'nextVerified') }
+    foreach ($operation in $Operations) { @($operation + 'Armed'; $operation + 'Verified') }
     @('clientDeparted', 'admissionArmed', 'clientAdmitted', 'clientDeparted', 'shutdown')
 }
 
-function Get-EncounterWriterSequence {
+function Get-EncounterWriterSequence([int] $Steps) {
     'ready'
-    for ($step = 1; $step -le 20; $step++) { 'verified' }
+    for ($step = 1; $step -le $Steps; $step++) { 'verified' }
     'stopped'
-}
-
-function Get-EncounterDriverSequence {
-    'started'
-    Get-EncounterWriterSequence
 }
 
 function Format-EncounterFailure($Failure, [string] $Source, [string] $Phase) {
     $diagnostic = Format-MutationFailure $Failure $Source $Phase
     if ($Source -ceq 'MCP driver') {
         $stages = @('startup', 'launch_contract', 'mcp_client_start', 'discovery', 'native_ready', 'rejected_arguments', 'blocked_preview',
+            'gameplay_prechecks', 'gameplay_move', 'gameplay_reset', 'gameplay_prefix', 'gameplay_next',
             'default_previews', 'denied_approval', 'wait_step', 'before_step', 'path_preview', 'move_preview',
             'move_approval', 'next_preview', 'next_approval', 'after_step', 'wait_stop', 'final_state',
             'mcp_client_dispose', 'mcp_pipe_close', 'mcp_server_completion', 'native_process_exit', 'native_exit_code',
@@ -127,7 +135,7 @@ function Format-EncounterFailure($Failure, [string] $Source, [string] $Phase) {
         if (($Failure.step -is [int] -or $Failure.step -is [long]) -and $Failure.step -ge 0 -and $Failure.step -le 20) {
             $diagnostic += ". step=$($Failure.step)"
         }
-        if ($Failure.outcome -is [string] -and $Failure.outcome -cin @('unsent', 'verified', 'uncertain', 'preview')) {
+        if ($Failure.outcome -is [string] -and $Failure.outcome -cin @('unsent', 'verified', 'uncertain', 'preview', 'veto_held')) {
             $diagnostic += ". outcome=$($Failure.outcome)"
         }
     } elseif ($Source -ceq 'writer' -and $Failure.stage -is [string] -and $Failure.stage -ceq 'adapter') {
@@ -146,7 +154,7 @@ function Read-EncounterReport([string] $Report, [bool] $Complete, [string] $Sour
 function Write-EncounterDiagnosticReports($Run, [string] $Phase) {
     $reports = [ordered]@{ 'MCP driver' = $Run.DriverReport; writer = $Run.WriterReport; host = $Run.HostReport; observer = $Run.ObserverReport }
     $allowedEvents = @('started', 'ready', 'admissionArmed', 'clientAdmitted', 'moveArmed', 'moveVerified', 'nextArmed',
-        'nextVerified', 'verified', 'stopped', 'clientDeparted', 'shutdown', 'failure')
+        'nextVerified', 'resetArmed', 'resetVerified', 'prefixArmed', 'prefixVerified', 'verified', 'stopped', 'clientDeparted', 'shutdown', 'failure')
     foreach ($source in $reports.Keys) {
         try {
             $records = @(Read-IsolatedHostReport $reports[$source])
@@ -231,9 +239,9 @@ function Get-EncounterWriterProcess($Run, $Record) {
 
 function Wait-EncounterPhase($Run, [int] $HostCount, [int] $WriterCount, [int] $DriverCount, [int] $ObserverCount,
     [string] $TcpPhase, [int] $Timeout, [string] $Phase, [switch] $DriverExit, [switch] $ObserverExit, [switch] $HostExit) {
-    $hostSequence = @(Get-EncounterHostSequence)
-    $writerSequence = @(Get-EncounterWriterSequence)
-    $driverSequence = @(Get-EncounterDriverSequence)
+    $hostSequence = @(Get-EncounterHostSequence $Run.Operations)
+    $writerSequence = @(Get-EncounterWriterSequence $Run.Operations.Count)
+    $driverSequence = @('started') + $writerSequence
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         $hostExited = $Run.HostChild.Process.HasExited
@@ -290,13 +298,14 @@ function Wait-EncounterPhase($Run, [int] $HostCount, [int] $WriterCount, [int] $
 }
 
 function Send-EncounterDriverLaunch($Run, $ClientBuild, $WriterStage, [string] $Dotnet, [string] $DriverDll, [string] $Password) {
-    $launch = New-IsolatedJavaLaunch $ClientBuild $WriterStage 'client' 'net.rptools.maptool.headless.IsolatedEncounterClient' @($Run.WriterReport, 'writer') $Run.Port
+    $launch = New-IsolatedJavaLaunch $ClientBuild $WriterStage 'client' $Run.ClientClass @($Run.WriterReport, 'writer') $Run.Port
     $Run.JavaExecutable = $launch.Start.FileName
     $launchData = @{ java = $Run.JavaExecutable; arguments = $launch.JavaArguments; hostPid = $Run.HostChild.Process.Id
         hostRoot = $Run.HostRoot; port = $Run.Port }
     # Reuse the isolated Java working directory and cleared environment for the MCP driver.
     $launch.Start.FileName = $Dotnet
     $launch.Start.Arguments = ConvertTo-WindowsArgument $DriverDll
+    if ($Run.Profile -ceq 'gameplay') { $launch.Start.Arguments += ' gameplay' }
     $Run.DriverChild = Start-IsolatedProcess $WriterStage $launch.Start
     $Run.DriverStartTime = $Run.DriverChild.Process.StartTime
     Send-MutationControl $Run.DriverChild (ConvertTo-Json -InputObject $launchData -Compress -Depth 4)
@@ -343,8 +352,13 @@ function Write-EncounterTimings([string] $Operation, [double[]] $Timings) {
     Write-Host ('  {0}: min {1:F0} ms, avg {2:F0} ms, max {3:F0} ms' -f $Operation, $stats.Minimum, $stats.Average, $stats.Maximum)
 }
 
-function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $WriterStage, $ObserverStage, [string] $Dotnet, [string] $DriverDll) {
+function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $WriterStage, $ObserverStage, [string] $Dotnet, [string] $DriverDll, [switch] $Gameplay) {
+    $operations = if ($Gameplay) { @('move', 'reset', 'prefix', 'next') } else { @('move', 'next') * 10 }
+    $steps = $operations.Count
     $run = [pscustomobject]@{
+        Profile = if ($Gameplay) { 'gameplay' } else { 'encounter' }
+        Operations = $operations
+        ClientClass = if ($Gameplay) { 'net.rptools.maptool.headless.IsolatedGameplayClient' } else { 'net.rptools.maptool.headless.IsolatedEncounterClient' }
         HostRoot = $HostStage.Root; HostReport = Join-Path $HostStage.Root 'host.jsonl'
         WriterReport = Join-Path $WriterStage.Root 'writer.jsonl'; DriverReport = Join-Path $WriterStage.Root 'driver.jsonl'
         ObserverReport = Join-Path $ObserverStage.Root 'observer.jsonl'; HostChild = $null; DriverChild = $null
@@ -355,7 +369,7 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
     $hostId = 0; $writerId = 0; $observerId = 0; $driverId = 0
     $completed = $false; $cleanupComplete = $false
     try {
-        $run.HostChild = Start-IsolatedJava $HostBuild $HostStage 'host' 'net.rptools.maptool.isolatedhost.IsolatedHost' @($run.HostReport, 'encounter')
+        $run.HostChild = Start-IsolatedJava $HostBuild $HostStage 'host' 'net.rptools.maptool.isolatedhost.IsolatedHost' @($run.HostReport, $run.Profile)
         $hostId = $run.HostChild.Process.Id
         $gmPassword = New-IsolatedPassword
         Send-MutationControl $run.HostChild $gmPassword
@@ -379,7 +393,7 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
         $phase = Wait-EncounterPhase $run 3 1 2 0 'Connecting' 120 'writer readiness'
         $writerId = $run.WriterProcess.Id
         Assert-MutationRoster $phase.Host[2] 'mvp2e-writer' 2
-        Assert-EncounterClient $phase.Writer[0] 0 $false
+        Assert-EncounterClient $phase.Writer[0] 0 $false $Gameplay
         Assert-MutationCount $phase.Driver[1].approvals 0 'initial MCP approvals'
         Assert-MutationDigestMatch $ready $phase.Writer[0]
         Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows 0 $driverId 0) 0 $driverId 0 'Closed'
@@ -391,8 +405,8 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
         $previous = $ready
         $moveTimings = @(); $nextTimings = @()
         $total = [Diagnostics.Stopwatch]::StartNew()
-        for ($step = 1; $step -le 20; $step++) {
-            $operation = if ($step % 2) { 'MOVE' } else { 'NEXT' }
+        for ($step = 1; $step -le $steps; $step++) {
+            $operation = $operations[$step - 1].ToUpperInvariant()
             $hostCount = 3 + (2 * ($step - 1))
             Send-MutationControl $run.HostChild $operation
             $phase = Wait-EncounterPhase $run ($hostCount + 1) $step ($step + 1) 0 'Connected' 15 "step $step host arm"
@@ -402,63 +416,77 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
             $phase = Wait-EncounterPhase $run ($hostCount + 2) ($step + 1) ($step + 2) 0 'Connected' 45 "step $step verification"
             $verified = $phase.Host[$hostCount + 1]
             Assert-EncounterStep $verified $step
-            Assert-EncounterClient $phase.Writer[$step] $step $false
-            Assert-EncounterDriverStep $phase.Driver[$step + 1] $step
+            Assert-EncounterClient $phase.Writer[$step] $step $false $Gameplay
+            Assert-EncounterDriverStep $phase.Driver[$step + 1] $step $Gameplay
+            if ($Gameplay) { Assert-GameplayHostFrames $verified $step }
             Assert-MutationDigestMatch $verified $phase.Writer[$step]
             if ($verified.zoneSha256 -ceq $previous.zoneSha256) { throw 'Encounter step did not change the canonical zone digest' }
             $previous = $verified
-            if ($operation -ceq 'MOVE') { $moveTimings += $phase.Driver[$step + 1].elapsedMs }
-            else { $nextTimings += $phase.Driver[$step + 1].elapsedMs }
-            Write-Host "PASS step $step ($operation): MCP approval, guarded native write and host digest agree."
+            if ($operation -ceq 'NEXT') { $nextTimings += $phase.Driver[$step + 1].elapsedMs }
+            else { $moveTimings += $phase.Driver[$step + 1].elapsedMs }
+            $outcome = if ($Gameplay) { $phase.Driver[$step + 1].disposition } else { 'verified' }
+            Write-Host "PASS step $step ($operation, $outcome) in $($phase.Driver[$step + 1].elapsedMs) ms. MCP approval and host digest agree."
         }
         $total.Stop()
-        Write-Host ('Twenty operations verified in {0:F2} seconds (including host arm and verification).' -f $total.Elapsed.TotalSeconds)
-        Write-EncounterTimings 'MCP movement' $moveTimings
-        Write-EncounterTimings 'MCP initiative' $nextTimings
+        Write-Host ('{0} operations verified in {1:F2} seconds (including host arm and verification).' -f $steps, $total.Elapsed.TotalSeconds)
+        if (!$Gameplay) {
+            Write-EncounterTimings 'MCP movement' $moveTimings
+            Write-EncounterTimings 'MCP initiative' $nextTimings
+        }
 
         Send-MutationControl $run.DriverChild 'stop' -Close
-        $phase = Wait-EncounterPhase $run 44 22 23 0 'Departing' 30 'writer departure' -DriverExit
-        Assert-MutationRoster $phase.Host[43] 'mvp2e-writer' 1
-        Assert-EncounterClient $phase.Writer[21] 20 $false
-        Assert-MutationReadCount $phase.Host[43] 20 512
-        Assert-MutationCount $phase.Host[43].getZoneCount $phase.Writer[21].getZoneCount 'writer host/client read agreement'
-        Assert-MutationCount $phase.Driver[22].approvals 20 'final MCP approvals'
-        Assert-MutationDigestMatch $previous $phase.Writer[21]
+        $departed = 4 + 2 * $steps
+        $writerCount = $steps + 2
+        $driverCount = $steps + 3
+        $phase = Wait-EncounterPhase $run $departed $writerCount $driverCount 0 'Departing' 30 'writer departure' -DriverExit
+        Assert-MutationRoster $phase.Host[-1] 'mvp2e-writer' 1
+        Assert-EncounterClient $phase.Writer[-1] $steps $false $Gameplay
+        Assert-MutationReadCount $phase.Host[-1] $steps 512
+        Assert-MutationCount $phase.Host[-1].getZoneCount $phase.Writer[-1].getZoneCount 'writer host/client read agreement'
+        Assert-MutationCount $phase.Driver[-1].approvals $steps 'final MCP approvals'
+        Assert-MutationDigestMatch $previous $phase.Writer[-1]
+        if ($Gameplay) { Assert-GameplayHostFrames $phase.Host[-1] $steps }
         Wait-MutationDeparture $run.HostChild ([pscustomobject]@{ Process = $run.WriterProcess }) $run.Port 0
         $run.RetiredPort = $writerPort
         Write-Host 'MCP driver and native writer exited; roster and TCP departure verified.'
 
         Send-MutationControl $run.HostChild 'ADMIT_OBSERVER'
-        $phase = Wait-EncounterPhase $run 45 22 23 0 'Unconnected' 15 'observer admission arm' -DriverExit
-        if ($phase.Host[44].name -cne 'mvp2e-observer') { throw 'Unexpected encounter observer admission arm' }
-        $run.ObserverChild = Start-IsolatedJava $ClientBuild $ObserverStage 'client' 'net.rptools.maptool.headless.IsolatedEncounterClient' @($run.ObserverReport, 'observer') $run.Port
+        $phase = Wait-EncounterPhase $run ($departed + 1) $writerCount $driverCount 0 'Unconnected' 15 'observer admission arm' -DriverExit
+        if ($phase.Host[-1].name -cne 'mvp2e-observer') { throw 'Unexpected encounter observer admission arm' }
+        $run.ObserverChild = Start-IsolatedJava $ClientBuild $ObserverStage 'client' $run.ClientClass @($run.ObserverReport, 'observer') $run.Port
         $observerId = $run.ObserverChild.Process.Id
         Send-MutationControl $run.ObserverChild $gmPassword
         $gmPassword = $null
-        $phase = Wait-EncounterPhase $run 46 22 23 1 'Connecting' 120 'observer readiness' -DriverExit
-        Assert-MutationRoster $phase.Host[45] 'mvp2e-observer' 2
-        Assert-EncounterClient $phase.Observer[0] 20 $true
+        $phase = Wait-EncounterPhase $run ($departed + 2) $writerCount $driverCount 1 'Connecting' 120 'observer readiness' -DriverExit
+        Assert-MutationRoster $phase.Host[-1] 'mvp2e-observer' 2
+        Assert-EncounterClient $phase.Observer[0] $steps $true $Gameplay
         Assert-MutationDigestMatch $previous $phase.Observer[0]
         Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows $hostId $observerId $run.Port) $hostId $observerId $run.Port 'Connected' $run.RetiredPort
         Write-Host 'PASS fresh read-only GM observer confirmed the final canonical zone digest with zero writes.'
 
         Send-MutationControl $run.ObserverChild 'stop' -Close
-        $phase = Wait-EncounterPhase $run 47 22 23 2 'Departing' 30 'observer departure' -DriverExit -ObserverExit
-        Assert-MutationRoster $phase.Host[46] 'mvp2e-observer' 1
-        Assert-EncounterClient $phase.Observer[1] 20 $true
-        Assert-MutationReadCount $phase.Host[46] 1 1
+        $phase = Wait-EncounterPhase $run ($departed + 3) $writerCount $driverCount 2 'Departing' 30 'observer departure' -DriverExit -ObserverExit
+        Assert-MutationRoster $phase.Host[-1] 'mvp2e-observer' 1
+        Assert-EncounterClient $phase.Observer[1] $steps $true $Gameplay
+        Assert-MutationReadCount $phase.Host[-1] 1 1
+        if ($Gameplay) { Assert-GameplayHostFrames $phase.Host[-1] $steps }
         Assert-MutationDigestMatch $previous $phase.Observer[1]
         Wait-MutationDeparture $run.HostChild $run.ObserverChild $run.Port $run.RetiredPort
 
         Send-MutationControl $run.HostChild 'stop' -Close
-        $phase = Wait-EncounterPhase $run 48 22 23 2 '' 45 'host shutdown' -DriverExit -ObserverExit -HostExit
-        $shutdown = $phase.Host[47]
+        $phase = Wait-EncounterPhase $run ($departed + 4) $writerCount $driverCount 2 '' 45 'host shutdown' -DriverExit -ObserverExit -HostExit
+        $shutdown = $phase.Host[-1]
         Assert-MutationDigestMatch $previous $shutdown
         Assert-MutationCount $shutdown.admissionCount 2 'host admissions'
         Assert-MutationCount $shutdown.departureCount 2 'host departures'
-        Assert-MutationCount $shutdown.nextCount 10 'host initiative advances'
-        Assert-MutationCount $shutdown.moveCount 10 'host movements'
-        Write-Host 'PASS host shutdown confirmed 2 admissions, 2 departures, 10 movements, 10 initiative advances and the final digest.'
+        if ($Gameplay) {
+            Assert-GameplayHostFrames $shutdown $steps
+            Write-Host 'PASS host confirmed the veto, effect, reset, prefix and Next across five frames and two departures.'
+        } else {
+            Assert-MutationCount $shutdown.nextCount 10 'host initiative advances'
+            Assert-MutationCount $shutdown.moveCount 10 'host movements'
+            Write-Host 'PASS host shutdown confirmed 2 admissions, 2 departures, 10 movements, 10 initiative advances and the final digest.'
+        }
         $completed = $true
     } finally {
         $gmPassword = $null

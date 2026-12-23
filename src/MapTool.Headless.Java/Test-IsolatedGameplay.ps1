@@ -1,0 +1,337 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Test builds only. Each profile gets a fresh in-memory host, writer and late observer.
+param(
+    [string] $JavaHome,
+    [string] $MapToolApp,
+    [string] $UpstreamSource,
+    [switch] $HostValidation,
+    [ValidateSet('Both', 'Gameplay', 'Datastore')] [string] $Trial = 'Both'
+)
+$ErrorActionPreference = 'Stop'
+$gameplayPaths = @{ JavaHome = $JavaHome; MapToolApp = $MapToolApp; UpstreamSource = $UpstreamSource }
+$gameplayHosting = $HostValidation
+. (Join-Path $PSScriptRoot 'Test-IsolatedEncounter.ps1')
+
+function Assert-GameplayFlag($Value, [bool] $Expected, [string] $Field) {
+    if ($Value -isnot [bool] -or $Value -ne $Expected) { throw "Unexpected evidence for $Field" }
+}
+
+function Assert-GameplayHostFrames($Record, [int] $Step, [switch] $Datastore) {
+    if ($Step -lt 1 -or $Step -gt 4 -or ($Datastore -and $Step -ne 1)) { throw 'Invalid host verification step' }
+    $frames = if ($Datastore) { 1 } else { $Step + 1 }
+    $moves = if ($Datastore) { 0 } else { [Math]::Min(4, $frames) }
+    foreach ($name in @('wireWrites', 'desktopWrites', 'verifiedWrites')) {
+        Assert-MutationCount $Record.$name $frames $name
+    }
+    Assert-MutationCount $Record.dataCount ([int]$Datastore.IsPresent) 'datastore updates'
+    Assert-MutationCount $Record.importCount ([int]$Datastore.IsPresent) 'native datastore imports'
+    Assert-MutationCount $Record.moveCount $moves 'token publications'
+    Assert-MutationCount $Record.nextCount ([int]($Step -eq 4)) 'initiative publications'
+    if ($Record.type -ceq 'clientDeparted') { Assert-GameplayFlag $Record.writesComplete $true 'complete writes at departure' }
+}
+
+function Assert-DatastoreDigest($Record, [bool] $Changed) {
+    Assert-GameplayFlag $Record.dataChanged $Changed 'datastore transition'
+    if ($Record.dataSha256 -isnot [string] -or $Record.dataSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
+        throw 'Missing exact datastore evidence'
+    }
+}
+
+function Assert-DatastoreClient($Server, $Record, [bool] $Observer, [bool] $Changed) {
+    $name = if ($Observer) { 'mvp2e-observer' } else { 'mvp2e-writer' }
+    if ($Record.username -cne $name -or $Record.role -cne 'GM' -or $Record.campaignId -cne 'A0000000000000000000000000000001') {
+        throw 'Unexpected synthetic datastore identity'
+    }
+    Assert-MutationDigestMatch $Server $Record
+    Assert-DatastoreDigest $Server $Changed
+    Assert-DatastoreDigest $Record $Changed
+    if ($Server.dataSha256 -cne $Record.dataSha256) { throw 'Synthetic datastore digests differ' }
+    Assert-MutationReadCount $Record 1 1
+    foreach ($key in @('wireDataVerified', 'nativeDataVerified', 'readVerified')) {
+        Assert-GameplayFlag $Record.$key $true $key
+    }
+    $wrote = !$Observer -and $Changed
+    Assert-MutationCount $Record.dataWrites ([int]$wrote) 'native delegate returns'
+    $progress = $Record.writeEvidence
+    foreach ($key in @('armed', 'notification', 'encoded', 'exactNotification', 'exactBaseline', 'typedEquivalent',
+            'delegateEntered', 'delegateReturned', 'commandReturned', 'scriptReturned', 'completed')) {
+        Assert-GameplayFlag $progress.$key $wrote $key
+    }
+    foreach ($key in @('uncertain', 'localUncertain')) { Assert-GameplayFlag $progress.$key $false $key }
+    if ($progress.failureStage -cne 'none' -or $progress.cleanupStage -cne 'none') { throw 'Datastore lifecycle failure' }
+    if ($Record.type -ceq 'stopped') { Assert-GameplayFlag $Record.clientClosed $true 'native client closure' }
+}
+
+function Format-DatastoreFailure($Record, [string] $Phase) {
+    $details = @(Format-MutationFailure $Record 'client' $Phase)
+    $known = @('credentials', 'native-runtime', 'connection', 'initial-model', 'initial-read', 'await-run', 'script',
+        'authoritative-zone-read', 'watchdog-timeout', 'session-failure', 'closure-verification', 'command-rejected',
+        'native-command-error', 'closed', 'arm',
+        'notification-completion', 'local-verification', 'await-stop', 'final-local-comparison', 'client-cleanup',
+        'notification-order', 'notification-target', 'frame-order', 'frame-notification', 'frame-baseline',
+        'delegate-entry', 'delegate-error', 'delegate-return', 'command-return-order', 'command-skipped',
+        'notification-timeout', 'script-error', 'script-return', 'completion', 'outbound', 'inbound', 'timeout',
+        'receiver-close', 'receiver-close-timeout', 'unexpected-close', 'disconnect-before-close',
+        'runtime-cleanup', 'client-close', 'asset-cleanup', 'none')
+    $evidence = $Record.writeEvidence
+    if ($Record.stage -is [string] -and $Record.stage -cin $known) { $details += "clientStage=$($Record.stage)" }
+    foreach ($field in @('failureStage', 'cleanupStage')) {
+        if ($evidence.$field -is [string] -and $evidence.$field -cin $known) { $details += "$field=$($evidence.$field)" }
+    }
+    foreach ($field in @('armed', 'notification', 'encoded', 'exactNotification', 'exactBaseline', 'typedEquivalent',
+            'delegateEntered', 'delegateReturned', 'commandReturned', 'scriptReturned', 'completed', 'uncertain', 'localUncertain')) {
+        if ($evidence.$field -is [bool]) { $details += "$field=$($evidence.$field)" }
+    }
+    $details -join '. '
+}
+
+function Write-DatastoreDiagnostics([string] $HostReport, [string] $WriterReport, [string] $ObserverReport) {
+    $reports = [ordered]@{ host = $HostReport; writer = $WriterReport; observer = $ObserverReport }
+    foreach ($source in $reports.Keys) {
+        try {
+            $records = @(Read-IsolatedHostReport $reports[$source])
+            if (!$records.Count) { continue }
+            $last = $records[-1]
+            if ($source -ceq 'host') {
+                $release = $records | Where-Object type -ceq 'clientDeparted' | Select-Object -Last 1
+                if ($release) { Write-Host (Format-MutationFailure $release 'host' 'departure reconciliation') }
+                Write-Host (Format-MutationFailure $last 'host' 'final reconciliation')
+            } else {
+                Write-Host "$source evidence"
+                Write-Host (Format-DatastoreFailure $last 'final reconciliation')
+            }
+        } catch { Write-Host "No safe final diagnostic for $source." }
+    }
+}
+
+function Test-GameplaySupervisor {
+    $step = [pscustomobject]@{ type = 'verified'; step = 1; approvals = 1; disposition = 'veto_held'; elapsedMs = 1
+        username = 'mvp2e-writer'; zoneSha256 = 'a' * 64; getZoneCount = 3; movementWrites = 2; initiativeWrites = 0
+        wireWrites = 2; desktopWrites = 2; verifiedWrites = 2; dataCount = 0; importCount = 0; moveCount = 2; nextCount = 0
+        writesComplete = $false }
+    Assert-EncounterClient $step 1 $false $true
+    Assert-EncounterDriverStep $step 1 $true
+    Assert-GameplayHostFrames $step 1
+    Assert-MutationTestReject { Assert-EncounterClient $step 1 $false $false }
+    $step.disposition = 'verified'
+    Assert-MutationTestReject { Assert-EncounterDriverStep $step 1 $true }
+    $step.desktopWrites = 1
+    Assert-MutationTestReject { Assert-GameplayHostFrames $step 1 }
+    $step.type = 'clientDeparted'; $step.writesComplete = $false
+    $step.wireWrites = 1; $step.verifiedWrites = 1; $step.moveCount = 0; $step.dataCount = 1; $step.importCount = 1
+    Assert-MutationTestReject { Assert-GameplayHostFrames $step 1 -Datastore }
+    $step.writesComplete = $true
+    Assert-GameplayHostFrames $step 1 -Datastore
+    $step.importCount = 0
+    Assert-MutationTestReject { Assert-GameplayHostFrames $step 1 -Datastore }
+    $server = [pscustomobject]@{ dataChanged = $true; dataSha256 = 'b' * 64; zoneSha256 = 'a' * 64 }
+    $observer = [pscustomobject]@{
+        type = 'ready'; username = 'mvp2e-observer'; role = 'GM'; campaignId = 'A0000000000000000000000000000001'
+        dataChanged = $true; dataSha256 = 'b' * 64; zoneSha256 = 'a' * 64; getZoneCount = 1; dataWrites = 0
+        wireDataVerified = $true; nativeDataVerified = $true; readVerified = $true
+        writeEvidence = @{ armed = $false; notification = $false; encoded = $false; exactNotification = $false
+            exactBaseline = $false; typedEquivalent = $false; delegateEntered = $false; delegateReturned = $false
+            commandReturned = $false; scriptReturned = $false; completed = $false; failureStage = 'none'; cleanupStage = 'none'
+            uncertain = $false; localUncertain = $false }
+    }
+    Assert-DatastoreClient $server $observer $true $true
+    $observer.dataSha256 = 'c' * 64
+    Assert-MutationTestReject { Assert-DatastoreClient $server $observer $true $true }
+    $observer.dataSha256 = $server.dataSha256
+    $observer.writeEvidence.delegateEntered = $true
+    Assert-MutationTestReject { Assert-DatastoreClient $server $observer $true $true }
+    $observer.writeEvidence.delegateEntered = $false
+    $observer.nativeDataVerified = $false
+    Assert-MutationTestReject { Assert-DatastoreClient $server $observer $true $true }
+    $failure = [pscustomobject]@{ writeEvidence = @{ failureStage = 'frame-baseline'; cleanupStage = 'private'; uncertain = $true } }
+    $diagnostic = Format-DatastoreFailure $failure 'fixture'
+    if ($diagnostic.Contains('private') -or !$diagnostic.Contains('frame-baseline') -or !$diagnostic.Contains('uncertain=True')) {
+        throw 'Datastore diagnostic redaction or failure attribution failed'
+    }
+    Write-Host 'PASS gameplay supervisor checks for held veto, missing effects, imports, incomplete writes and redacted failure evidence.'
+}
+
+function Invoke-IsolatedDatastoreHost($HostBuild, $ClientBuild, $HostStage, $WriterStage, $ObserverStage) {
+    $hostReport = Join-Path $HostStage.Root 'host.jsonl'
+    $writerReport = Join-Path $WriterStage.Root 'writer.jsonl'
+    $observerReport = Join-Path $ObserverStage.Root 'observer.jsonl'
+    $clientClass = 'net.rptools.maptool.headless.IsolatedDatastoreClient'
+    $hostChild = $null; $writerChild = $null; $observerChild = $null
+    $hostId = 0; $writerId = 0; $observerId = 0; $port = 0
+    $complete = $false
+    try {
+        $hostChild = Start-IsolatedJava $HostBuild $HostStage 'host' 'net.rptools.maptool.isolatedhost.IsolatedHost' @($hostReport, 'datastore')
+        $hostId = $hostChild.Process.Id
+        $secret = New-IsolatedPassword
+        Send-MutationControl $hostChild $secret
+        Send-MutationControl $hostChild (New-IsolatedPassword)
+        $phase = Wait-MutationPhase $hostChild $hostReport 1 $null '' 0 $false 0 0 '' 120 'datastore readiness' -Datastore
+        $ready = $phase.Host[0]
+        if (($ready.port -isnot [int] -and $ready.port -isnot [long]) -or $ready.port -lt 1 -or $ready.port -gt 65535 -or
+            $ready.address -cne '127.0.0.1' -or $ready.hostName -cne 'mvp2e-host') { throw 'Unexpected datastore listener' }
+        $port = [int]$ready.port
+        Assert-MutationDigest $ready
+        Assert-DatastoreDigest $ready $false
+        Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows $hostId 0 $port) $hostId 0 $port 'Unconnected'
+
+        Send-MutationControl $hostChild 'ADMIT_WRITER'
+        $phase = Wait-MutationPhase $hostChild $hostReport 2 $null '' 0 $false $port 0 'Unconnected' 15 'writer arm' -Datastore
+        if ($phase.Host[1].name -cne 'mvp2e-writer') { throw 'Unexpected datastore writer admission' }
+        $writerChild = Start-IsolatedJava $ClientBuild $WriterStage 'client' $clientClass @($writerReport, 'writer') $port
+        $writerId = $writerChild.Process.Id
+        Send-MutationControl $writerChild $secret
+        $phase = Wait-MutationPhase $hostChild $hostReport 3 $writerChild $writerReport 1 $false $port 0 'Connecting' 120 'writer readiness' -Datastore
+        Assert-MutationRoster $phase.Host[2] 'mvp2e-writer' 2
+        Assert-DatastoreClient $ready $phase.Client[0] $false $false
+        $rows = @(Get-IsolatedPairTcpRows $hostId $writerId $port)
+        Assert-IsolatedPairTcpState $rows $hostId $writerId $port 'Connected'
+        $retired = ($rows | Where-Object ProcessId -eq $writerId).LocalPort
+        Write-Host 'PASS synthetic datastore baseline, native import and two-GM loopback ownership.'
+
+        Send-MutationControl $hostChild 'DATA'
+        $phase = Wait-MutationPhase $hostChild $hostReport 4 $writerChild $writerReport 1 $false $port 0 'Connected' 15 'data arm' -Datastore
+        Assert-EncounterStep $phase.Host[3] 1
+        if ($phase.Host[3].name -cne 'mvp2e-writer') { throw 'Unexpected armed datastore writer' }
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        Send-MutationControl $writerChild 'RUN'
+        $phase = Wait-MutationPhase $hostChild $hostReport 5 $writerChild $writerReport 2 $false $port 0 'Connected' 50 'data verification' -Datastore
+        $changed = $phase.Host[4]
+        Assert-EncounterStep $changed 1
+        Assert-GameplayHostFrames $changed 1 -Datastore
+        Assert-MutationDigestMatch $ready $changed
+        Assert-DatastoreClient $changed $phase.Client[1] $false $true
+        if ($ready.dataSha256 -ceq $changed.dataSha256) { throw 'Synthetic datastore change missing' }
+        Write-Host "PASS exact notification and frame, native queue return, host receipt and import in $($clock.ElapsedMilliseconds) ms."
+
+        Send-MutationControl $writerChild 'STOP' -Close
+        $phase = Wait-MutationPhase $hostChild $hostReport 6 $writerChild $writerReport 3 $false $port 0 'Departing' 30 'writer departure' -Datastore -ClientExit
+        Assert-MutationRoster $phase.Host[5] 'mvp2e-writer' 1
+        Assert-MutationReadCount $phase.Host[5] 1 1
+        Assert-GameplayHostFrames $phase.Host[5] 1 -Datastore
+        Assert-DatastoreClient $changed $phase.Client[2] $false $true
+        Wait-MutationDeparture $hostChild $writerChild $port 0
+
+        Send-MutationControl $hostChild 'ADMIT_OBSERVER'
+        $phase = Wait-MutationPhase $hostChild $hostReport 7 $null '' 0 $true $port $retired 'Unconnected' 15 'observer arm' -Datastore
+        if ($phase.Host[6].name -cne 'mvp2e-observer') { throw 'Unexpected datastore observer admission' }
+        $observerChild = Start-IsolatedJava $ClientBuild $ObserverStage 'client' $clientClass @($observerReport, 'observer') $port
+        $observerId = $observerChild.Process.Id
+        Send-MutationControl $observerChild $secret
+        $secret = $null
+        $phase = Wait-MutationPhase $hostChild $hostReport 8 $observerChild $observerReport 1 $true $port $retired 'Connecting' 120 'observer readiness' -Datastore
+        Assert-MutationRoster $phase.Host[7] 'mvp2e-observer' 2
+        Assert-DatastoreClient $changed $phase.Client[0] $true $true
+        Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows $hostId $observerId $port) $hostId $observerId $port 'Connected' $retired
+        Send-MutationControl $observerChild 'STOP' -Close
+        $phase = Wait-MutationPhase $hostChild $hostReport 9 $observerChild $observerReport 2 $true $port $retired 'Departing' 30 'observer departure' -Datastore -ClientExit
+        Assert-MutationRoster $phase.Host[8] 'mvp2e-observer' 1
+        Assert-MutationReadCount $phase.Host[8] 1 1
+        Assert-GameplayHostFrames $phase.Host[8] 1 -Datastore
+        Assert-DatastoreClient $changed $phase.Client[1] $true $true
+        Wait-MutationDeparture $hostChild $observerChild $port $retired
+        Write-Host 'PASS fresh observer received and imported the changed value with no writes and no campaign changes.'
+
+        Send-MutationControl $hostChild 'stop' -Close
+        $phase = Wait-MutationPhase $hostChild $hostReport 10 $null '' 0 $true $port $retired '' 45 'shutdown' -Datastore -HostExit
+        $shutdown = $phase.Host[9]
+        Assert-GameplayHostFrames $shutdown 1 -Datastore
+        Assert-MutationCount $shutdown.admissionCount 2 'host admissions'
+        Assert-MutationCount $shutdown.departureCount 2 'host departures'
+        Assert-MutationDigestMatch $ready $shutdown
+        Assert-DatastoreDigest $shutdown $true
+        if ($shutdown.dataSha256 -cne $changed.dataSha256) { throw 'Datastore changed at shutdown' }
+        $complete = $true
+    } finally {
+        $secret = $null
+        if (!$hostId -and $HostStage.ActiveProcess) { $hostId = $HostStage.ActiveProcess.Id }
+        if (!$writerId -and $WriterStage.ActiveProcess) { $writerId = $WriterStage.ActiveProcess.Id }
+        if (!$observerId -and $ObserverStage.ActiveProcess) { $observerId = $ObserverStage.ActiveProcess.Id }
+        # A failure can close the socket before the client finishes writing its primary
+        # and cleanup stages. End the control stream without issuing any further grants.
+        if (!$complete) {
+            foreach ($child in @($observerChild, $writerChild)) {
+                if ($child -and !$child.Process.HasExited) {
+                    try { $child.Process.StandardInput.Close() } catch { }
+                    try { $null = $child.Process.WaitForExit(15000) } catch { }
+                }
+            }
+        }
+        try { Close-IsolatedPassiveChild $ObserverStage $observerChild }
+        finally {
+            try { Close-IsolatedPassiveChild $WriterStage $writerChild }
+            finally {
+                try { Close-IsolatedPassiveChild $HostStage $hostChild }
+                finally { if (!$complete) { Write-DatastoreDiagnostics $hostReport $writerReport $observerReport } }
+            }
+        }
+        if ($hostId -or $writerId -or $observerId) {
+            Wait-IsolatedPassiveTcpClosure $hostId $writerId $port
+            if ($observerId) { Wait-IsolatedPassiveTcpClosure $hostId $observerId $port }
+            Write-Host 'Datastore JVMs exited and Windows TCP inspection confirmed no live sockets or listener.'
+        }
+    }
+}
+
+function Test-IsolatedGameplayOffline($HostBuild, $ClientBuild, [string] $TemporaryDirectory) {
+    Test-MutationSupervisor
+    Test-EncounterSupervisor
+    Test-GameplaySupervisor
+    Invoke-IsolatedMutationOfflineTest $HostBuild 'offline' 'net.rptools.maptool.isolatedhost.IsolatedHost$PolicyTests' 'Isolated mutation host policy tests passed' $TemporaryDirectory
+    Invoke-IsolatedMutationOfflineTest $ClientBuild 'rehearsal' 'net.rptools.maptool.headless.GameplayFixtureTests' 'PASS synthetic gameplay frame and history assertions' $TemporaryDirectory
+    Invoke-IsolatedMutationOfflineTest $ClientBuild 'rehearsal' 'net.rptools.maptool.headless.DatastoreWriteEvidenceTests' 'PASS isolated datastore evidence' $TemporaryDirectory
+    Invoke-IsolatedMutationOfflineTest $ClientBuild 'client' 'net.rptools.maptool.headless.IsolatedGameplayTransportTests' 'PASS synthetic gameplay transport restrictions' $TemporaryDirectory
+    foreach ($case in @('success', 'script-success', 'wrong-target', 'reordered', 'duplicate', 'observer', 'unarmed', 'raw-frame', 'mismatched-frame', 'delegate-error')) {
+        Invoke-IsolatedMutationOfflineTest $ClientBuild 'client' 'net.rptools.maptool.headless.IsolatedDatastoreTransportTests' "PASS isolated datastore transport $case" $TemporaryDirectory @($case)
+    }
+    & (Join-Path $PSScriptRoot 'OfflineGameplayTests.ps1') -JavaExe $ClientBuild.JavaExe -ClassPath $ClientBuild.ClassPath -IsolatedBoundaryOnly
+}
+
+function Invoke-IsolatedGameplayTrial($HostBuild, $ClientBuild, [string] $TemporaryDirectory, [string] $Dotnet, [string] $DriverDll,
+    [ValidateSet('Gameplay', 'Datastore')] [string] $Profile) {
+    $hostStage = $null; $writerStage = $null; $observerStage = $null
+    try {
+        $hostStage = New-IsolatedEmptyStage $TemporaryDirectory
+        $writerStage = New-IsolatedEmptyStage $TemporaryDirectory
+        $writerStage | Add-Member -NotePropertyName RetainForCleanup -NotePropertyValue $false
+        $observerStage = New-IsolatedEmptyStage $TemporaryDirectory
+        if ($Profile -eq 'Gameplay') {
+            Invoke-IsolatedEncounterHost $HostBuild $ClientBuild $hostStage $writerStage $observerStage $Dotnet $DriverDll -Gameplay
+        } else {
+            Invoke-IsolatedDatastoreHost $HostBuild $ClientBuild $hostStage $writerStage $observerStage
+        }
+    } finally {
+        try { Remove-MutationStage $observerStage }
+        finally {
+            try {
+                if ($writerStage -and $writerStage.RetainForCleanup) { throw 'Writer cleanup unconfirmed. Isolated stage retained.' }
+                Remove-MutationStage $writerStage
+            }
+            finally { Remove-MutationStage $hostStage }
+        }
+    }
+    Write-Host "PASS $Profile run files removed."
+}
+
+if ($MyInvocation.InvocationName -eq '.') { return }
+if (@($gameplayPaths.Values | Where-Object { ![string]::IsNullOrWhiteSpace($_) }).Count -ne 3) {
+    throw 'All three pinned native build paths are required'
+}
+$builder = Join-Path $PSScriptRoot 'Build-IsolatedHost.ps1'
+$hostBuild = & $builder @gameplayPaths -Mutation
+$clientBuild = & $builder @gameplayPaths -Mutation -Rehearsal
+$temporary = [IO.Path]::GetTempPath()
+Test-IsolatedGameplayOffline $hostBuild $clientBuild $temporary
+$dotnet = (Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source
+$driverRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../tests/MapTool.IsolatedEncounter')).Path
+& $dotnet build (Join-Path $driverRoot 'MapTool.IsolatedEncounter.csproj') -c Release --no-restore -m:1
+if ($LASTEXITCODE -ne 0) { throw 'Isolated gameplay driver compilation failed' }
+if (!$gameplayHosting) {
+    Write-Host 'Offline synthetic checks complete. Isolated hosting requires -HostValidation.'
+    return
+}
+$driverDll = (Resolve-Path -LiteralPath (Join-Path $driverRoot 'bin/Release/net10.0/MapTool.IsolatedEncounter.dll')).Path
+foreach ($profile in @('Gameplay', 'Datastore')) {
+    if ($Trial -eq 'Both' -or $Trial -eq $profile) {
+        Invoke-IsolatedGameplayTrial $hostBuild $clientBuild $temporary $dotnet $driverDll $profile
+    }
+}

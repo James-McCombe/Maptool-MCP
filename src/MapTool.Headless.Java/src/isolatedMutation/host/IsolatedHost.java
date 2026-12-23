@@ -27,11 +27,14 @@ import net.rptools.clientserver.simple.connection.Connection;
 import net.rptools.maptool.client.AppPreferences;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.client.walker.WalkerMetric;
+import net.rptools.maptool.headless.DatastoreFixture;
 import net.rptools.maptool.headless.EncounterFixture;
+import net.rptools.maptool.headless.GameplayFixture;
 import net.rptools.maptool.headless.IsolatedNetworkGuard;
 import net.rptools.maptool.headless.IsolatedPreferencesFactory;
 import net.rptools.maptool.headless.VanillaFixture;
 import net.rptools.maptool.model.gamedata.DataStoreManager;
+import net.rptools.maptool.model.gamedata.GameDataImporter;
 import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
 import net.rptools.maptool.model.player.LocalPlayer;
 import net.rptools.maptool.model.player.Player;
@@ -70,6 +73,7 @@ public final class IsolatedHost {
     private static final AtomicInteger reads = new AtomicInteger();
     private static final AtomicInteger acceptedWrites = new AtomicInteger();
     private static final AtomicInteger desktopWrites = new AtomicInteger();
+    private static final AtomicInteger importedWrites = new AtomicInteger();
     private static final AtomicInteger admissions = new AtomicInteger();
     private static final AtomicInteger departures = new AtomicInteger();
     private static volatile boolean ready, stopping, armed, authenticated, admitted, departed;
@@ -78,12 +82,13 @@ public final class IsolatedHost {
     private static volatile String sessionName = WRITER;
     private static volatile Connection connection;
     private static volatile String stage = "startup";
+    private static volatile String modelCheck;
     private static Path report;
     private static boolean reportCreated;
-    private static boolean encounter;
+    private static boolean encounter, gameplay, datastore;
     private static String gmPassword, playerPassword;
     private static CampaignDto campaignBaseline;
-    private static ZoneDto originalZone, finalZone;
+    private static ZoneDto originalZone, finalZone, desktopBaseline;
     private static List<ZoneDto> expectedZones;
     private static List<Message> expectedFrames;
     private static Message readFrame;
@@ -94,10 +99,13 @@ public final class IsolatedHost {
 
     public static void main(String[] args) {
         try {
-            if (args.length != 1 && !(args.length == 2 && "encounter".equals(args[1]))) {
+            if (args.length != 1 && !(args.length == 2
+                    && List.of("encounter", "gameplay", "datastore").contains(args[1]))) {
                 throw new IllegalArgumentException("Invalid host arguments");
             }
-            encounter = args.length == 2;
+            encounter = args.length == 2 && "encounter".equals(args[1]);
+            gameplay = args.length == 2 && "gameplay".equals(args[1]);
+            datastore = args.length == 2 && "datastore".equals(args[1]);
             IsolatedNetworkGuard.requireMode("host");
             if (!IsolatedPreferencesFactory.isActive() || java.awt.GraphicsEnvironment.isHeadless()) {
                 throw new IllegalStateException("Isolated graphical runtime required");
@@ -138,11 +146,13 @@ public final class IsolatedHost {
 
     private static void startSynthetic() {
         try {
+            stage = "synthetic-source-baseline";
             var source = edt(() -> {
                 VanillaFixture.installImage();
                 var campaign = encounter ? EncounterFixture.createCampaign() : VanillaFixture.createCampaign();
                 var expected = campaign.toDto();
                 assertBaseline(VanillaFixture.zone(campaign));
+                stage = "synthetic-start-server";
                 MapTool.disconnect();
                 MapTool.stopServer();
                 var config = new ServerConfig(HOST, gmPassword, playerPassword, 0, "", "127.0.0.1", false, false);
@@ -150,27 +160,34 @@ public final class IsolatedHost {
                 var player = new LocalPlayer(HOST, Player.Role.GM, gmPassword);
                 var policy = new ServerPolicy();
                 policy.setUsingAstarPathfinding(true);
-                if (encounter) policy.setMovementMetric(WalkerMetric.NO_DIAGONALS);
+                if (encounter || gameplay) policy.setMovementMetric(WalkerMetric.NO_DIAGONALS);
                 // Null announcement ID, ephemeral loopback socket, no registration, WebRTC or UPnP.
                 MapTool.startServer(null, config, false, policy, campaign, database, player);
                 return expected;
             });
+            stage = "synthetic-server-baseline";
             var authoritative = edt(() -> MapTool.getServer().getCampaign().toDto());
             require(authoritative.getZonesCount() == 1, "Unexpected server zone count");
             originalZone = authoritative.getZones(0);
             // Stock Campaign copies generate new token exposed-area IDs. Validate the
             // resulting complete zone against the independent synthetic fixture here.
             assertBaseline(originalZone);
-            if (encounter) {
+            stage = "synthetic-expected-frames";
+            if (encounter || gameplay) {
                 var zones = new ArrayList<ZoneDto>();
                 var frames = new ArrayList<Message>();
                 zones.add(originalZone);
                 for (int step = 1; step <= operationCount(); step++) {
-                    zones.add(EncounterFixture.expectedZone(originalZone, step));
-                    frames.add(EncounterFixture.envelope(originalZone, step));
+                    zones.add(encounter ? EncounterFixture.expectedZone(originalZone, step)
+                            : GameplayFixture.expectedZone(originalZone, step));
+                    frames.add(encounter ? EncounterFixture.envelope(originalZone, step)
+                            : GameplayFixture.envelope(originalZone, step));
                 }
                 expectedZones = List.copyOf(zones);
                 expectedFrames = List.copyOf(frames);
+            } else if (datastore) {
+                expectedZones = List.of(originalZone, originalZone);
+                expectedFrames = List.of(DatastoreFixture.update());
             } else {
                 expectedZones = List.of(originalZone, VanillaFixture.expectedNext(originalZone),
                         VanillaFixture.expectedMoved(originalZone));
@@ -181,9 +198,28 @@ public final class IsolatedHost {
             readFrame = Message.newBuilder().setGetZoneMsg(GetZoneMsg.newBuilder()
                     .setZoneGuid(VanillaFixture.MAP_ID)).build();
             campaignBaseline = source;
+            if (gameplay || datastore) {
+                stage = "synthetic-desktop-baseline";
+                desktopBaseline = expectedDesktopBaseline();
+                VanillaFixture.assertZone(desktopBaseline, edt(() -> VanillaFixture.zone(MapTool.getCampaign())));
+            }
+            stage = "synthetic-datastore-baseline";
+            if (datastore) {
+                // Seed the disposable store directly through the same passive native importer
+                // used for remote updates. This must never generate a host outgoing frame.
+                edt(() -> {
+                    new GameDataImporter(new DataStoreManager().getDefaultDataStoreForRemoteUpdate())
+                            .importData(DatastoreFixture.data(false));
+                    return null;
+                });
+            }
             dataBaseline = new DataStoreManager().toDto().get(5, TimeUnit.SECONDS);
+            if (datastore) DatastoreFixture.assertData(dataBaseline, false);
+            stage = "synthetic-policy-baseline";
             policyBaseline = edt(() -> MapTool.getServer().getPolicy().toDto());
+            stage = "synthetic-settle";
             var settled = settle(originalZone, false, 0);
+            stage = "synthetic-server-ready";
             int port = edt(() -> {
                 var server = MapTool.getServer();
                 require(MapTool.isHostingServer() && server.getState() == MapToolServer.State.Started
@@ -196,6 +232,7 @@ public final class IsolatedHost {
             event.addProperty("address", "127.0.0.1");
             event.addProperty("port", port);
             event.addProperty("hostName", HOST);
+            if (gameplay || datastore) writeCounts(event);
             write(event);
         } catch (Throwable error) {
             abort("synthetic startup failed", error);
@@ -241,9 +278,11 @@ public final class IsolatedHost {
     public static void requireObserverSuccess(Player player, ConnectionSuccessfulMsg message) {
         try {
             require(validIdentity(handshakeFrames.get(), authenticated, sessionName, player.getName(), player.isGM())
-                    && message.hasGameDataDto() && dataBaseline.equals(message.getGameDataDto())
+                    && message.hasGameDataDto()
                     && message.hasServerPolicyDto() && policyBaseline.equals(message.getServerPolicyDto())
                     && message.getAddOnLibraryListDto().getLibrariesCount() == 0, "Unexpected GM handshake model");
+            if (datastore) DatastoreFixture.assertData(message.getGameDataDto(), sessionNumber == 1);
+            else require(dataBaseline.equals(message.getGameDataDto()), "Unexpected GM handshake datastore");
             authenticated = true;
         } catch (Exception error) {
             abort("remote authentication rejected", error);
@@ -287,14 +326,22 @@ public final class IsolatedHost {
         if (outgoing != connection) abort("unexpected remote release");
         try {
             require(admitted && !departed && !outgoing.isAlive() && player != null && player.isGM()
-                    && sessionName.equals(player.getName()) && verifiedOperations == operationCount() && reads.get() > 0,
-                    "Incomplete authorized remote session");
+                    && sessionName.equals(player.getName()), "Unexpected remote departure");
+            if (!gameplay && !datastore) {
+                require(verifiedOperations == operationCount() && reads.get() > 0,
+                        "Incomplete authorized remote session");
+            }
             awaitRoster(false);
             var event = named("clientDeparted");
             event.addProperty("rosterCount", 1);
             event.addProperty("getZoneCount", reads.get());
-            departed = true;
+            if (gameplay || datastore) {
+                event.addProperty("writesComplete", completeWrites());
+                writeCounts(event);
+            }
             departures.incrementAndGet();
+            departed = true;
+            // The supervisor may issue its next command as soon as it sees this record.
             write(event);
         } catch (Throwable error) {
             abort("remote departure rejected", error);
@@ -311,12 +358,13 @@ public final class IsolatedHost {
         if (matchesHeartbeat(sessionName, bytes, message)) return;
         if (matches(readFrame, bytes, message) && reads.incrementAndGet() <= (sessionNumber == 0 ? (encounter ? 512 : 128) : 8)) return;
         int count = acceptedWrites.get();
-        if (permittedWrite(sessionNumber, armedOperation, count, expectedFrames, bytes, message)
+        if (permittedArmedWrite(sessionNumber, verifiedOperations, armedOperation, count, expectedFrames, bytes, message)
                 && acceptedWrites.compareAndSet(count, count + 1)) return;
         abort("remote protocol frame rejected");
     }
 
     public static void requireHostOutgoing(byte[] bytes, Message message) {
+        if (datastore && message.hasUpdateDataMsg()) abort("unexpected native host outgoing message");
         if (ready && !matchesHeartbeat("local-client", bytes, message)) abort("unexpected native host outgoing message");
     }
 
@@ -333,8 +381,9 @@ public final class IsolatedHost {
                     && rosterLeaves.compareAndSet(0, 1)) return;
         }
         int received = desktopWrites.get();
-        if (sessionNumber == 0 && received < operationCount() && armedOperation == received + 1
-                && acceptedWrites.get() == received + 1 && message.equals(expectedFrames.get(received))
+        if (sessionNumber == 0 && received < operationCount() && received >= verifiedOperations
+                && received < armedOperation && acceptedWrites.get() >= received + 1
+                && acceptedWrites.get() <= armedOperation && message.equals(expectedFrames.get(received))
                 && desktopWrites.compareAndSet(received, received + 1)) return;
         abort("unexpected native host incoming message");
     }
@@ -349,6 +398,13 @@ public final class IsolatedHost {
                 && matches(frames.get(sent), bytes, message);
     }
 
+    private static boolean permittedArmedWrite(int session, int verified, int armed, int sent, List<Message> frames,
+                                               byte[] bytes, Message message) {
+        // A fixed synthetic move may have two separately identified native frames. Only the
+        // next exact frame in that pre-approved group is allowed; subsequent approvals remain closed.
+        return verified <= sent && sent < armed && permittedWrite(session, sent + 1, sent, frames, bytes, message);
+    }
+
     private static boolean matchesHeartbeat(String name, byte[] bytes, Message actual) {
         return matches(Message.newBuilder().setHeartbeatMsg(HeartbeatMsg.newBuilder().setData(name)).build(),
                 bytes, actual);
@@ -358,11 +414,12 @@ public final class IsolatedHost {
         try {
             require("ADMIT_WRITER".equals(input.readLine()) && ready && !armed, "Unexpected writer admission request");
             arm(originalZone);
-            for (int step = 1; step <= operationCount(); step++) {
-                String name = expectedFrames.get(step - 1).hasPutTokenMsg() ? "move" : "next";
+            for (int step = 1; step <= approvalCount(); step++) {
+                int lastFrame = gameplay ? step + 1 : step;
+                String name = operationName(step);
                 require(name.toUpperCase(java.util.Locale.ROOT).equals(input.readLine()) && activeWriter(),
                         "Unexpected operation authorization");
-                verifyOperation(step, name, expectedZones.get(step - 1), expectedZones.get(step));
+                verifyOperation(step, lastFrame, name);
             }
             require("ADMIT_OBSERVER".equals(input.readLine()), "Unexpected fresh observer request");
             requireCompleteSession();
@@ -409,36 +466,47 @@ public final class IsolatedHost {
                 && connection.isAlive() && sessionNumber == 0;
     }
 
-    private static void verifyOperation(int number, String name, ZoneDto before, ZoneDto after) throws Exception {
+    private static void verifyOperation(int step, int lastFrame, String name) throws Exception {
         stage = name;
-        settle(before, true, number - 1);
-        require(armedOperation == 0 && verifiedOperations == number - 1, "Unexpected operation stage");
-        armedOperation = number;
+        int before = gameplay && step == 1 ? 0 : lastFrame - 1;
+        settle(expectedZones.get(before), true, before);
+        require(armedOperation == 0 && verifiedOperations == before, "Unexpected operation stage");
+        armedOperation = lastFrame;
         var armedEvent = named(name + "Armed");
-        if (encounter) armedEvent.addProperty("step", number);
+        if (encounter || gameplay || datastore) armedEvent.addProperty("step", step);
         write(armedEvent);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
-        while (System.nanoTime() < deadline && (acceptedWrites.get() < number || desktopWrites.get() < number)) {
-            require(activeWriter(), "Writer departed during operation");
+        while (System.nanoTime() < deadline && (acceptedWrites.get() < lastFrame || desktopWrites.get() < lastFrame
+                || (datastore && importedWrites.get() < lastFrame))) {
+            // For the new profiles, distinguish socket departure from incomplete writes. A
+            // release in flight can finish its independent roster observation and record first.
+            require(activeWriter() || ((gameplay || datastore) && !departed && connection != null
+                    && !connection.isAlive()), "Writer departed during operation");
             Thread.sleep(25);
         }
-        require(acceptedWrites.get() == number && desktopWrites.get() == number, "Native write did not arrive");
+        require(acceptedWrites.get() == lastFrame && desktopWrites.get() == lastFrame
+                && (!datastore || importedWrites.get() == lastFrame), "Native write did not arrive");
         // Native receipt is not application evidence. Verify the authoritative server
         // DTO after its queued EDT work and take repeated independent observations.
-        var settled = settle(after, true, number);
+        var settled = settle(expectedZones.get(lastFrame), true, lastFrame);
         armedOperation = 0;
-        verifiedOperations = number;
+        verifiedOperations = lastFrame;
         var verifiedEvent = evidence(name + "Verified", settled);
-        if (encounter) verifiedEvent.addProperty("step", number);
+        if (encounter || gameplay || datastore) verifiedEvent.addProperty("step", step);
+        if (gameplay || datastore) writeCounts(verifiedEvent);
         write(verifiedEvent);
+    }
+
+    private static boolean completeWrites() {
+        return acceptedWrites.get() == operationCount() && desktopWrites.get() == operationCount()
+                && verifiedOperations == operationCount() && armedOperation == 0
+                && (!datastore || importedWrites.get() == operationCount());
     }
 
     private static void requireCompleteSession() {
         require(armed && authenticated && admitted && departed && connection != null && !connection.isAlive()
                 && handshakeFrames.get() == 2 && rosterJoins.get() == 1 && rosterLeaves.get() == 1
-                && reads.get() > 0 && acceptedWrites.get() == operationCount()
-                && desktopWrites.get() == operationCount() && verifiedOperations == operationCount()
-                && armedOperation == 0, "Incomplete remote session");
+                && reads.get() > 0 && completeWrites(), "Incomplete remote session");
     }
 
     private static void awaitRoster(boolean withRemote) throws Exception {
@@ -473,32 +541,96 @@ public final class IsolatedHost {
     }
 
     private static int operationCount() {
+        if (gameplay) return 5;
+        if (datastore) return 1;
         return encounter ? EncounterFixture.OPERATION_COUNT : 2;
+    }
+
+    private static int approvalCount() {
+        return gameplay ? 4 : operationCount();
+    }
+
+    private static String operationName(int step) {
+        if (gameplay) return List.of("move", "reset", "prefix", "next").get(step - 1);
+        if (datastore) return "data";
+        return expectedFrames.get(step - 1).hasPutTokenMsg() ? "move" : "next";
     }
 
     private static void writeCounts(JsonObject event) {
         int accepted = acceptedWrites.get();
-        event.addProperty("nextCount", encounter ? accepted / 2 : Math.min(accepted, 1));
-        event.addProperty("moveCount", encounter ? (accepted + 1) / 2 : Math.max(accepted - 1, 0));
+        if (gameplay || datastore) {
+            event.addProperty("nextCount", gameplay && accepted == 5 ? 1 : 0);
+            event.addProperty("moveCount", gameplay ? Math.min(accepted, 4) : 0);
+            event.addProperty("dataCount", datastore ? accepted : 0);
+            event.addProperty("importCount", importedWrites.get());
+            event.addProperty("wireWrites", accepted);
+            event.addProperty("desktopWrites", desktopWrites.get());
+            event.addProperty("verifiedWrites", verifiedOperations);
+        } else {
+            event.addProperty("nextCount", encounter ? accepted / 2 : Math.min(accepted, 1));
+            event.addProperty("moveCount", encounter ? (accepted + 1) / 2 : Math.max(accepted - 1, 0));
+        }
     }
 
     private static ZoneDto settle(ZoneDto expected, boolean withRemote, int writes) throws Exception {
         ZoneDto last = null;
         // Repeated bounded EDT observations also detect delayed local work and unrelated changes.
-        for (int i = 0; i < (encounter ? 2 : 6); i++) {
+        for (int i = 0; i < (encounter || gameplay ? 2 : 6); i++) {
             Thread.sleep(250);
             var data = new DataStoreManager().toDto().get(5, TimeUnit.SECONDS);
-            require(dataBaseline.equals(data), "Unexpected native datastore changes");
+            if (datastore) DatastoreFixture.assertData(data, writes == 1);
+            else require(dataBaseline.equals(data), "Unexpected native datastore changes");
             last = edt(() -> {
                 require(rosterMatches(withRemote) && acceptedWrites.get() == writes && desktopWrites.get() == writes,
                         "Unexpected roster or write count");
                 require(policyBaseline.equals(MapTool.getServer().getPolicy().toDto()), "Unexpected server policy changes");
                 var campaign = MapTool.getServer().getCampaign().toDto();
+                modelCheck = "server-campaign";
                 assertCampaign(campaign, expected);
+                if (gameplay || datastore) {
+                    modelCheck = "desktop-campaign";
+                    assertDesktop(expected, writes);
+                }
+                modelCheck = null;
                 return campaign.getZones(0);
             });
         }
         return last;
+    }
+
+    private static void assertDesktop(ZoneDto serverExpected, int writes) {
+        assertCampaign(MapTool.getCampaign().toDto(), expectedDesktopZone(serverExpected, desktopBaseline, writes, datastore));
+    }
+
+    private static ZoneDto expectedDesktopBaseline() {
+        var source = VanillaFixture.initialZone();
+        var baseline = source.toBuilder();
+        // Pinned Zone(Zone, true) calls getExposedAreaMetaData on the original
+        // for each token before copying it. The getter creates empty history in
+        // the source, while exposeArea ignores it in the server copy. Expect
+        // exactly these fixture-defined keys and the native empty area encoding.
+        for (var token : source.getTokensList()) {
+            baseline.putExposedAreaMeta(token.getExposedAreaGuid(), source.getExposedArea());
+        }
+        return baseline.build();
+    }
+
+    private static ZoneDto expectedDesktopZone(ZoneDto serverExpected, ZoneDto desktopBaseline,
+                                               int writes, boolean datastore) {
+        // The desktop retains the pre-copy campaign at startup. Unpublished tokens keep
+        // their original exposure GUIDs. Published token DTOs are received intact by both
+        // native models, so the desktop must adopt their authoritative wire identities.
+        // Zone.putToken does not replace or prune the separate exposure history map.
+        var expected = serverExpected.toBuilder().clearExposedAreaMeta()
+                .putAllExposedAreaMeta(desktopBaseline.getExposedAreaMetaMap());
+        for (int i = 0; i < expected.getTokensCount(); i++) {
+            var token = expected.getTokens(i);
+            if (datastore || writes == 0 || !VanillaFixture.FIRST_ID.equals(token.getId())) {
+                expected.setTokens(i, token.toBuilder().setExposedAreaGuid(
+                        VanillaFixture.token(desktopBaseline, token.getId()).getExposedAreaGuid()));
+            }
+        }
+        return expected.build();
     }
 
     private static <T> T edt(Callable<T> work) throws Exception {
@@ -519,7 +651,17 @@ public final class IsolatedHost {
         abort("unexpected peer function execution");
     }
     public static void blockedGameplay() { abort("unexpected gameplay callback"); }
-    public static void hostDataImported(UpdateDataMsg message) { abort("unexpected data import"); }
+    public static void hostDataImported(UpdateDataMsg message) {
+        try {
+            require(datastore && activeWriter() && armedOperation == 1 && acceptedWrites.get() == 1
+                    && desktopWrites.get() == 1 && importedWrites.get() == 0
+                    && DatastoreFixture.update().getUpdateDataMsg().equals(message), "Unexpected data import");
+            DatastoreFixture.assertData(new DataStoreManager().toDto().get(5, TimeUnit.SECONDS), true);
+            require(importedWrites.compareAndSet(0, 1), "Repeated data import");
+        } catch (Exception error) {
+            abort("unexpected data import", error);
+        }
+    }
     public static void hostMessageFailed(Exception error) { abort("native desktop message failed", error); }
     public static void applicationMessage(String key, Throwable cause) { abort("unexpected application message", cause); }
 
@@ -542,6 +684,11 @@ public final class IsolatedHost {
     private static JsonObject evidence(String type, ZoneDto zone) throws Exception {
         var event = event(type);
         event.addProperty("zoneSha256", VanillaFixture.zoneSha256(zone));
+        if (datastore) {
+            boolean changed = importedWrites.get() == 1;
+            event.addProperty("dataChanged", changed);
+            event.addProperty("dataSha256", DatastoreFixture.digest(changed));
+        }
         return event;
     }
 
@@ -560,6 +707,7 @@ public final class IsolatedHost {
         if (failed.compareAndSet(false, true)) {
             var event = event("failure");
             event.addProperty("stage", stage);
+            if (modelCheck != null) event.addProperty("modelCheck", modelCheck);
             event.addProperty("reason", reason);
             event.addProperty("admissionCount", admissions.get());
             event.addProperty("departureCount", departures.get());
@@ -568,6 +716,8 @@ public final class IsolatedHost {
                 Throwable cause = error;
                 for (int i = 0; i < 5 && cause.getCause() != null; i++) cause = cause.getCause();
                 event.addProperty("errorType", cause.getClass().getName());
+                var fields = fixtureFieldPaths(cause);
+                if (fields != null) event.addProperty("fieldPaths", fields);
                 var frames = new java.util.StringJoiner(" ");
                 for (var frame : cause.getStackTrace()) {
                     if (frames.length() > 550) break;
@@ -579,6 +729,25 @@ public final class IsolatedHost {
             System.err.println("Isolated mutation host stopped: " + reason);
         }
         Runtime.getRuntime().halt(1);
+    }
+
+    // Only the known fixture comparator may supply field-path diagnostics. The
+    // complete exception message and all protobuf values remain private.
+    private static String fixtureFieldPaths(Throwable cause) {
+        var frames = cause.getStackTrace();
+        if (frames.length == 0 || !VanillaFixture.class.getName().equals(frames[0].getClassName())
+                || !"assertMessage".equals(frames[0].getMethodName())) return null;
+        String message = cause.getMessage();
+        if (message == null) return null;
+        int start = message.lastIndexOf(" (fields: ");
+        if (start < 0 || !message.endsWith(")")) return null;
+        String paths = message.substring(start + " (fields: ".length(), message.length() - 1);
+        var individual = paths.split(", ", -1);
+        if (individual.length > 8 || paths.length() > 512) return null;
+        for (var path : individual) {
+            if (!path.matches("[a-z][a-z0-9_]*(?:\\[[0-9]+\\])?(?:\\.[a-z][a-z0-9_]*(?:\\[[0-9]+\\])?)*")) return null;
+        }
+        return paths;
     }
 
     /** Exercise the same pure wire predicates used by the host before native dispatch. */
@@ -626,7 +795,111 @@ public final class IsolatedHost {
             require(matches(read, read.toByteArray(), read), "Canonical zone read rejected");
             require(!matches(read, readWrongMap.toByteArray(), readWrongMap), "Wrong read target accepted");
             encounterPolicyTests();
+            gameplayPolicyTests();
+            datastorePolicyTests();
+            desktopBaselineTests();
             System.out.println("Isolated mutation host policy tests passed");
+        }
+
+        private static void desktopBaselineTests() {
+            var initial = VanillaFixture.initialZone();
+            var desktop = expectedDesktopBaseline();
+            String first = VanillaFixture.token(initial, VanillaFixture.FIRST_ID).getExposedAreaGuid();
+            String second = VanillaFixture.token(initial, VanillaFixture.SECOND_ID).getExposedAreaGuid();
+            String extra = "A0000000000000000000000000000099";
+            var empty = initial.getExposedArea();
+            require(empty.equals(net.rptools.maptool.server.Mapper.map(new java.awt.geom.Area())),
+                    "Unexpected native empty exposure history encoding");
+            require(desktop.getExposedAreaMetaMap().equals(java.util.Map.of(first, empty, second, empty)),
+                    "Unexpected desktop source history oracle");
+            VanillaFixture.assertZone(initial, desktop.toBuilder().clearExposedAreaMeta().build());
+            var nonempty = net.rptools.maptool.server.Mapper.map(
+                    new java.awt.geom.Area(new java.awt.Rectangle(0, 0, 10, 10)));
+            for (var altered : List.of(
+                    desktop.toBuilder().clearExposedAreaMeta().putExposedAreaMeta(first, empty).build(),
+                    desktop.toBuilder().clearExposedAreaMeta().putExposedAreaMeta(first, empty).putExposedAreaMeta(extra, empty).build(),
+                    desktop.toBuilder().putExposedAreaMeta(extra, empty).build(),
+                    desktop.toBuilder().putExposedAreaMeta(first, nonempty).build())) {
+                boolean rejected = false;
+                try { VanillaFixture.assertZone(desktop, altered); }
+                catch (IllegalStateException difference) { rejected = true; }
+                require(rejected, "Unexpected desktop exposure history accepted");
+            }
+            String hostedFirst = "A0000000000000000000000000000098";
+            String hostedSecond = "A0000000000000000000000000000097";
+            var hosted = initial.toBuilder().setTokens(0, initial.getTokens(0).toBuilder().setExposedAreaGuid(hostedFirst))
+                    .setTokens(1, initial.getTokens(1).toBuilder().setExposedAreaGuid(hostedSecond)).build();
+            VanillaFixture.assertBaseline(hosted);
+            for (int writes = 0; writes <= 5; writes++) {
+                var server = GameplayFixture.expectedZone(hosted, writes);
+                var expected = expectedDesktopZone(server, desktop, writes, false);
+                require(server.getExposedAreaMetaCount() == 0 && expected.getExposedAreaMetaMap().equals(desktop.getExposedAreaMetaMap()),
+                        "Native server and desktop histories were not kept distinct");
+                require(VanillaFixture.token(expected, VanillaFixture.FIRST_ID).getExposedAreaGuid()
+                        .equals(writes == 0 ? first : hostedFirst), "Desktop actor exposure identity incorrect");
+                require(VanillaFixture.token(expected, VanillaFixture.SECOND_ID).getExposedAreaGuid().equals(second),
+                        "Unpublished desktop token exposure identity changed");
+                var compare = expected.toBuilder().clearExposedAreaMeta();
+                for (int i = 0; i < compare.getTokensCount(); i++) {
+                    var token = compare.getTokens(i);
+                    compare.setTokens(i, token.toBuilder().setExposedAreaGuid(
+                            VanillaFixture.token(server, token.getId()).getExposedAreaGuid()));
+                }
+                VanillaFixture.assertZone(server, compare.build());
+            }
+            VanillaFixture.assertZone(desktop, expectedDesktopZone(hosted, desktop, 1, true));
+        }
+
+        private static void gameplayPolicyTests() {
+            var baseline = VanillaFixture.initialZone();
+            var frames = new ArrayList<Message>();
+            for (int frame = 1; frame <= 5; frame++) frames.add(GameplayFixture.envelope(baseline, frame));
+            int verified = 0;
+            for (int last : List.of(2, 3, 4, 5)) {
+                for (int sent = verified; sent < last; sent++) {
+                    var correct = frames.get(sent);
+                    require(permittedArmedWrite(0, verified, last, sent, frames, correct.toByteArray(), correct),
+                            "Authorized gameplay frame rejected");
+                    require(!permittedArmedWrite(1, verified, last, sent, frames, correct.toByteArray(), correct),
+                            "Gameplay observer write accepted");
+                    require(!permittedArmedWrite(0, verified, 0, sent, frames, correct.toByteArray(), correct),
+                            "Unarmed gameplay write accepted");
+                    for (int other = 0; other < frames.size(); other++) {
+                        if (other == sent) continue;
+                        var wrong = frames.get(other);
+                        require(!permittedArmedWrite(0, verified, last, sent, frames, wrong.toByteArray(), wrong),
+                                "Wrong gameplay frame accepted");
+                        require(!permittedArmedWrite(0, verified, last, sent, frames, wrong.toByteArray(), correct),
+                                "Wrong gameplay bytes accepted");
+                    }
+                }
+                if (last < frames.size()) {
+                    var next = frames.get(last);
+                    require(!permittedArmedWrite(0, verified, last, last, frames, next.toByteArray(), next),
+                            "Gameplay frame beyond current approval accepted");
+                }
+                verified = last;
+            }
+        }
+
+        private static void datastorePolicyTests() {
+            var update = DatastoreFixture.update();
+            var expected = List.of(update);
+            require(permittedArmedWrite(0, 0, 1, 0, expected, update.toByteArray(), update),
+                    "Authorized changed datastore value rejected");
+            require(!permittedArmedWrite(1, 0, 1, 0, expected, update.toByteArray(), update),
+                    "Datastore observer write accepted");
+            require(!permittedArmedWrite(0, 0, 0, 0, expected, update.toByteArray(), update),
+                    "Unarmed datastore write accepted");
+            require(!permittedArmedWrite(0, 1, 1, 0, expected, update.toByteArray(), update),
+                    "Previously verified datastore write accepted");
+            var prior = update.toBuilder().setUpdateDataMsg(update.getUpdateDataMsg().toBuilder()
+                    .setValue(update.getUpdateDataMsg().getValue().toBuilder().setJsonValue(DatastoreFixture.BEFORE_JSON)))
+                    .build();
+            require(!permittedArmedWrite(0, 0, 1, 0, expected, prior.toByteArray(), prior),
+                    "Unchanged datastore value accepted");
+            require(!permittedArmedWrite(0, 0, 1, 0, expected, prior.toByteArray(), update),
+                    "Wrong datastore wire bytes accepted");
         }
 
         private static void encounterPolicyTests() {

@@ -1366,6 +1366,16 @@ The isolated supervised fixture uses a restricted loopback transport,
 fixture-specific operation allowlist, host observations and a fresh join
 for validation.
 
+The [2H gameplay fixture](NATIVE-MUTATION-ASSESSMENT.md#isolated-mcp-gameplay-and-datastore-validation)
+adds a private `gameplay` object with `phase`, `handler`, ordered `effects`
+and `expectedVeto` to the proposal. The test driver checks these fields
+before approval and requires matching evidence on a verified result.
+`VERIFIED` with reason `VETO_HELD` confirms the interrupted move and its
+retained effect. MCP reports `veto_held` as an error. Next stays blocked
+until a separately approved reset and a fresh move to the first crossing
+both verify. Production sessions reject this evidence and expose no
+callback approval mode.
+
 ## MCP tool and guide discovery (MVP 1F)
 
 `NativeMcpServer` uses the MCP SDK over stdio. Its `ServerInstructions` provide
