@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 import net.rptools.clientserver.ConnectionFactory;
+import net.rptools.clientserver.simple.connection.Connection;
 import net.rptools.maptool.client.*;
 import net.rptools.maptool.model.*;
 import net.rptools.maptool.model.player.LocalPlayer;
@@ -20,12 +21,12 @@ public final class NativeAdapter {
     private static final Gson observerGson = new GsonBuilder().serializeNulls().create();
     private static PrintWriter protocol;
     private static volatile boolean ready;
+    private static NativeMutationIpc mutation;
     static final NativeSelection selection = new NativeSelection();
     private static final BlockingQueue<String> requests = new LinkedBlockingQueue<>();
 
     public static void main(String[] args) {
-        protocol = new PrintWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), true);
-        System.setOut(System.err);
+        initializeProtocol();
         int exit = 1;
         try {
             exit = run(Configuration.load(args, System.getenv()));
@@ -33,6 +34,18 @@ public final class NativeAdapter {
             event("runtime_error", Map.of("reason", error.getClass().getSimpleName()));
         }
         System.exit(exit);
+    }
+
+    private static void initializeProtocol() {
+        protocol = new PrintWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), true);
+        System.setOut(System.err);
+    }
+
+    // Isolated integration tests supply a restricted transport. The adapter lifecycle,
+    // control stream, approval checks and production opt-in requirements are identical.
+    static int launch(Configuration config, LocalPlayer player, Connection connection) throws Exception {
+        initializeProtocol();
+        return run(config, player, connection);
     }
 
     private static synchronized void send(Object message) {
@@ -91,12 +104,25 @@ public final class NativeAdapter {
     }
 
     static int run(Configuration config) throws Exception {
-        if (!GraphicsEnvironment.isHeadless() || !Boolean.getBoolean("maptool.stageOne")
-                || System.getProperty("MAPTOOL_DATADIR") == null)
-            throw new IllegalArgumentException("Use isolated launcher");
+        requireIsolatedLauncher();
+        config.requireMutationMode();
         var player = new LocalPlayer(config.username(), System.getenv("MAPTOOL_GM_PASSWORD"));
         var connection = ConnectionFactory.getInstance().createConnection(player.getName(),
                 new RemoteServerConfig.Socket(config.host(), config.port()));
+        return run(config, player, connection);
+    }
+
+    private static void requireIsolatedLauncher() {
+        if (!GraphicsEnvironment.isHeadless() || !Boolean.getBoolean("maptool.stageOne")
+                || System.getProperty("MAPTOOL_DATADIR") == null)
+            throw new IllegalArgumentException("Use isolated launcher");
+    }
+
+    private static int run(Configuration config, LocalPlayer player, Connection connection) throws Exception {
+        requireIsolatedLauncher();
+        config.requireMutationMode();
+        if (!config.username().equals(player.getName()))
+            throw new IllegalArgumentException("Invalid native player");
         var client = new MapToolClient(player, connection);
         MapTool.initializeStageOne(client);
         var hook = new Thread(client::close, "adapter-shutdown");
@@ -120,6 +146,7 @@ public final class NativeAdapter {
                     }
                     NativeChat.clear();
                     ready = true;
+                    mutation = NativeMutationIpc.activate(client, config);
                     event("connection_established", status(client));
                     event("campaign_initialized", campaign(client));
                     event("ready", status(client));
@@ -143,6 +170,7 @@ public final class NativeAdapter {
             ready = false;
             StageOne.stopping.countDown();
             EventQueue.invokeAndWait(() -> {
+                if (mutation != null) mutation.close();
                 NativePathPreview.close();
                 NativeLibraryAssets.close();
                 NativeGameData.clear();
@@ -163,6 +191,10 @@ public final class NativeAdapter {
             Runtime.getRuntime().removeShutdownHook(hook);
             event("disconnected", Map.of("transportAlive", client.getConnection().isAlive()));
         }
+    }
+
+    static void observeMutationScope() {
+        if (mutation != null) mutation.observeScope();
     }
 
     static Map<String, Object> status(MapToolClient client) {
@@ -399,6 +431,13 @@ public final class NativeAdapter {
             if (id.isBlank()) throw new IllegalArgumentException();
             var parameters = request.getAsJsonObject("parameters");
             if (parameters == null) throw new IllegalArgumentException();
+            if (NativeMutationIpc.handles(operation)) {
+                if (mutation == null) throw new IllegalStateException("Mutation unavailable");
+                final String responseId = id;
+                mutation.respond(operation, parameters, result -> sendObserverStatus(
+                        Map.of("id", responseId, "success", true, "result", result)));
+                return;
+            }
             if (operation.equals("preview_movement_path")) {
                 NativePathPreview.start(client, id, parameters, NativeAdapter::sendObserverStatus);
                 return;

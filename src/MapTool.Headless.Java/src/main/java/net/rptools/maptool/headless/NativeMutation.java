@@ -35,7 +35,7 @@ final class NativeMutation {
     private boolean closed;
     private boolean frozen;
 
-    // No operation or IPC registration is provided by this coordinator. Operation-specific code
+    // Operation-specific code
     // must supply a lossless comparison of all relevant inputs and the complete proposed state.
     // Proposal work starts on the EDT, may complete asynchronously, and must ensure any live
     // inputs used by the worker are still valid before successfully completing its future.
@@ -72,11 +72,13 @@ final class NativeMutation {
     }
 
     record Result(Outcome outcome, Reason reason, Proposal proposal, boolean activityCursorReset) {}
+    record Preparation(CompletableFuture<Proposal> proposal, CompletableFuture<Result> completion) {}
 
     interface Source {
         NativeMutationRefresh.Scope scope(GUID mapId);
         CompletableFuture<NativeMutationRefresh.Snapshot> refresh(GUID mapId, int timeoutMillis);
         void cancel(CompletableFuture<NativeMutationRefresh.Snapshot> request);
+        default boolean resetCursor(CompletableFuture<NativeMutationRefresh.Snapshot> request) { return false; }
     }
 
     private enum Phase { BASELINE, AWAITING_APPROVAL, RECHECK, VERIFYING }
@@ -122,6 +124,9 @@ final class NativeMutation {
             public void cancel(CompletableFuture<NativeMutationRefresh.Snapshot> request) {
                 NativeMutationRefresh.cancel(request);
             }
+            public boolean resetCursor(CompletableFuture<NativeMutationRefresh.Snapshot> request) {
+                return NativeEvents.mutationRefreshResetCursor(request);
+            }
         }, Duration.ofMinutes(2), Duration.ofSeconds(5), Duration.ofSeconds(10), Duration.ofMillis(200));
     }
 
@@ -166,9 +171,15 @@ final class NativeMutation {
     }
 
     CompletableFuture<Proposal> prepare(GUID mapId, Operation operation) {
+        return prepareWithOutcome(mapId, operation).proposal();
+    }
+
+    Preparation prepareWithOutcome(GUID mapId, Operation operation) {
         requireEdt();
         if (closed || frozen || pending != null)
-            return CompletableFuture.failedFuture(new IllegalStateException("Mutation unavailable"));
+            return new Preparation(CompletableFuture.failedFuture(new IllegalStateException("Mutation unavailable")),
+                    CompletableFuture.completedFuture(new Result(Outcome.UNSENT,
+                            closed || frozen ? Reason.CLOSED : Reason.REJECTED_APPROVAL, null, false)));
         Objects.requireNonNull(mapId);
         Objects.requireNonNull(operation);
         Pending item = new Pending(mapId, operation);
@@ -179,7 +190,14 @@ final class NativeMutation {
             finish(item, Outcome.UNSENT, Reason.STALE);
         }
         if (active(item, Phase.BASELINE)) read(item, readMillis);
-        return item.preparation.copy();
+        return new Preparation(item.preparation.copy(), item.completion.copy());
+    }
+
+    UUID sessionId() { return sessionId; }
+
+    boolean activityCursorReset(Proposal proposal) {
+        requireEdt();
+        return pending != null && proposal.equals(pending.proposal) && pending.activityCursorReset;
     }
 
     CompletableFuture<Result> approve(Approval approval) {
@@ -454,6 +472,7 @@ final class NativeMutation {
         item.refresh = null;
         var planning = item.planning;
         item.planning = null;
+        if (refresh != null) item.activityCursorReset |= source.resetCursor(refresh);
         Result result = new Result(outcome, reason, item.proposal, item.activityCursorReset);
         lastResult = result;
         if (refresh != null) cancelRead(refresh);

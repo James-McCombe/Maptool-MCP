@@ -13,17 +13,17 @@ import net.rptools.maptool.server.proto.Message;
 import net.rptools.maptool.server.proto.UpdateInitiativeMsg;
 import net.rptools.maptool.server.proto.ZoneDto;
 
-/** Internal proof of Next on a trusted, known vanilla synthetic fixture. */
+/** Native Next for a trusted, known vanilla single-writer session. */
 final class NativeInitiativeAdvance {
     private static final String NEXT = "advance_initiative";
 
     private NativeInitiativeAdvance() {}
 
-    // The fixture owner must explicitly establish vanilla context. The passive library registry
-    // cannot establish the absence of initiative veto/commit hooks. Only tests supply a capture.
-    static NativeMutation.Operation operation(GUID mapId, boolean knownVanillaSynthetic,
+    // The owner must explicitly establish vanilla context. The passive library registry
+    // cannot establish the absence of initiative veto/commit hooks.
+    static NativeMutation.Operation operation(GUID mapId, boolean knownVanillaSingleWriter,
                                               Consumer<Message> capture) {
-        if (!knownVanillaSynthetic) throw new IllegalArgumentException("Vanilla synthetic context required");
+        if (!knownVanillaSingleWriter) throw new IllegalArgumentException("Vanilla single-writer context required");
         String target = Objects.requireNonNull(mapId).toString();
         Objects.requireNonNull(capture);
         return new NativeMutation.Operation(NEXT, target,
@@ -106,8 +106,8 @@ final class NativeInitiativeAdvance {
             if (baseline.equals(proposed) || !baseline.toByteString().equals(proposal.expected())
                     || !proposed.toByteString().equals(proposal.proposed()))
                 throw new IllegalArgumentException("Invalid initiative advancement");
-            // Mirror ServerCommandClientImpl.updateInitiative(list, null) without a real client,
-            // local update, or owner-permission change. Emit only the approved full-list message.
+            // Mirror ServerCommandClientImpl.updateInitiative(list, null) without a local
+            // update or owner-permission change. Emit only the approved full-list message.
             capture.accept(Message.newBuilder().setUpdateInitiativeMsg(
                     UpdateInitiativeMsg.newBuilder().setList(proposed)).build());
         } catch (InvalidProtocolBufferException invalid) {

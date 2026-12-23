@@ -47,7 +47,7 @@ final class NativeMoveToken {
         return new PathPreview.Cell(start.x, start.y);
     }
 
-    /** Uses the complete successful path from the authorized synthetic movement calculation. */
+    /** Uses the complete successful path from the authorized movement calculation. */
     static TokenDto moved(TokenDto token, Grid grid, List<PathPreview.Cell> cells) {
         PathPreview.Cell start = validate(token, grid);
         if (cells == null || cells.size() < 2 || cells.size() > MAX_PATH_CELLS

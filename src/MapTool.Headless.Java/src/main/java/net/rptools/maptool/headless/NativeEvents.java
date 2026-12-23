@@ -122,6 +122,10 @@ public final class NativeEvents {
         if (mutationRefresh != null && mutationRefresh.result == request) request.cancel(false);
     }
 
+    static boolean mutationRefreshResetCursor(CompletableFuture<NativeMutationRefresh.Snapshot> request) {
+        return mutationRefresh != null && mutationRefresh.result == request && mutationRefresh.activityCursorReset;
+    }
+
     private static void clearRefresh() {
         refreshingMap = null;
         mutationRefresh = null;
@@ -204,6 +208,7 @@ public final class NativeEvents {
                 }
                 NativeAdapter.selection.reconcile(client);
                 NativeExecution.invalidateStale();
+                NativeAdapter.observeMutationScope();
                 if (StageOne.failure.get() != null || StageOne.stopping.getCount() == 0)
                     failMutationRefresh("Native session unavailable during map refresh");
                 else finishMutationRefresh(client, message, sequence);

@@ -31,6 +31,7 @@ public final class NativeGameData {
         EventQueue.invokeLater(() -> {
             if (StageOne.stopping.getCount() == 0 || StageOne.failure.get() != null) return;
             NativeEvents.recordMutationHandshakePolicy(message.hasServerPolicyDto());
+            NativeAddOns.recordHandshakeAdvertisement(message.hasAddOnLibraryListDto());
             clear();
             if (!message.hasGameDataDto()) {
                 report("missing");

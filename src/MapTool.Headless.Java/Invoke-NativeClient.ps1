@@ -127,6 +127,17 @@ if ($Action -in @('Test', 'TestMutationSafety')) {
         "-DMAPTOOL_DATADIR=$mutationData" "-DMAPTOOL_LOGDIR=$mutationData/logs" `
         '-cp' $classpath net.rptools.maptool.headless.NativeMutationTests
     if ($LASTEXITCODE -ne 0) { throw "Offline mutation safety tests failed: $LASTEXITCODE" }
+    foreach ($scenario in @('approval', 'missing-advertisement')) {
+        $ipcData = Join-Path $build ('session-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $ipcData | Out-Null
+        $scenarioArgs = @()
+        if ($scenario -ne 'approval') { $scenarioArgs = @($scenario) }
+        & $java '-Djava.awt.headless=true' '-Dmaptool.stageOne=true' '-Dmaptool.mcpObserver=true' `
+            '--add-opens=java.desktop/java.awt=ALL-UNNAMED' '--add-opens=java.base/java.util=ALL-UNNAMED' `
+            "-DMAPTOOL_DATADIR=$ipcData" "-DMAPTOOL_LOGDIR=$ipcData/logs" `
+            '-cp' $classpath net.rptools.maptool.headless.NativeMutationIpcTests @scenarioArgs
+        if ($LASTEXITCODE -ne 0) { throw "Offline mutation IPC test failed: $scenario" }
+    }
 }
 if ($Action -in @('Test', 'TestInitiativeAdvance')) {
     # Each terminal verification failure retires the native session for the life of the JVM.

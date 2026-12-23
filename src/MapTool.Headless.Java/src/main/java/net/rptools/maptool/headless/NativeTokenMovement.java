@@ -26,7 +26,7 @@ import net.rptools.maptool.server.proto.TokenDto;
 import net.rptools.maptool.server.proto.WalkerMetricDto;
 import net.rptools.maptool.server.proto.ZoneDto;
 
-/** Internal single-token movement proof using a trusted, socket-free vanilla fixture. */
+/** Native single-token movement for a trusted, known vanilla single-writer session. */
 final class NativeTokenMovement {
     private static final String MOVE = "move_token";
     private static final int MAX_CELL = 2048;
@@ -60,20 +60,20 @@ final class NativeTokenMovement {
     }
 
     static NativeMutation.Operation operation(MapToolClient client, GUID mapId, GUID tokenId,
-                                              int goalX, int goalY, boolean knownVanillaSyntheticSingleWriter,
+                                              int goalX, int goalY, boolean knownVanillaSingleWriter,
                                               Consumer<Message> capture) {
-        return operation(client, mapId, tokenId, goalX, goalY, knownVanillaSyntheticSingleWriter,
+        return operation(client, mapId, tokenId, goalX, goalY, knownVanillaSingleWriter,
                 capture, NativePathSnapshot::compute);
     }
 
-    // The trusted fixture owner explicitly establishes the absence of movement hooks and other
+    // The trusted owner explicitly establishes the absence of movement hooks and other
     // writers. Neither a GM role nor the passive library registry establishes those conditions.
     static NativeMutation.Operation operation(MapToolClient client, GUID mapId, GUID tokenId,
-                                              int goalX, int goalY, boolean knownVanillaSyntheticSingleWriter,
+                                              int goalX, int goalY, boolean knownVanillaSingleWriter,
                                               Consumer<Message> capture,
                                               BiFunction<NativePathSnapshot, Long, PathPreview.Result> compute) {
-        if (!knownVanillaSyntheticSingleWriter)
-            throw new IllegalArgumentException("Vanilla synthetic single-writer context required");
+        if (!knownVanillaSingleWriter)
+            throw new IllegalArgumentException("Vanilla single-writer context required");
         var movement = new NativeTokenMovement(client, mapId, tokenId, goalX, goalY, capture, compute);
         return new NativeMutation.Operation(MOVE, tokenId.toString(), movement::observe,
                 movement::plan, movement::dispatch, movement::eligible);

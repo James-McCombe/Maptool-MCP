@@ -11,6 +11,9 @@ import net.rptools.maptool.server.proto.TransferableAddOnLibraryDto;
 public final class NativeAddOns {
     private static final Map<String, Reference> references = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     private static boolean handshakeReceived;
+    private static boolean unchangedEmptyHandshake;
+    private static boolean recordedAdvertisement;
+    private static boolean explicitAdvertisement;
     private static Reference originalOnlyReference;
     record Reference(String namespace, String version, String assetKey) {}
 
@@ -26,8 +29,20 @@ public final class NativeAddOns {
                 && references.size() == 1 && expected.equals(references.get(expected.namespace()));
     }
 
+    static boolean isUnchangedEmptyHandshake() {
+        return explicitAdvertisement && unchangedEmptyHandshake && references.isEmpty();
+    }
+
+    // The native add-on callback receives a protobuf default instance when the field
+    // is absent. Record presence from the complete handshake before using that list.
+    static void recordHandshakeAdvertisement(boolean present) {
+        explicitAdvertisement = !recordedAdvertisement && present;
+        recordedAdvertisement = true;
+    }
+
     public static void receiveHandshake(AddOnLibraryListDto libraries) {
         EventQueue.invokeLater(() -> {
+            unchangedEmptyHandshake = !handshakeReceived && libraries.getLibrariesCount() == 0;
             // The connected fixture requires one exact entry in the original wire list.
             // Its eligibility must not be recovered by collapsed duplicates, a later
             // handshake, or any subsequent add/remove notification.
@@ -80,6 +95,7 @@ public final class NativeAddOns {
     }
 
     private static void changed() {
+        unchangedEmptyHandshake = false;
         originalOnlyReference = null;
         if (MapTool.getClient() instanceof NativeConnectedFixtureClient)
             StageOne.fail("Connected fixture add-on advertisement changed");
