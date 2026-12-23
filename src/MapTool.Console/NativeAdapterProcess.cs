@@ -7,6 +7,10 @@ using System.Threading.Channels;
 
 namespace MapTool.ConsoleApp;
 
+// Only produced before any part of an approval frame begins writing to the native pipe.
+internal sealed class NativeMutationApprovalNotSentException(CancellationToken token) :
+    OperationCanceledException("Native mutation approval cancelled before writing.", token) { }
+
 public sealed class NativeAdapterProcess : IAsyncDisposable
 {
     private readonly Process process;
@@ -22,6 +26,7 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     private readonly Task eventDelivery;
     private volatile Exception? terminalFailure;
     public event Action<JsonElement>? EventReceived;
+    internal int ProcessId => process.Id;
     public Task Completion => reader;
     public Task Ready => ready.Task;
 
@@ -92,7 +97,26 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
         }
     }
 
-    public async Task<JsonElement> RequestAsync(string operation, object? parameters, CancellationToken cancellationToken)
+    public Task<JsonElement> RequestAsync(string operation, object? parameters, CancellationToken cancellationToken)
+    {
+        if (IsMutationOperation(operation))
+            throw new InvalidOperationException("Native mutation requests require the trusted authorization bridge.");
+        return RequestCoreAsync(operation, parameters, cancellationToken);
+    }
+
+    private static bool IsMutationOperation(string operation) => operation is
+        "prepare_mutation" or "approve_mutation" or "cancel_mutation";
+
+    internal Task<JsonElement> RequestMutationAsync(string operation, object parameters, CancellationToken cancellationToken,
+        string? approvalRequestKey = null)
+    {
+        if (!IsMutationOperation(operation) || (operation == "approve_mutation") != (approvalRequestKey is not null))
+            throw new ArgumentException("Invalid native mutation request.");
+        return RequestCoreAsync(operation, parameters, cancellationToken, approvalRequestKey);
+    }
+
+    private async Task<JsonElement> RequestCoreAsync(string operation, object? parameters, CancellationToken cancellationToken,
+        string? approvalRequestKey = null)
     {
         var id = Guid.NewGuid().ToString("N");
         var response = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -103,6 +127,14 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
             if (terminalFailure is { } failure) throw new IOException("Adapter is unavailable.", failure);
             await SendRequestAsync(id, operation, parameters, cancellationToken);
             sent = true;
+            if (approvalRequestKey is not null)
+            {
+                // Cancellation before the approval frame is sent stops it. After the frame is sent,
+                // send cancellation intent separately and keep the correlated verification alive.
+                using var registration = cancellationToken.Register(() =>
+                    _ = TrySignalCancellationAsync("cancel_mutation", new { requestKey = approvalRequestKey }));
+                return await response.Task;
+            }
             return await response.Task.WaitAsync(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -111,14 +143,14 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
             {
                 // Only signal an outstanding preview whose request was actually written.
                 // The separate acknowledgement cannot reopen the abandoned request.
-                await TryCancelPreviewAsync(id);
+                await TrySignalCancellationAsync("cancel_movement_path", new { requestId = id });
             }
             throw;
         }
         finally { pending.TryRemove(id, out _); }
     }
 
-    private async Task TryCancelPreviewAsync(string requestId)
+    private async Task TrySignalCancellationAsync(string operation, object parameters)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         Task send;
@@ -127,7 +159,7 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
             if (disposing || terminalFailure is not null) return;
             cancellationWrites.RemoveAll(task => task.IsCompleted);
             var cancelToken = deadline.Token;
-            send = Task.Run(() => SendCancellationSignalAsync(requestId, cancelToken));
+            send = Task.Run(() => SendCancellationSignalAsync(operation, parameters, cancelToken));
             cancellationWrites.Add(send);
         }
 
@@ -137,26 +169,37 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
         catch (OperationCanceledException) { }
     }
 
-    private async Task SendCancellationSignalAsync(string requestId, CancellationToken cancellationToken)
+    private async Task SendCancellationSignalAsync(string operation, object parameters, CancellationToken cancellationToken)
     {
         try
         {
-            await SendRequestAsync(Guid.NewGuid().ToString("N"), "cancel_movement_path",
-                new { requestId }, cancellationToken);
+            await SendRequestAsync(Guid.NewGuid().ToString("N"), operation, parameters, cancellationToken);
         }
         catch (Exception) { /* The original cancellation remains the caller's outcome. */ }
     }
 
     private async Task SendRequestAsync(string id, string operation, object? parameters, CancellationToken cancellationToken)
     {
-        await writer.WaitAsync(cancellationToken);
+        try { await writer.WaitAsync(cancellationToken); }
+        catch (OperationCanceledException) when (operation == "approve_mutation" && cancellationToken.IsCancellationRequested)
+        {
+            throw new NativeMutationApprovalNotSentException(cancellationToken);
+        }
         try
         {
-            // Finish an entire line once writing begins, even if the caller cancels.
-            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new
+            var line = JsonSerializer.Serialize(new
             {
                 id, operation, parameters = parameters ?? new { }
-            }));
+            });
+            if (operation == "approve_mutation")
+            {
+                if (cancellationToken.IsCancellationRequested)
+                    throw new NativeMutationApprovalNotSentException(cancellationToken);
+            }
+            else cancellationToken.ThrowIfCancellationRequested();
+            // Finish an entire line once writing begins. Exceptions from writing or flushing
+            // cannot establish that an approval frame was unsent.
+            await process.StandardInput.WriteLineAsync(line);
             await process.StandardInput.FlushAsync();
         }
         finally { writer.Release(); }

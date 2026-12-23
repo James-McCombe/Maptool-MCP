@@ -6,8 +6,15 @@ namespace MapTool.ConsoleApp;
 
 internal static class NativeConsole
 {
-    internal static ProcessStartInfo? CreateStartInfo(string[] args, out string? error, bool enableMcpObserver = false)
+    internal static ProcessStartInfo? CreateStartInfo(string[] args, out string? error, bool enableMcpObserver = false,
+        string? vanillaCampaignId = null, string? vanillaMapId = null)
     {
+        if ((vanillaCampaignId is null) != (vanillaMapId is null) || (!enableMcpObserver && vanillaCampaignId is not null)
+            || args.Contains("--mutation-control", StringComparer.Ordinal))
+        {
+            error = "MCP mutation mode requires a campaign and map scope.";
+            return null;
+        }
         // The Stage 1 launcher builds the isolated overlay before running the console.
         var root = Environment.GetEnvironmentVariable("MAPTOOL_REPO") ?? Directory.GetCurrentDirectory();
         var javaHome = Environment.GetEnvironmentVariable("MAPTOOL_JAVA_HOME") ??
@@ -44,6 +51,11 @@ internal static class NativeConsole
             "-DMAPTOOL_DATADIR=" + data, "-DMAPTOOL_LOGDIR=" + Path.Combine(data, "logs"),
             "-cp", classpath, "net.rptools.maptool.headless.NativeAdapter" }.Concat(args))
             start.ArgumentList.Add(value);
+        if (vanillaCampaignId is not null)
+        {
+            start.ArgumentList.Add("--mutation-control");
+            start.ArgumentList.Add($"{vanillaCampaignId}:{vanillaMapId}");
+        }
 
         error = null;
         return start;
@@ -51,6 +63,11 @@ internal static class NativeConsole
 
     public static async Task<int> RunAsync(string[] args)
     {
+        if (args.Contains("--vanilla-single-writer", StringComparer.Ordinal))
+        {
+            Console.Error.WriteLine("--vanilla-single-writer is available only in --mcp mode.");
+            return 2;
+        }
         var start = CreateStartInfo(args, out var error);
         if (start is null)
         {

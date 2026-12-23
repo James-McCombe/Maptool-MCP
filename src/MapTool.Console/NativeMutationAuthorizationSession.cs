@@ -11,8 +11,10 @@ internal sealed record NativeMutationScope(string CampaignId, long CampaignGener
     public override string ToString() => nameof(NativeMutationScope);
 }
 
+internal sealed record NativeMutationGrid(int Size, int OffsetX, int OffsetY);
+
 internal sealed record NativeMutationProposal(Guid Id, Guid SessionId, NativeMutationScope Scope, string Operation,
-    string Target, ByteString Expected, ByteString Proposed, long ExpiresAtEpochMillis)
+    string Target, ByteString Expected, ByteString Proposed, long ExpiresAtEpochMillis, NativeMutationGrid? Grid = null)
 {
     public override string ToString() => nameof(NativeMutationProposal);
 }
@@ -25,15 +27,15 @@ internal sealed record NativeMutationApproval(NativeMutationProposal Proposal, b
 internal enum NativeMutationDisposition { Unsent, Verified, Uncertain }
 
 internal sealed record NativeMutationResult(NativeMutationProposal Proposal, NativeMutationDisposition Disposition,
-    bool ActivityCursorReset = false)
+    bool ActivityCursorReset = false, string Reason = "not_authorized")
 {
     public override string ToString() => $"{nameof(NativeMutationResult)} ({Disposition})";
 }
 
 /// <summary>
 /// Host-side authorization for one native campaign generation. The owner approval and transport
-/// are supplied by the trusted host, never by an MCP request. This offline boundary has no launcher
-/// or callable mutation IPC. The native runtime is responsible for revalidation and verification.
+/// are supplied by the trusted host, never by an MCP request. The native runtime is responsible
+/// for revalidation and verification.
 /// </summary>
 internal sealed class NativeMutationAuthorizationSession
 {
@@ -130,9 +132,10 @@ internal sealed class NativeMutationAuthorizationSession
                 callerCancellation, revokedSignal.Token);
             var intent = approvalCancellation.Token;
             var now = clock.GetUtcNow().ToUnixTimeMilliseconds();
+            if (approvalCancellation.IsCancellationRequested) return result = unsent with { Reason = "cancelled" };
             if (proposal.ExpiresAtEpochMillis <= now ||
-                proposal.ExpiresAtEpochMillis > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds() ||
-                approvalCancellation.IsCancellationRequested) return result;
+                proposal.ExpiresAtEpochMillis > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())
+                return result = unsent with { Reason = "expired" };
             var remaining = proposal.ExpiresAtEpochMillis - now;
             if (remaining > TimeSpan.FromMinutes(2).TotalMilliseconds) return result;
 
@@ -146,20 +149,24 @@ internal sealed class NativeMutationAuthorizationSession
             {
                 // Approval unavailable, denied by cancellation, or failed to complete before expiry.
                 // No grant is sent. Java must retire this pending proposal explicitly or by its TTL.
+                var reason = intent.IsCancellationRequested ? "cancelled" :
+                    clock.GetUtcNow().ToUnixTimeMilliseconds() >= proposal.ExpiresAtEpochMillis ? "expired" : "approval_unavailable";
                 cancellationDelivery = approvalCancellation.CancelAsync();
-                return result;
+                return result = unsent with { Reason = reason };
             }
 
             lock (gate)
             {
-                if (!approved || revoked || callerCancellation.IsCancellationRequested ||
-                    clock.GetUtcNow().ToUnixTimeMilliseconds() >= proposal.ExpiresAtEpochMillis)
-                    return result;
+                if (revoked || callerCancellation.IsCancellationRequested)
+                    return result = unsent with { Reason = "cancelled" };
+                if (clock.GetUtcNow().ToUnixTimeMilliseconds() >= proposal.ExpiresAtEpochMillis)
+                    return result = unsent with { Reason = "expired" };
+                if (!approved) return result = unsent with { Reason = "denied" };
 
                 // From here an approval may have reached Java. The token conveys cancellation
                 // intent only. Keep awaiting Java's final disposition rather than cancelling
                 // that wait; transport failures cannot establish that a mutation was unsent.
-                result = new(proposal, NativeMutationDisposition.Uncertain);
+                result = new(proposal, NativeMutationDisposition.Uncertain, Reason: "verification_unavailable");
                 dispositions[proposal.Id] = result;
             }
 

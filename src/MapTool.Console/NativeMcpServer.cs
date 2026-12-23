@@ -7,7 +7,7 @@ using ModelContextProtocol.Server;
 
 namespace MapTool.ConsoleApp;
 
-/// <summary>Read-only MCP access to the independent native session.</summary>
+/// <summary>MCP access to the independent native session, read-only by default.</summary>
 public static partial class NativeMcpServer
 {
     private static readonly JsonElement NoArguments = JsonSerializer.SerializeToElement(new
@@ -79,35 +79,35 @@ public static partial class NativeMcpServer
 
     internal static async Task<int> RunConsoleAsync(string[] args)
     {
-        // Only native target options are accepted. No credentials are read from command arguments.
-        int nativeTimeoutSeconds = 60;
-        for (int i = 0; i < args.Length; i += 2)
+        if (!TryReadMcpLaunchOptions(args, out var targetArgs, out int nativeTimeoutSeconds,
+            out var campaignId, out var mapId, out var error))
         {
-            if (i + 1 >= args.Length || args[i] is not ("--host" or "--port" or "--username" or "--timeout") ||
-                string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].Any(char.IsControl))
-            {
-                Console.Error.WriteLine("Invalid MCP target options. Use --host, --port, --username or --timeout.");
-                return 2;
-            }
-            if (args[i] == "--timeout" && (!int.TryParse(args[i + 1], out nativeTimeoutSeconds) ||
-                nativeTimeoutSeconds is < 1 or > 600))
-            {
-                Console.Error.WriteLine("MCP native timeout must be between 1 and 600 seconds.");
-                return 2;
-            }
+            Console.Error.WriteLine(error);
+            return 2;
         }
 
+        NativeMutationOptions? mutationOptions = null;
+        if (campaignId is not null)
+        {
+            if (!OperatingSystem.IsWindows() || !NativeOwnerPrompt.IsAvailable())
+            {
+                Console.Error.WriteLine("MCP mutation mode requires an interactive Windows approval dialog.");
+                return 2;
+            }
+            mutationOptions = new(campaignId, mapId!, NativeOwnerPrompt.RequestAsync);
+        }
         using var cancellation = new CancellationTokenSource();
         ConsoleCancelEventHandler handler = (_, e) => { e.Cancel = true; cancellation.Cancel(); };
         Console.CancelKeyPress += handler;
         try
         {
-            await RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), () =>
+            await RunCoreAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), () =>
             {
-                var start = NativeConsole.CreateStartInfo(args, out _, enableMcpObserver: true);
+                var start = NativeConsole.CreateStartInfo(targetArgs, out _, enableMcpObserver: true,
+                    vanillaCampaignId: campaignId, vanillaMapId: mapId);
                 return start is not null ? new NativeAdapterProcess(start) :
                     throw new InvalidOperationException("Native runtime unavailable.");
-            }, cancellation.Token, TimeSpan.FromSeconds(nativeTimeoutSeconds + 60));
+            }, mutationOptions, cancellation.Token, TimeSpan.FromSeconds(nativeTimeoutSeconds + 60));
             return 0;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return 0; }
@@ -119,8 +119,21 @@ public static partial class NativeMcpServer
         finally { Console.CancelKeyPress -= handler; }
     }
 
-    public static async Task RunAsync(Stream input, Stream output, Func<NativeAdapterProcess> startAdapter,
-        CancellationToken cancellationToken = default, TimeSpan? readinessTimeout = null)
+    public static Task RunAsync(Stream input, Stream output, Func<NativeAdapterProcess> startAdapter,
+        CancellationToken cancellationToken = default, TimeSpan? readinessTimeout = null) =>
+        RunCoreAsync(input, output, startAdapter, null, cancellationToken, readinessTimeout);
+
+    internal static Task RunWithMutationsAsync(Stream input, Stream output, Func<NativeAdapterProcess> startAdapter,
+        NativeMutationOptions options, CancellationToken cancellationToken = default, TimeSpan? readinessTimeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (!IsMutationId(options.CampaignId) || !IsMutationId(options.MapId) || options.RequestOwnerApproval is null)
+            throw new ArgumentException("Invalid native mutation options.", nameof(options));
+        return RunCoreAsync(input, output, startAdapter, options, cancellationToken, readinessTimeout);
+    }
+
+    private static async Task RunCoreAsync(Stream input, Stream output, Func<NativeAdapterProcess> startAdapter,
+        NativeMutationOptions? mutationOptions, CancellationToken cancellationToken, TimeSpan? readinessTimeout)
     {
         var readyWithin = readinessTimeout ?? TimeSpan.FromMinutes(2);
         if (readyWithin <= TimeSpan.Zero || readyWithin > TimeSpan.FromMinutes(11))
@@ -160,15 +173,17 @@ public static partial class NativeMcpServer
             var native = adapter.Value;
             return Volatile.Read(ref readinessExpired) == 0 ? native : null;
         }
+        Lazy<NativeMutationBridge>? mutationBridge = mutationOptions is null ? null : new(() =>
+            new NativeMutationBridge(GetAdapter() ?? throw new InvalidOperationException("Native runtime unavailable."), mutationOptions));
         var options = new McpServerOptions
         {
             ServerInfo = new Implementation { Name = "MapTool", Version = "1.0.0" },
-            ServerInstructions = DiscoveryInstructions,
+            ServerInstructions = GetDiscoveryInstructions(mutationOptions is not null),
             Capabilities = new ServerCapabilities { Tools = new ToolsCapability(), Resources = new ResourcesCapability() },
             Handlers = new McpServerHandlers
             {
-                ListResourcesHandler = (_, _) => ValueTask.FromResult(ListGuides()),
-                ReadResourceHandler = (context, _) => ValueTask.FromResult(ReadGuide(context.Params?.Uri)),
+                ListResourcesHandler = (_, _) => ValueTask.FromResult(ListGuides(mutationOptions is not null)),
+                ReadResourceHandler = (context, _) => ValueTask.FromResult(ReadGuide(context.Params?.Uri, mutationOptions is not null)),
                 ListToolsHandler = (_, _) => ValueTask.FromResult(new ListToolsResult
                 {
                     Tools =
@@ -188,10 +203,14 @@ public static partial class NativeMcpServer
                         DescribeTool("get_vision_context", "Spatial | Vision context", "Inspect vision settings, historical fog exposure and optional token sight/light metadata. A point requests fog and optional geometric sight sampling. No current illumination or player visibility determination.", VisionArguments),
                         DescribeTool("get_token", "Tokens | Details", "Read token metadata and stored property names. Request exact property names for raw string values (up to 32). Values are omitted by default and expressions are inert.", TokenDetailsArguments),
                         DescribeTool("list_token_macros", "Tokens | Macro buttons", "List token button metadata. Use returned index and id to inspect a button. No execution or source returned.", TokenArguments),
-                        DescribeTool("inspect_token_macro", "Tokens | Macro inspection", "Inspect a listed button using index and id. Static lexical hints can miss dynamic calls or match falsely. Library namespace/version only. includeSource retrieves raw definition. Never executes.", InspectMacroArguments)
+                        DescribeTool("inspect_token_macro", "Tokens | Macro inspection", "Inspect a listed button using index and id. Static lexical hints can miss dynamic calls or match falsely. Library namespace/version only. includeSource retrieves raw definition. Never executes.", InspectMacroArguments),
+                        .. (mutationOptions is null ? Array.Empty<Tool>() : MutationTools)
                     ]
                 }),
-                CallToolHandler = (context, cancellation) => CallAsync(GetAdapter, context.Params, cancellation)
+                CallToolHandler = (context, cancellation) =>
+                    context.Params?.Name is "advance_initiative" or "move_token" && mutationOptions is not null
+                    ? CallMutationAsync(GetAdapter, mutationBridge!, mutationOptions, context.Params, sessionEnded.Token, cancellation)
+                    : CallAsync(GetAdapter, context.Params, cancellation)
             }
         };
 
@@ -203,6 +222,7 @@ public static partial class NativeMcpServer
         finally
         {
             sessionEnded.Cancel();
+            if (mutationBridge is { IsValueCreated: true }) mutationBridge.Value.Dispose();
             if (adapter.IsValueCreated && adapter.Value is { } native)
             {
                 // Wait for the monitor before disposing so cleanup has a single owner.

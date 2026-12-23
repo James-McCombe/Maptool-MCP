@@ -15,6 +15,12 @@ public static partial class NativeMcpServer
         "Use tools/list for argument contracts and optionally resources/list and resources/read for maptool://guide/ workflows. " +
         "No campaign mutations, macro execution or rules interpretation.";
 
+    private static string GetDiscoveryInstructions(bool mutationEnabled) => mutationEnabled
+        ? DiscoveryInstructions.Replace("Read-only access", "Controlled access", StringComparison.Ordinal)
+            .Replace("No campaign mutations, macro execution or rules interpretation.",
+                "Mutation tools preview by default within the authorized vanilla map. Each execution requires a separate human approval. Stop on uncertainty. No macro execution or rules interpretation.", StringComparison.Ordinal)
+        : DiscoveryInstructions;
+
     private const string GuidePrefix = "maptool://guide/";
     private const string GuideMimeType = "text/markdown";
 
@@ -98,9 +104,23 @@ public static partial class NativeMcpServer
             """)
     ];
 
-    private static ListResourcesResult ListGuides() => new()
+    private static readonly (string Name, string Title, string Description, string Text) MutationGuide =
+        ("mutations", "Vanilla campaign mutations", "Preview and request human approval for a single operation.",
+            """
+            # Vanilla campaign mutations
+
+            Only mutations are limited to the explicitly authorized map. The existing GM read tools can inspect other maps. Use a known vanilla campaign with one writer. Keep other writers and framework callbacks excluded. A GM connection does not establish these conditions.
+
+            Use advance_initiative ({"mapId":"MAP"}) for native Next. Use move_token ({"mapId":"MAP","tokenId":"TOKEN","to":{"cellX":3,"cellY":4}}) for movement to a square-grid destination cell. Replace MAP and TOKEN with canonical 32-character uppercase hexadecimal IDs.
+
+            Both tools default to previewOnly=true. To request execution, repeat the intended operation with previewOnly=false. The client refreshes authoritative state and presents an exact, fresh proposal to the human owner in a separate Windows dialog. Preview results confer no approval. Movement uses the supported native route and does not establish rules legality.
+
+            Check the outcome. A preview describes a proposed change. An unsent result confirms that no write was sent. A verified result confirms the expected state on the server. An uncertain result means the operation may have reached the server. Stop on uncertainty and obtain owner review of authoritative state. Never retry or restore automatically. A cursor reset requires refreshing encounter and token observations.
+            """);
+
+    private static ListResourcesResult ListGuides(bool mutationEnabled) => new()
     {
-        Resources = Guides.Select(guide => new Resource
+        Resources = (mutationEnabled ? Guides.Append(MutationGuide) : Guides).Select(guide => new Resource
         {
             Name = guide.Name,
             Title = guide.Title,
@@ -113,15 +133,19 @@ public static partial class NativeMcpServer
         }).ToArray()
     };
 
-    private static ReadResourceResult ReadGuide(string? uri)
+    private static ReadResourceResult ReadGuide(string? uri, bool mutationEnabled)
     {
         // Compare full strings without URI parsing, normalization or external resolution.
-        foreach (var guide in Guides)
+        foreach (var guide in mutationEnabled ? Guides.Append(MutationGuide) : Guides)
         {
             if (uri != GuidePrefix + guide.Name) continue;
+            var guideText = mutationEnabled && guide.Name == "session"
+                ? guide.Text.Replace("This interface cannot execute macros or change the campaign.",
+                    "This interface cannot execute macros. See the mutations guide for separately approved vanilla operations.", StringComparison.Ordinal)
+                : guide.Text;
             return new ReadResourceResult
             {
-                Contents = [new TextResourceContents { Uri = uri, MimeType = GuideMimeType, Text = guide.Text }]
+                Contents = [new TextResourceContents { Uri = uri, MimeType = GuideMimeType, Text = guideText }]
             };
         }
         throw new McpProtocolException("Unknown MapTool guide.", McpErrorCode.InvalidParams);
