@@ -333,6 +333,9 @@ these stages while keeping their execution permissions separate.
 
 ## Framework readiness for a two-round pursuit (MVP 2H.7)
 
+This section records the 2H.7 baseline. The [2H.8 synthetic trials](#synthetic-framework-compatibility-mvp-2h8)
+subsequently addressed a subset of the native calls and delivery checks.
+
 **Keep the framework writer closed.** The native pathfinder can plan this
 pursuit. The initiating client still needs verified registration, callback
 completion and permission for each affected object and recipient. A correct
@@ -372,7 +375,7 @@ fixture. MapTool did not load the supplied save.
 ### Static callback dependencies and native compatibility
 
 The following findings trace the matched PF2E 0.16.0 archive, its
-corresponding local source, pinned MapTool 1.18.9 and the current
+corresponding local source, pinned MapTool 1.18.9 and the 2H.7
 [overlay](../src/MapTool.Headless.Java/native-stage-one.patch). The
 additional framework entries examined matched the archive after line-ending
 normalization. This is source evidence of reachable paths and native
@@ -392,11 +395,9 @@ dependencies. No framework callback was executed.
   first-init flag and its own reviewed effects and authorization.
 - **Movement.** `onTokenMove.mts` queries the initiating client's inventory
   frame for the moved token and conditionally invokes the registered
-  `view_inventory`. The overlay's `MacroDialogFunctions` rejects
+  `view_inventory`. At 2H.7, the overlay's `MacroDialogFunctions` rejected
   `isFrameVisible` in headless mode before evaluating the native predicate.
-  This is a concrete compatibility blocker even for an unopened inventory.
-  A future fix can be limited to a proven frame-visibility query in the
-  headless process. The inventory function itself (under
+  The 2H.8 overlay allows the closed-frame query. The inventory function itself (under
   `library/public/script/Inventory/view_inventory.js`, lines 59–105)
   reads inventory, theme data and ground items on the current map and
   builds a `frame5` with interactive forms. With no action argument the
@@ -434,21 +435,20 @@ dependencies. No framework callback was executed.
   change the local token first and then call
   `ServerCommandClientImpl.updateTokenProperty(Token, ...)`.
   The latter obtains the map from `Token.getZoneRenderer()` before
-  encoding an update. Neither this renderer lookup nor that native
-  sender has been adapted in the overlay. A callback reaching either
-  setter can therefore fail after changing the local model, before
-  dispatch. This is independent of the initialization transport failure.
-  Reuse the native
+  encoding an update. At 2H.7 neither call was adapted in the overlay.
+  A callback reaching either setter could fail after changing the local
+  model, before dispatch. This is independent of the initialization
+  transport failure. The 2H.8 synthetic writer reuses the native
   [explicit-map sender](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ServerCommandClientImpl.java#L235-L262),
   [token update semantics](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java#L2707-L2732)
-  and authoritative verification in a future proof. The isolated pit
+  and authoritative verification. The isolated pit
   test's full-token publication does not prove this property-delta path.
   Effect expiry can call `toggle_named_effect`, which reads
   `getInitiativeToken`, `getInitiative` and `getInitiativeRound`. The
   pinned `CurrentInitiativeFunction`, `TokenInitFunction` and
-  `InitiativeRoundFunction` retain renderer dependencies. If adapted,
-  their reads during the native commit callback must observe the old
-  initiative state, since [native Next](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java#L288-L309)
+  `InitiativeRoundFunction` retain renderer dependencies in stock MapTool.
+  The 2H.8 overlay preserves reads of the old list and round during the
+  commit callback, since [native Next](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java#L288-L309)
   calls the hook before changing the list's current entry or round.
 - **Chat, visibility and deferred effects.** The turn-start announcement
   reads add-on glossary/theme data via `Helper/addon_data.js`.
@@ -504,7 +504,7 @@ only that fixture, decoded its typed value and applied it through the
 native datastore. The new notification and encoded frame matched. The
 loopback host received and imported the update, and a fresh passive client
 imported the same value after the writer left. This verifies the handoff.
-Connected callback execution still needs separate proof and authority.
+The 2H.8 Ordinary trial separately tested a connected synthetic callback.
 
 Two offline probes illustrate why callback completion needs its own evidence.
 
@@ -517,8 +517,8 @@ Two offline probes illustrate why callback completion needs its own evidence.
   on a detached, owned token. Each changed the local token and failed in
   `Token.getZoneRenderer()` before any send. A separate capture-only
   client using the explicit-map overload encoded both expected deltas.
-  It had no socket or receiver. Host application, peer delivery and
-  reconciliation of a partial local change remain unverified.
+  It had no socket or receiver. The 2H.8 pursuit adds host and late-join
+  checks for complete operations. Partial delivery remains unresolved.
 
 ### Synthetic first-write diagnostics
 
@@ -578,6 +578,82 @@ upgrade, production callback admission or live pursuit is authorized by
 these source findings. A separately authorized upstream compatibility
 assessment remains a prerequisite for substantial runtime or overlay
 development under [the reuse policy](REUSE-ASSESSMENT.md).
+
+## Synthetic framework compatibility (MVP 2H.8)
+
+**The two synthetic trials use separate hosts and writers.** One establishes
+ordinary registration and delivery on the same connection. The other exercises
+gameplay over MCP with a writer-local library. Neither runs PF2E. The production
+vanilla-only checks and individual human approvals remain in force.
+See the [isolated commands](../src/MapTool.Headless.Java/README.md#synthetic-framework-compatibility-mvp-2h8).
+
+### Pinned runtime and initialization
+
+The [2H.8A source comparison](NATIVE-FRAMEWORK-COMPATIBILITY.md) supports
+retaining 1.18.9 and reusing its native event dispatch, list transitions,
+frame predicate and explicit-map token sender. The newer token ownership
+and model thread changes require a wider migration and leave UI dependencies.
+The overlay now covers 41 pinned source files. No dependency or upstream
+source revision changed.
+
+For 2H.8B, the isolated host advertises one [generated library](../src/MapTool.Headless.Java/src/isolatedMutation/common/OrdinaryFixture.java)
+on the initial handshake. Its bytes are supplied locally to the writer and
+verified through the native asset preparation path. The native first-init
+flag is explicitly false. JavaScript registers a function and ordinary
+MTScript checks its result before writing one fixed JSON property. The
+[connected writer](../src/MapTool.Headless.Java/src/isolatedMutation/client/IsolatedOrdinaryWriter.java)
+checks authorization, completion and the exact notification and command.
+General execution readiness remains false at both measurements. The host
+checks receipt and import. A new passive client verifies the changed value
+after writer departure. Only the staged test builds include the advertisement
+and ordinary authorization patches. This proof excludes asset download,
+first initialization, deferred UI delivery and arbitrary libraries.
+
+### Callback and movement evidence
+
+The 2H.8C–D checks exercise `isFrameVisible` with no window, preserve native
+argument validation and keep unsupported interactions closed. Native
+initiative readers resolve the selected map and owning token without a
+renderer. The change callback can read the old list and round, including
+on wrap. [NativeTokenDeltas](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativeTokenDeltas.java)
+requires one preauthorized string property or Boolean state change on a
+unique attached token. Unscoped, stale, ambiguous or repeated effects fail.
+After a possible send there is no atomic rollback. An offline injected error
+after capturing the token update prevents the initiative send and retires
+the callback session, even when the local model may have changed.
+
+The [fog probe](../src/MapTool.Headless.Java/src/test/java/net/rptools/maptool/headless/NativeGameplayFogTests.java)
+checks explicit native exposure areas, ownership, retained history and
+serialization. It does not compute desktop visibility or establish automatic
+movement exposure. The hosted pursuit uses a fog-free synthetic map.
+
+For 2H.8E–F, the [MCP driver](../tests/MapTool.IsolatedEncounter/PursuitFixture.cs)
+reuses the [2H.6 route policy](#isolated-two-round-pursuit-mvp-2h6) and
+one persistent writer. A premature Next request and a denied move leave
+the baseline unchanged. The writer recomputes the route after approval.
+Its [fixed local handlers](../src/MapTool.Headless.Java/src/isolatedMutation/client/FrameworkPursuitCallbacks.java)
+check native movement, initiative request and change callbacks. Marker
+messages stay local. Ten separately approved moves send ten full token
+updates. Ten separately approved Next operations each send an incoming
+actor update followed by the initiative list. The first five set a string
+property and the last five set a Boolean state. These are invented effects.
+
+The [fixture oracle](../src/MapTool.Headless.Java/src/isolatedMutation/common/FrameworkPursuitFixture.java)
+fixes the order of all 30 messages. The host checks the settled map after
+each of the 20 operations, including path history and unrelated state.
+A fresh read-only client verifies the final map at the first entry of round
+4. There is no independent intermediate host snapshot between the two
+messages in a Next. Connected partial delivery remains unproven.
+
+### Remaining gates
+
+Connecting these two proofs requires a reviewed lifecycle and effect list
+for the same client. Before any real-framework trial, requalify the changed
+snapshot and account for linked actors, multi-object updates, actual fog
+policy, callback order, recipients, deferred work and failure recovery.
+The historical [6C.3D outcome](HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d)
+remains uncertain. These trials confer no authority to retry it, execute a
+real framework, automate production approval or mutate a campaign.
 
 ## Reuse trade-off
 

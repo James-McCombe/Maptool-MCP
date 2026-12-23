@@ -7,7 +7,10 @@ and applies the [approved architecture](ARCHITECTURE.md#native-client-functional
 
 ## Current disposition
 
-Native execution work is paused at [6C.3D](#connected-pf2e-ordinary-initialization-6c3d).
+Connected PF2E initialization is paused at [6C.3D](#connected-pf2e-ordinary-initialization-6c3d).
+The [2H.8 synthetic trials](NATIVE-MUTATION-ASSESSMENT.md#synthetic-framework-compatibility-mvp-2h8)
+exercise a generated initializer and a separate local gameplay library.
+They leave the earlier PF2E outcome unresolved.
 The ordinary adapter remains passive and has no general initialization
 or macro execution IPC. The [accepted read-only MCP checkpoint](../BACKLOG.md#current-checkpoint)
 uses the persistent C#/Java architecture independently of this investigation.

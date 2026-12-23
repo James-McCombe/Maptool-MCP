@@ -24,7 +24,7 @@ verified denial, movement and initiative advancement. The movement preview match
 Separate diagonal segment and geometric sight checks reached work limits,
 so broader spatial verification remains open.
 
-**Framework runtime work is paused at 6C.3D.** Following
+**Connected PF2E initialization remains paused at 6C.3D.** Following
 [isolated hosting and rehearsal](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2)
 and the reviewed PF2E startup fog-history correction,
 the [passive PF2E observer](docs/HEADLESS-RUNTIME-INVESTIGATION.md#isolated-pf2e-passive-observer-6c3ab)
@@ -32,6 +32,11 @@ and [offline ordinary initialization](docs/HEADLESS-RUNTIME-INVESTIGATION.md#off
 passed. [Connected ordinary initialization](docs/HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d)
 stopped on the first outbound update. The outcome is uncertain and fresh
 passive verification remains outstanding. The approved attempt is spent.
+
+Two [isolated synthetic trials](docs/NATIVE-MUTATION-ASSESSMENT.md#synthetic-framework-compatibility-mvp-2h8)
+verified an ordinary initializer's datastore write and a two-round MCP
+pursuit with local movement and initiative callbacks. Production mutations
+remain limited to explicitly authorized vanilla sessions.
 
 | Mode | Established capabilities |
 | --- | --- |

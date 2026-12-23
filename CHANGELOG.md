@@ -1,5 +1,41 @@
 # Milestone history and validation
 
+## MVP 2H.8 synthetic framework compatibility
+
+The [source assessment](docs/NATIVE-FRAMEWORK-COMPATIBILITY.md) retained
+MapTool 1.18.9. Narrow overlay changes support closed-frame and initiative
+reads and guard explicitly addressed JavaScript string property and Boolean
+state updates. No production framework grant or new MCP tool was added.
+
+Two [isolated proofs](docs/NATIVE-MUTATION-ASSESSMENT.md#synthetic-framework-compatibility-mvp-2h8)
+used separate generated fixtures.
+
+- A connected ordinary initializer registered a JavaScript function and
+  invoked it from MTScript. The host verified one exact native datastore
+  update in 3,140 ms. A fresh passive client imported the changed value.
+  This run also passed 28 offline Java cases and seven focused .NET tests.
+- A single persistent MCP writer completed two rounds with ten approved
+  moves and ten approved initiative advances. The host checked 30 ordered
+  messages, including ten callback updates, and verified the settled map
+  after each operation. A fresh observer matched the final map with zero
+  writes. The repeat run with stricter supervisor checks passed. Its
+  driver timings ranged from 108 to 1,645 ms per approved operation
+  (median 235 ms). A separate offline partial-send test stopped the
+  initiative send. Both hosted profiles verified process, TCP and
+  temporary stage cleanup.
+- The Release build reported zero warnings and errors. All 485 .NET tests
+  passed with zero skips, including seven synthetic IPC tests. The isolated
+  campaign suite passed 34 synthetic Java cases and the launcher checks.
+  The integrated Java suite passed, including all 47 offline gameplay cases.
+- Five existing isolated profiles passed with fresh passive verification
+  and cleanup. Gameplay verified the veto, reset, path prefix and Next.
+  Datastore and Callback verified their respective writes. Chase and the
+  default vanilla encounter each verified all 20 operations.
+
+Actual PF2E initialization remains paused at 6C.3D. Automatic fog exposure,
+linked actors and combined initialization and gameplay remain unverified.
+No real framework, campaign file, personal server or GM session was used.
+
 ## MVP 2H.7 framework readiness
 
 The [readiness assessment](docs/NATIVE-MUTATION-ASSESSMENT.md#framework-readiness-for-a-two-round-pursuit-mvp-2h7)

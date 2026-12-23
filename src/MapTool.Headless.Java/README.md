@@ -3,8 +3,8 @@
 The ordinary C# console launches the persistent Java `NativeAdapter`. The
 bounded `StageOne` proof remains available through the native launcher. Both
 use the unmodified root `MapTool-1.18.9.jar` with the pinned source overlay
-ahead of it. The Increment 6A patch touches 38 upstream Java source
-files (36 at H1, 34 at Increment 5 and seven at Stage 1). The launcher
+ahead of it. The MVP 2H.8 patch touches 41 upstream Java source
+files (38 at Increment 6A, 36 at H1 and 34 at Increment 5). The launcher
 verifies SHA-256
 `23cad5dc002750980adb3398a77a5f3f71a4fea4e6533e102d87c3a7cd1d12f9`
 before compilation. It assumes the supplied source tree is at the specified
@@ -153,10 +153,16 @@ tests only and starts no host. `-HostValidation` starts an isolated vanilla
 with round fixed at one. It advances from the first entry to the second, then
 moves the second token from (2,2) to (4,2) through (3,2). It compares sender
 state with the actual host, waits for the writer to exit and checks settled
-state from one fresh passive GM session. The host uses an isolated hidden
+state from one fresh passive GM session. The host uses an isolated
 desktop runtime. The test does not control the user's desktop or verify a GM
 GUI. It uses no owner credentials, real campaign input, personal server or
 production MCP write. Framework and macro behavior are outside this proof.
+
+The isolated clients run headless. The host still initializes Swing and
+JavaFX. Its [startup patch](src/isolatedHost/host.patch) keeps the main
+frame and splash hidden. A brief window flash was reported during 2H.8
+testing. The process responsible was not identified. An unexpected AWT
+dialog causes the host to abort.
 
 The default offline checks use the pinned Java, dependencies and source
 paths assigned above.
@@ -246,8 +252,8 @@ dotnet restore .\tests\MapTool.IsolatedEncounter\MapTool.IsolatedEncounter.cspro
 ```
 
 For a separately authorized synthetic host run, add `-HostValidation` and
-select `-Trial Gameplay`, `Datastore`, `Both` or `Callback`. The default
-`Both` runs Gameplay and Datastore. Callback requires its own explicit trial
+select `-Trial Gameplay`, `Datastore`, `Both`, `Callback` or `Ordinary`. The default
+`Both` runs Gameplay and Datastore. Callback and Ordinary each require explicit
 selection. Each trial uses a fresh disposable synthetic host, writer and
 late observer. The Gameplay trial runs five native
 frames across four individual synthetic approvals. A fixed handler in the
@@ -321,6 +327,32 @@ methods without real framework callbacks or network delivery.
 These commands use no real campaign and leave the 6C.3D connected outcome
 unknown. See the [2H.7 framework readiness assessment](../../docs/NATIVE-MUTATION-ASSESSMENT.md#framework-readiness-for-a-two-round-pursuit-mvp-2h7)
 for the callback dependencies and outstanding compatibility boundaries.
+
+## Synthetic framework compatibility (MVP 2H.8)
+
+The two profiles below require separate isolated runs. Use the pinned
+paths and restored driver above. Omit `-HostValidation` for offline checks.
+The framework pursuit and the earlier `-Chase` profile are mutually exclusive.
+
+```powershell
+.\src\MapTool.Headless.Java\Test-IsolatedGameplay.ps1 @native -HostValidation -Trial Ordinary
+.\src\MapTool.Headless.Java\Test-IsolatedEncounter.ps1 @native -HostValidation -Framework
+```
+
+Ordinary advertises one generated add-on. The writer verifies locally
+supplied test bytes, runs its ordinary JavaScript and MTScript initialization
+and emits one expected native datastore update on that connection. The
+host and a fresh passive client verify the result. No library download or
+first initialization is exercised.
+
+Framework runs ten approved moves and ten approved Next operations through
+one MCP writer. A separate writer-local synthetic library checks movement
+and initiative callbacks. Each Next requires one exact string property or
+Boolean state update before the initiative update. The host and a fresh
+observer check the resulting state.
+Both profiles use fixed inputs and test-only permissions. See the
+[proof boundaries](../../docs/NATIVE-MUTATION-ASSESSMENT.md#synthetic-framework-compatibility-mvp-2h8)
+before interpreting the results. Connected PF2E initialization remains paused.
 
 ## Isolated native pathfinding proof
 

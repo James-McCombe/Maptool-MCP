@@ -441,6 +441,16 @@ fixture-specific permissions, independent host observations and fresh join
 checks. Its test approval mechanism is outside the production console's
 interactive authorization path.
 
+The [synthetic framework trials](NATIVE-MUTATION-ASSESSMENT.md#synthetic-framework-compatibility-mvp-2h8)
+use separate clients for ordinary initialization and for gameplay. The
+shared native overlay supplies selected-map initiative reads and a closed
+frame query. Headless JavaScript string property and Boolean state changes require a
+single-use grant bound to the exact client, campaign generation, map, token,
+typed value and model thread. Only isolated fixtures issue these grants.
+The token update and initiative advance are separate native messages.
+A failed or uncertain effect stops further publication. There is no rollback
+guarantee and no new production authorization.
+
 ## Human authority and incremental development
 
 - Preserve human GM authority to inspect, interrupt, correct and override AI
