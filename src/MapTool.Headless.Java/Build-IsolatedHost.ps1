@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)] [string] $JavaHome,
     [Parameter(Mandatory)] [string] $MapToolApp,
     [Parameter(Mandatory)] [string] $UpstreamSource,
-    [switch] $Rehearsal
+    [switch] $Rehearsal,
+    [switch] $Mutation
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
@@ -57,10 +58,20 @@ $deps = Get-ChildItem -LiteralPath $MapToolApp -File -Filter '*.jar' |
     Where-Object Name -ne 'MapTool.jar' | ForEach-Object FullName
 $classpath = (@($classes, $jar) + @($deps)) -join ';'
 $roots = @($sources, (Join-Path $hostSource 'java'))
+if ($Mutation) {
+    # Compile the same host overlay against the synthetic entry point. Share
+    # only isolation guards with the original campaign-based host.
+    $roots = @($sources, (Join-Path $hostSource 'java/IsolatedNetworkGuard.java'),
+        (Join-Path $hostSource 'java/IsolatedPreferencesFactory.java'))
+    $side = if ($Rehearsal) { 'client' } else { 'host' }
+    $roots += (Join-Path $PSScriptRoot 'src/isolatedMutation/common')
+    $roots += (Join-Path $PSScriptRoot "src/isolatedMutation/$side")
+}
 if ($Rehearsal) {
     . (Join-Path $PSScriptRoot 'PathPreviewBuild.ps1')
     $roots += (New-PathPreviewSources $repo $buildPath $UpstreamSource)
-    $roots += @('src/main/java','src/test/java','src/isolatedRehearsal/java',
+    if (!$Mutation) { $roots += (Join-Path $PSScriptRoot 'src/isolatedRehearsal/java') }
+    $roots += @('src/main/java','src/test/java',
         'src/isolatedPathfinding/java','src/isolatedPathfinding/test') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
 }

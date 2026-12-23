@@ -1,5 +1,28 @@
 # Milestone history and validation
 
+## MVP 2E isolated vanilla mutation validation
+
+One [isolated MapTool 1.18.9 run](docs/NATIVE-MUTATION-ASSESSMENT.md#mvp-2e-synthetic-only-validation)
+verified both native writes over a single persistent synthetic GM connection.
+Initiative advanced from the first entry to the second in round 1. The second
+token moved from (2, 2) through (3, 2) to (4, 2). Its previous pixel position
+was (100, 100), its final position was (200, 100), and the ordered path and
+both endpoint waypoints matched. The writer and server agreed after each
+operation. The host accepted exactly one initiative update and one token update.
+
+The host accepted ten `GetZone` requests from the writer before it disconnected
+and one from a new passive GM. That GM verified the initial campaign import
+and fresh map response with zero writes. The final server state matched
+after both departures. All test JVMs
+exited, Windows TCP checks confirmed closure and temporary run files were
+removed.
+
+The offline supervisor, host policy, fixture and native round-trip tests
+passed, along with the existing isolation suite and focused mutation safety,
+initiative and movement regressions. This test adds no production MCP writes.
+Personal campaigns, framework callbacks, desktop parity and MVP 2F remain
+outside this validation.
+
 ## MVP 2D offline native token movement
 
 The [movement proof](docs/PROTOCOL.md#offline-native-movement-proof-mvp-2d)

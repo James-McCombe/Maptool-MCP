@@ -61,6 +61,26 @@ Reuse [native A*](NATIVE-PATHFINDING.md#persistent-gm-observer) and prove lossle
 3. **2E and 2F, separate approvals.** Use the disposable vanilla host first. Compare the sender's result with the host and a fresh join, including movement history. Then seek authorization for exact live operations with GM observation. No automated restoration. Check both GM and player at major releases.
 4. **2G and 2H, separate framework decision.** Deny unknown or hook-dependent cases until veto, fog, completion and other effects can be demonstrated. Keep [6C.3D](HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d) paused. Require separate authorization for a PF2E round.
 
+## MVP 2E: synthetic-only validation
+
+The [test launcher](../src/MapTool.Headless.Java/Test-IsolatedMutation.ps1)
+reuses the pinned host overlay and network guards. The isolated build replaces
+the campaign loader with a [synthetic host](../src/MapTool.Headless.Java/src/isolatedMutation/host/IsolatedHost.java).
+The host admits one writer, then one passive GM after the writer disconnects.
+Both ends check the exact native messages against [independent expectations](../src/MapTool.Headless.Java/src/isolatedMutation/common/VanillaFixture.java).
+The test supplies fixed approvals for this fixture only. It does not exercise
+an interactive owner approval flow or expose a production write tool.
+
+Stock campaign copying assigns new token exposure IDs. Validate these once
+at startup and retain them for every comparison. Compare the complete map
+using deterministic protobuf serialization and token ID order. Preserve
+initiative order, path cells and waypoints exactly. Check the fresh GM's
+initial campaign and imported model before requesting a map refresh so the
+refresh cannot conceal missing history. This [single-writer result](../CHANGELOG.md#mvp-2e-isolated-vanilla-mutation-validation)
+does not establish atomicity, desktop callback behavior or framework safety.
+See the [launcher instructions](../src/MapTool.Headless.Java/README.md#isolated-synthetic-native-mutation-validation-mvp-2e)
+for the separate hosting authorization.
+
 ## Reuse trade-off
 
 Adapting pinned primitives is moderate work and avoids another protocol stack or pathfinder. A client-only backport cannot change server ordering. A matched upgrade is substantially larger and leaves callbacks coupled to the UI. Upstream `ServerMessageHandlerModelThreadTest` covers map and label events. `InitiativeListTest` covers current-entry handling during edits. Reuse these patterns and add direct write/read cases. A dedicated server still needs independent verification because `InitiativeList.getZone()` can consult the global client campaign. Verify licensing and provenance before adapting external material.

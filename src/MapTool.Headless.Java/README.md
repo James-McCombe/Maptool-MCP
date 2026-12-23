@@ -125,6 +125,31 @@ path, previous coordinates and unrelated fields. The legacy C# `setXY`
 command leaves the old path in place. See the [movement proof and limits](../../docs/PROTOCOL.md#offline-native-movement-proof-mvp-2d).
 There is no live server or MCP write tool in this proof.
 
+## Isolated synthetic native mutation validation (MVP 2E)
+
+`Test-IsolatedMutation.ps1` is separate from `Invoke-NativeClient.ps1`, its
+ordinary build and integrated offline suite. The default mode runs offline
+tests only and starts no host. `-HostValidation` starts an isolated vanilla
+1.18.9 host with a synthetic GM. The scenario has two initiative entries
+with round fixed at one. It advances from the first entry to the second, then
+moves the second token from (2,2) to (4,2) through (3,2). It compares sender
+state with the actual host, waits for the writer to exit and checks settled
+state from one fresh passive GM session. The host uses an isolated hidden
+desktop runtime. The test does not control the user's desktop or verify a GM
+GUI. It uses no owner credentials, real campaign input, personal server or
+production MCP write. Framework and macro behavior are outside this proof.
+
+The default offline checks use the pinned Java, dependencies and source
+paths assigned above.
+
+```powershell
+.\src\MapTool.Headless.Java\Test-IsolatedMutation.ps1 @native
+```
+
+Host validation requires separate authorization and uses the same command
+with `-HostValidation`. See the [verification design](../../docs/NATIVE-MUTATION-ASSESSMENT.md#mvp-2e-synthetic-only-validation)
+and [recorded result](../../CHANGELOG.md#mvp-2e-isolated-vanilla-mutation-validation).
+
 ## Isolated native pathfinding proof
 
 The isolated pathfinding test launcher requires the pinned standalone

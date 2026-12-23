@@ -358,6 +358,16 @@ validation of operation-specific callbacks and
 preservation. See the [native mutation assessment](NATIVE-MUTATION-ASSESSMENT.md#operation-findings)
 and [offline safety tests](../src/MapTool.Headless.Java/README.md#offline-native-mutation-safeguards-mvp-2b).
 
+### Isolated synthetic native mutation validation (MVP 2E)
+
+The standalone launcher keeps default offline tests separate from isolated
+host validation. The latter exercises two initiative entries at round one
+and a synthetic token move, then checks host and fresh passive-client state.
+The host uses a hidden desktop runtime without controlling the user's desktop
+or verifying a GM GUI. See the [Java adapter README](../src/MapTool.Headless.Java/README.md#isolated-synthetic-native-mutation-validation-mvp-2e)
+for invocation and the [mutation assessment](NATIVE-MUTATION-ASSESSMENT.md#mvp-2e-synthetic-only-validation)
+for boundaries.
+
 ### Offline movement planning (MVP 2D)
 
 Movement shares the approval coordinator with initiative. Proposal
