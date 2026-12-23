@@ -22,6 +22,7 @@ public final class DatastoreWriteEvidenceTests {
         delegateFailure();
         cancelledAfterReturn();
         wrongThread();
+        linkedWrites();
         System.out.println("PASS isolated datastore evidence");
     }
 
@@ -165,6 +166,43 @@ public final class DatastoreWriteEvidenceTests {
         require(worker.join(Duration.ofSeconds(5)));
         require(evidence.report().get("failureStage").getAsString().equals("frame-order"));
         assertFalse(evidence.report(), "encoded", "delegateEntered", "uncertain");
+    }
+
+    private static void linkedWrites() {
+        var first = new DatastoreWriteEvidence(1);
+        var second = new DatastoreWriteEvidence(2);
+        for (int write = 1; write <= LinkedFixture.DATA_COUNT; write++) {
+            var evidence = write == 1 ? first : second;
+            var frame = LinkedFixture.update(write);
+            var update = frame.getUpdateDataMsg();
+            evidence.arm();
+            evidence.acceptNotification(update.getType(), update.getNamespace(), update.getValue());
+            evidence.encoded(frame.toByteArray());
+            evidence.beforeDelegate(frame);
+            evidence.afterDelegate(frame);
+            evidence.commandReturned();
+            require(evidence.commandCompletion().isDone() && !evidence.commandCompletion().isCompletedExceptionally());
+            require(!evidence.completeLocally());
+        }
+        for (var evidence : new DatastoreWriteEvidence[]{first, second}) {
+            evidence.scriptReturned();
+            evidence.complete();
+            require(evidence.completeLocally());
+            assertTrue(evidence.report(), "notification", "commandReturned", "exactBaseline", "completed");
+        }
+        var wrong = new DatastoreWriteEvidence(2);
+        wrong.arm();
+        var update = LinkedFixture.update(1).getUpdateDataMsg();
+        denied(() -> wrong.acceptNotification(update.getType(), update.getNamespace(), update.getValue()));
+        assertFalse(wrong.report(), "notification", "delegateEntered");
+        var wrongValue = new DatastoreWriteEvidence(2);
+        var expected = LinkedFixture.update(2).getUpdateDataMsg();
+        var value = expected.getValue().toBuilder().setStringValue("wrong").build();
+        wrongValue.arm();
+        wrongValue.acceptNotification(expected.getType(), expected.getNamespace(), value);
+        denied(() -> wrongValue.encoded(DatastoreFixture.update(value).toByteArray()));
+        assertTrue(wrongValue.report(), "exactNotification");
+        assertFalse(wrongValue.report(), "exactBaseline", "delegateEntered");
     }
 
     private static DatastoreWriteEvidence armedNotification(GameDataValueDto value) {

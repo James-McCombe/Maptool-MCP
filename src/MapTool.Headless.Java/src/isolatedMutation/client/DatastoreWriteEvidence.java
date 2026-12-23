@@ -9,6 +9,9 @@ import net.rptools.maptool.server.proto.Message;
 
 /** One-use script notification, exact frame, native queue and local completion evidence. */
 final class DatastoreWriteEvidence {
+    private final Message expected;
+    private final String property;
+    private final boolean originalValue;
     private final CompletableFuture<Void> commandDone = new CompletableFuture<>();
     private Thread notificationThread;
     private byte[] armedFrame;
@@ -16,6 +19,22 @@ final class DatastoreWriteEvidence {
     private boolean delegateEntered, delegateReturned, commandReturned, scriptReturned, callbackTransferReturned, completed;
     private String failureStage = "none";
     private String cleanupStage = "none";
+
+    DatastoreWriteEvidence() {
+        this(DatastoreFixture.update(), true);
+    }
+
+    DatastoreWriteEvidence(int linkedWrite) {
+        this(LinkedFixture.update(linkedWrite), linkedWrite == 1);
+    }
+
+    private DatastoreWriteEvidence(Message expected, boolean originalValue) {
+        this.expected = expected;
+        this.originalValue = originalValue;
+        property = expected.getUpdateDataMsg().getValue().getName();
+    }
+
+    String property() { return property; }
 
     synchronized void arm() {
         check(!armed, "arm");
@@ -25,7 +44,7 @@ final class DatastoreWriteEvidence {
     synchronized void acceptNotification(String type, String namespace, GameDataValueDto value) {
         check(armed && !notification, "notification-order");
         check(DatastoreFixture.TYPE.equals(type) && DatastoreFixture.NAMESPACE.equals(namespace) && value != null
-                && DatastoreFixture.PROPERTY.equals(value.getName()), "notification-target");
+                && property.equals(value.getName()), "notification-target");
         notification = true;
         notificationThread = Thread.currentThread();
         armedFrame = DatastoreFixture.update(value).toByteArray();
@@ -35,20 +54,20 @@ final class DatastoreWriteEvidence {
         check(notification && !encoded && notificationThread == Thread.currentThread() && bytes != null, "frame-order");
         encoded = true;
         exactNotification = Arrays.equals(armedFrame, bytes);
-        exactBaseline = Arrays.equals(DatastoreFixture.update().toByteArray(), bytes);
-        typedEquivalent = DatastoreFixture.typedEquivalent(bytes);
+        exactBaseline = Arrays.equals(expected.toByteArray(), bytes);
+        typedEquivalent = originalValue ? DatastoreFixture.typedEquivalent(bytes) : equivalentMessage(bytes);
         check(exactNotification, "frame-notification");
         check(exactBaseline, "frame-baseline");
     }
 
     synchronized void beforeDelegate(Message message) {
-        check(encoded && exactNotification && exactBaseline && !delegateEntered && message.equals(DatastoreFixture.update()),
+        check(encoded && exactNotification && exactBaseline && !delegateEntered && message.equals(expected),
                 "delegate-entry");
         delegateEntered = true;
     }
 
     synchronized void afterDelegate(Message message) {
-        if (!delegateEntered || delegateReturned || !message.equals(DatastoreFixture.update())) throw fail("delegate-return");
+        if (!delegateEntered || delegateReturned || !message.equals(expected)) throw fail("delegate-return");
         delegateReturned = true;
         check(true, "delegate-return");
     }
@@ -128,5 +147,12 @@ final class DatastoreWriteEvidence {
 
     private void check(boolean valid, String stage) {
         if (!valid || !failureStage.equals("none")) throw fail(stage);
+    }
+
+    /** Diagnostic only. Exact-byte admission remains mandatory. */
+    private boolean equivalentMessage(byte[] bytes) {
+        if (bytes.length > 4096) return false;
+        try { return expected.equals(Message.parseFrom(bytes)); }
+        catch (com.google.protobuf.InvalidProtocolBufferException invalid) { return false; }
     }
 }

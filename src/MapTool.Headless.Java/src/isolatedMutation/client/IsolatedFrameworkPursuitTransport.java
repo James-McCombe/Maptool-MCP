@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package net.rptools.maptool.headless;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import java.awt.EventQueue;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.List;
 import net.rptools.clientserver.simple.connection.Connection;
 import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
 import net.rptools.maptool.model.library.proto.AddOnLibraryListDto;
@@ -15,10 +18,13 @@ import net.rptools.maptool.server.proto.ZoneDto;
 /** Only the exact literal fixture's move and ordered delta/initiative groups may leave the writer. */
 final class IsolatedFrameworkPursuitTransport extends IsolatedEncounterTransport {
     private final boolean combined;
-    private final DatastoreWriteEvidence dataEvidence;
+    private final boolean linked;
+    private final List<DatastoreWriteEvidence> dataEvidence;
     private volatile boolean wireDataVerified, wireAddOnsVerified, initialReadVerified;
     private volatile boolean dataArmed, dataConfirmed;
     private volatile int dataWrites;
+    private volatile String dataSnapshotDigest;
+    private volatile int dataSnapshotCount = -1;
     private String milestone = "ready";
 
     IsolatedFrameworkPursuitTransport(Connection delegate, String username, IsolatedEncounterClient.Report report) {
@@ -27,13 +33,44 @@ final class IsolatedFrameworkPursuitTransport extends IsolatedEncounterTransport
 
     IsolatedFrameworkPursuitTransport(Connection delegate, String username, IsolatedEncounterClient.Report report,
                                      boolean combined) {
-        super(delegate, username, report, FrameworkPursuitFixture.OPERATION_COUNT, FrameworkPursuitFixture.FRAME_COUNT);
+        this(delegate, username, report, combined, false);
+    }
+
+    IsolatedFrameworkPursuitTransport(Connection delegate, String username, IsolatedEncounterClient.Report report,
+                                     boolean combined, boolean linked) {
+        super(delegate, username, report, linked ? LinkedFixture.OPERATION_COUNT : FrameworkPursuitFixture.OPERATION_COUNT,
+                linked ? LinkedFixture.FRAME_COUNT : FrameworkPursuitFixture.FRAME_COUNT);
+        require(!linked || combined);
         this.combined = combined;
-        dataEvidence = combined ? new DatastoreWriteEvidence() : null;
+        this.linked = linked;
+        dataEvidence = linked ? List.of(new DatastoreWriteEvidence(1), new DatastoreWriteEvidence(2))
+                : combined ? List.of(new DatastoreWriteEvidence()) : List.of();
     }
 
     boolean combined() { return combined; }
-    DatastoreWriteEvidence dataEvidence() { return dataEvidence; }
+    @Override boolean linked() { return linked; }
+    int startupReads() { return linked ? LinkedFixture.MAP_IDS.size() : 1; }
+    int expectedDataWrites() { return dataEvidence.size(); }
+    DatastoreWriteEvidence dataEvidence() { return dataEvidence.getFirst(); }
+    DatastoreWriteEvidence dataEvidence(int index) { return dataEvidence.get(index); }
+    boolean dataComplete() { return dataEvidence.stream().allMatch(DatastoreWriteEvidence::completeLocally); }
+    boolean dataUntouched() { return dataEvidence.stream().allMatch(DatastoreWriteEvidence::untouched); }
+    boolean hasDataFailure() { return dataEvidence.stream().anyMatch(DatastoreWriteEvidence::hasFailure); }
+    JsonElement dataReport() {
+        if (!linked) return dataEvidence().report();
+        var items = new JsonArray();
+        dataEvidence.forEach(evidence -> items.add(evidence.report()));
+        return items;
+    }
+    synchronized void recordDataSnapshot(DataStoreDto data, int completedWrites) {
+        require(linked && completedWrites >= dataSnapshotCount);
+        LinkedFixture.assertData(data, completedWrites);
+        dataSnapshotDigest = LinkedFixture.digest(data);
+        dataSnapshotCount = completedWrites;
+    }
+    String dataSnapshotDigest() { return dataSnapshotDigest; }
+    int dataSnapshotVerifiedWrites() { return dataSnapshotCount; }
+    boolean dataConfirmed() { return dataConfirmed; }
     boolean wireDataVerified() { return wireDataVerified; }
     boolean wireAddOnsVerified() { return wireAddOnsVerified; }
     int dataWrites() { return dataWrites; }
@@ -41,51 +78,55 @@ final class IsolatedFrameworkPursuitTransport extends IsolatedEncounterTransport
 
     synchronized void armData() {
         require(combined && writer && clean() && EventQueue.isDispatchThread() && !dataArmed && !dataConfirmed
-                && wireDataVerified && wireAddOnsVerified && initialReadVerified && !readOutstanding && reads() == 1
-                && wireWrites() == 0 && dataWrites == 0 && milestone.equals("initReady"));
+                && wireDataVerified && wireAddOnsVerified && initialReadVerified && !readOutstanding && reads() == startupReads()
+                && wireWrites() == 0 && dataWrites == 0 && milestone.equals("initReady")
+                && (!linked || dataSnapshotCount == 0));
         dataArmed = true;
     }
 
     synchronized void confirmData() {
         require(combined && writer && clean() && EventQueue.isDispatchThread() && dataArmed && !dataConfirmed
-                && dataWrites == 1 && dataEvidence.completeLocally() && milestone.equals("initialized"));
+                && dataWrites == expectedDataWrites() && dataComplete() && milestone.equals("initialized")
+                && (!linked || dataSnapshotCount == expectedDataWrites()));
         dataArmed = false;
         dataConfirmed = true;
     }
 
     synchronized void milestone(String type, ZoneDto zone, int calls) throws IOException {
         require(combined && writer && clean() && wireDataVerified && wireAddOnsVerified && initialReadVerified
-                && !readOutstanding && reads() == 1 && wireWrites() == 0 && calls == 0);
-        VanillaFixture.assertZone(fixtureBaseline(initialCampaign.getZones(0)), zone);
+                && !readOutstanding && reads() == startupReads() && wireWrites() == 0 && calls == 0);
+        VanillaFixture.assertZone(linked ? LinkedFixture.zone(linkedBaseline(), VanillaFixture.MAP_ID)
+                : fixtureBaseline(initialCampaign.getZones(0)), zone);
         require(switch (type) {
             case "initReady" -> milestone.equals("ready") && !dataArmed && !dataConfirmed && dataWrites == 0;
             case "initialized" -> milestone.equals("initReady") && dataArmed && !dataConfirmed
-                    && dataWrites == 1 && dataEvidence.completeLocally();
+                    && dataWrites == expectedDataWrites() && dataComplete();
             case "registered" -> milestone.equals("initialized") && !dataArmed && dataConfirmed
-                    && dataWrites == 1 && dataEvidence.completeLocally();
+                    && dataWrites == expectedDataWrites() && dataComplete();
             default -> false;
         });
-        reportMilestone(type, zone, calls);
+        reportMilestone(type, linked ? linkedGroup().get(VanillaFixture.MAP_ID) : zone, calls);
         milestone = type;
     }
 
     @Override protected boolean validGameData(DataStoreDto data) {
         if (!combined) return super.validGameData(data);
         require(!wireDataVerified);
-        DatastoreFixture.assertData(data, !writer);
+        if (linked) recordDataSnapshot(data, writer ? 0 : expectedDataWrites());
+        else DatastoreFixture.assertData(data, !writer);
         wireDataVerified = true;
         return true;
     }
 
     @Override protected boolean validAddOns(AddOnLibraryListDto libraries) {
         if (!combined) return super.validAddOns(libraries);
-        require(!wireAddOnsVerified && libraries.equals(CombinedFixture.advertisement()));
+        require(!wireAddOnsVerified && libraries.equals(linked ? LinkedFixture.advertisement() : CombinedFixture.advertisement()));
         wireAddOnsVerified = true;
         return true;
     }
 
     @Override protected int framesAfterStep(int completedOperations) {
-        return FrameworkPursuitFixture.framesAfterStep(completedOperations);
+        return linked ? LinkedFixture.framesAfterStep(completedOperations) : FrameworkPursuitFixture.framesAfterStep(completedOperations);
     }
 
     @Override protected ZoneDto fixtureBaseline(ZoneDto observed) {
@@ -114,12 +155,12 @@ final class IsolatedFrameworkPursuitTransport extends IsolatedEncounterTransport
             require(wireDataVerified && wireAddOnsVerified && initialCampaign != null);
             if (message.hasUpdateDataMsg()) {
                 require(writer && dataArmed && !dataConfirmed && initialReadVerified && !readOutstanding
-                        && reads() == 1 && wireWrites() == 0 && dataWrites == 0);
-                dataEvidence.encoded(bytes);
+                        && reads() == startupReads() && wireWrites() == 0 && dataWrites < expectedDataWrites());
+                dataEvidence(dataWrites).encoded(bytes);
                 return;
             }
             if (writer && (!dataConfirmed || !milestone.equals("registered"))) {
-                require(message.equals(read) && !dataArmed && reads() == 0);
+                require((linked ? message.hasGetZoneMsg() : message.equals(read)) && !dataArmed && reads() < startupReads());
             }
         }
         super.checkOutgoingApplication(message);
@@ -127,34 +168,38 @@ final class IsolatedFrameworkPursuitTransport extends IsolatedEncounterTransport
 
     @Override protected void beforeOutgoingDelegate(Message message) {
         if (combined && message.hasUpdateDataMsg()) {
-            dataEvidence.beforeDelegate(message);
+            dataEvidence(dataWrites).beforeDelegate(message);
             dataWrites++;
         }
     }
 
     @Override protected void afterOutgoingDelegate(Message message) {
-        if (combined && message.hasUpdateDataMsg()) dataEvidence.afterDelegate(message);
+        if (combined && message.hasUpdateDataMsg()) dataEvidence(dataWrites - 1).afterDelegate(message);
     }
 
     @Override protected boolean validIncomingScenarioMessage(Message message) throws IOException {
         boolean accepted = super.validIncomingScenarioMessage(message);
-        if (combined && accepted && message.hasPutZoneMsg() && reads() == 1) initialReadVerified = true;
+        if (combined && accepted && message.hasPutZoneMsg() && reads() == startupReads()) initialReadVerified = true;
         return accepted;
     }
 
     @Override protected synchronized IllegalStateException reject(String category) {
         // A later gameplay failure retires the transport but does not erase independently
         // confirmed initialization evidence.
-        if (combined && dataEvidence != null && !dataConfirmed) {
-            if (closing || category.equals("disconnect-before-close")) dataEvidence.cleanupFailed(category);
-            dataEvidence.transportRejected(category);
+        if (combined && dataEvidence != null && !dataEvidence.isEmpty() && !dataConfirmed) {
+            int index = Math.min(dataWrites, dataEvidence.size() - 1);
+            if (dataWrites > 0 && !dataEvidence(dataWrites - 1).commandCompletion().isDone()) index = dataWrites - 1;
+            var evidence = dataEvidence(index);
+            if (closing || category.equals("disconnect-before-close")) evidence.cleanupFailed(category);
+            evidence.transportRejected(category);
         }
         return super.reject(category);
     }
 
     @Override synchronized boolean complete() {
         return super.complete() && (!combined || (wireDataVerified && wireAddOnsVerified && initialReadVerified
-                && (writer ? dataConfirmed && milestone.equals("registered") && dataWrites == 1
-                        && dataEvidence.completeLocally() : dataWrites == 0 && dataEvidence.untouched())));
+                && (!linked || dataSnapshotCount == expectedDataWrites())
+                && (writer ? dataConfirmed && milestone.equals("registered") && dataWrites == expectedDataWrites()
+                        && dataComplete() : dataWrites == 0 && dataUntouched())));
     }
 }

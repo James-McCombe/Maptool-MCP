@@ -21,7 +21,17 @@
              ready = false;
 --- a/net/rptools/maptool/headless/NativeMutationIpc.java
 +++ b/net/rptools/maptool/headless/NativeMutationIpc.java
-@@ -142,7 +142,9 @@
+@@ -69,6 +69,8 @@
+         this.playerName = client.getPlayer().getName();
+         this.roster = roster(client);
+         this.fixture = fixture;
+-        this.coordinator = NativeMutation.forClient(client);
++        this.coordinator = fixture instanceof IsolatedFrameworkPursuitIpc writer && writer.isLinked()
++                ? writer.linkedCoordinator()
++                : NativeMutation.forClient(client);
+     }
+ 
+@@ -142,7 +144,9 @@
      private boolean scopeValid() {
          if (retired || !NativeAdapter.pathPreviewAvailable(client) || !StageOne.passiveRuntimeReady()
                  || !NativeEvents.mutationPolicyAvailable() || StageOne.campaignGeneration() != generation
@@ -32,3 +42,14 @@
                  || !playerName.equals(client.getPlayer().getName())
                  || !roster.equals(roster(client)) || roster.isEmpty() || roster.size() > 2
                  || roster.stream().distinct().count() != roster.size()
+@@ -156,7 +160,9 @@
+         for (var zone : campaign.getZones()) {
+             tokens += zone.getAllTokens().size();
+             if (tokens > MAX_CAMPAIGN_TOKENS) return false;
+-            if (fixture != null && zone != target) {
++            if (fixture != null && zone != target
++                    && !(fixture instanceof IsolatedFrameworkPursuitIpc linked
++                        && linked.linkedZone(zone))) {
+                 if (!fixture.localLibrary(zone)) return false;
+                 continue;
+             }

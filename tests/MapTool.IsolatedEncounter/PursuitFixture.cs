@@ -12,7 +12,7 @@ namespace MapTool.IsolatedEncounter;
 internal static partial class Program
 {
     /// <summary>Policy and approval for the disposable five-actor chase only.</summary>
-    private sealed class PursuitFixture(Action<int> verifyHost, bool framework = false, bool combined = false)
+    private sealed class PursuitFixture(Action<int> verifyHost, bool framework = false, bool combined = false, bool linked = false)
     {
         private const int Hero = 1;
         private const int Units = 5;
@@ -33,6 +33,8 @@ internal static partial class Program
         public int Approvals { get; private set; }
         public bool IsFramework => framework;
         public bool IsCombined => combined;
+        public bool IsLinked => linked;
+        public int OperationCount => linked ? 2 : Steps;
         public bool PostDenialVerified { get; private set; }
         public object? LastMovement { get; private set; }
         public JsonElement? LastGameplay { get; private set; }
@@ -40,12 +42,15 @@ internal static partial class Program
             ? new(CampaignId, MapId, RequestAsync) { FixturePreview = Preview }
             : new(CampaignId, MapId, RequestAsync);
 
-        private static JsonElement Metadata(int number)
+        private JsonElement Metadata(int number)
         {
             bool move = number % 2 == 1;
             int turns = number / 2;
             string actor = Actors[turns % Actors.Length];
-            string[] effects = move ? ["putToken"] :
+            string[] effects = move ? ["putToken"] : linked
+                ? [$"setProperty:{MapId}:{actor}:FixtureCounter=ready", $"setState:{MapId}:{actor}:FixtureAlert=true",
+                    $"setProperty:{MasterMapId}:{MasterId}:FixtureCounter=ready", $"setState:{CopyMapId}:{CopyId}:FixtureAlert=false",
+                    "updateInitiative"] :
                 [turns <= Actors.Length ? $"setProperty:{actor}:FixtureCounter=ready" : $"setState:{actor}:FixtureAlert=true", "updateInitiative"];
             return JsonSerializer.SerializeToElement(new
             {
@@ -276,9 +281,7 @@ internal static partial class Program
         {
             await SelfChecksAsync();
             var maps = await QueryAsync(client, "list_maps", null, token);
-            Require(maps.GetProperty("maps").GetArrayLength() == 1 &&
-                String(maps.GetProperty("maps")[0], "id") == MapId &&
-                String(maps.GetProperty("maps")[0], "name") == "Synthetic pursuit map");
+            VerifyMaps(maps, linked);
             var geometry = await QueryAsync(client, "get_map_geometry", MapArgs(), token);
             var grid = geometry.GetProperty("grid");
             Require(String(geometry, "campaignId") == CampaignId && String(geometry, "mapId") == MapId &&
@@ -340,6 +343,63 @@ internal static partial class Program
             await VerifyStateAsync(client, 0, token);
         }
 
+        private const string MasterMapId = "A0000000000000000000000000000010";
+        private const string CopyMapId = "A0000000000000000000000000000011";
+        private const string MasterId = "A0000000000000000000000000000012";
+        private const string CopyId = "A0000000000000000000000000000013";
+        private const string DecoyId = "A0000000000000000000000000000014";
+
+        private static void VerifyMaps(JsonElement result, bool linked)
+        {
+            var maps = result.GetProperty("maps").EnumerateArray().ToDictionary(map => String(map, "id")!);
+            Require(maps.Count == (linked ? 3 : 1) && maps.ContainsKey(MapId) &&
+                String(maps[MapId], "name") == "Synthetic pursuit map");
+            if (linked)
+                Require(maps.ContainsKey(MasterMapId) && maps.ContainsKey(CopyMapId) &&
+                    String(maps[MasterMapId], "name") == "Synthetic master map" &&
+                    String(maps[CopyMapId], "name") == "Synthetic copy map");
+        }
+
+        private static async Task VerifyLinkedMapsAsync(McpClient client, int completedOperations, CancellationToken token)
+        {
+            VerifyMaps(await QueryAsync(client, "list_maps", null, token), true);
+            await VerifyMapAsync(MasterMapId, [MasterId]);
+            await VerifyMapAsync(CopyMapId, [CopyId, DecoyId]);
+            await VerifyTokenAsync(MasterMapId, MasterId, "Synthetic master", 50, 50,
+                completedOperations == 2 ? "ready" : "prior");
+            await VerifyTokenAsync(CopyMapId, CopyId, "Synthetic copy", 100, 50, null);
+            await VerifyTokenAsync(CopyMapId, DecoyId, "Synthetic decoy", 200, 50, "decoy");
+
+            async Task VerifyMapAsync(string mapId, string[] expectedTokens)
+            {
+                var args = new Dictionary<string, object?> { ["mapId"] = mapId };
+                var listed = await QueryAsync(client, "list_tokens", args, token);
+                Require(String(listed, "mapId") == mapId &&
+                    listed.GetProperty("tokens").EnumerateArray().Select(item => String(item, "id"))
+                        .Order().SequenceEqual(expectedTokens.Order()));
+                var encounter = await QueryAsync(client, "get_encounter", args, token);
+                Require(String(encounter, "campaignId") == CampaignId && String(encounter, "mapId") == mapId &&
+                    Int(encounter, "round") == 1 && Int(encounter, "current") == -1 &&
+                    encounter.GetProperty("entries").GetArrayLength() == 0);
+            }
+
+            async Task VerifyTokenAsync(string mapId, string id, string name, int x, int y, string? counter)
+            {
+                var args = new Dictionary<string, object?> { ["mapId"] = mapId, ["tokenId"] = id,
+                    ["properties"] = new[] { "fixturemarker", "FixtureCounter" } };
+                var details = await QueryAsync(client, "get_token", args, token);
+                Require(String(details, "campaignId") == CampaignId && String(details, "mapId") == mapId &&
+                    String(details, "tokenId") == id && String(details, "name") == name &&
+                    ReadPosition(details) == new Cell(x, y) && details.GetProperty("visible").GetBoolean() &&
+                    String(details, "layer") == "TOKEN");
+                var properties = details.GetProperty("properties");
+                Require(String(properties, "fixturemarker") == "preserve " + name &&
+                    (counter is null ? !properties.TryGetProperty("FixtureCounter", out _) : String(properties, "FixtureCounter") == counter));
+                // The existing MCP token details omit native states. Complete native token
+                // contents (including FixtureAlert) are validated by the isolated host and writer.
+            }
+        }
+
         private static async Task VerifySegmentAsync(McpClient client, Cell from, Cell to, bool blocked, CancellationToken token)
         {
             var segment = await QueryAsync(client, "check_movement_segment", new()
@@ -399,6 +459,7 @@ internal static partial class Program
                 positions[actor] = ReadPosition(cells[0]);
             }
             Require(positions.Distinct().Count() == Actors.Length);
+            if (linked) await VerifyLinkedMapsAsync(client, completedOperations, token);
         }
 
         private async Task<Route?> PreviewPathAsync(McpClient client, int actor, Cell destination, CancellationToken token)
@@ -479,7 +540,7 @@ internal static partial class Program
         {
             try
             {
-                Require(expectedStep is >= 1 and <= Steps && !token.IsCancellationRequested &&
+                Require(expectedStep >= 1 && expectedStep <= OperationCount && !token.IsCancellationRequested &&
                     proposal.Id != Guid.Empty && proposal.SessionId != Guid.Empty && proposals.Add(proposal.Id) &&
                     (session is null || session == proposal.SessionId) && (framework
                         ? proposal.Gameplay is { } gameplay && JsonElement.DeepEquals(gameplay, Metadata(expectedStep))

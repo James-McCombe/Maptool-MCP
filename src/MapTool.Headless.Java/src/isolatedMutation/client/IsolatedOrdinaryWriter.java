@@ -114,7 +114,7 @@ final class IsolatedOrdinaryWriter implements NativeFixtureClient.Rehearsal {
     @Override public synchronized void beforeWrite(String type, String namespace, String property) {
         if (!EventQueue.isDispatchThread() || NativeExecution.activeCallbackInitialization() == null || pending || completed
                 || !DatastoreFixture.TYPE.equals(type) || !DatastoreFixture.NAMESPACE.equals(namespace)
-                || !DatastoreFixture.PROPERTY.equals(property)) throw evidence.fail("ordinary-pre-write");
+                || !evidence.property().equals(property)) throw evidence.fail("ordinary-pre-write");
         evidence.arm();
         pending = true;
     }

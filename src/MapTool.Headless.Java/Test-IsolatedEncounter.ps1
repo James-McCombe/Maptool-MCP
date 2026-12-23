@@ -5,7 +5,8 @@ param(
     [switch] $HostValidation,
     [switch] $Chase,
     [switch] $Framework,
-    [switch] $Combined
+    [switch] $Combined,
+    [switch] $Linked
 )
 $ErrorActionPreference = 'Stop'
 $encounterBuildPaths = @{ JavaHome = $JavaHome; MapToolApp = $MapToolApp; UpstreamSource = $UpstreamSource }
@@ -13,14 +14,16 @@ $encounterHostValidation = $HostValidation
 $encounterChase = $Chase
 $encounterFramework = $Framework
 $encounterCombined = $Combined
-if (([int][bool]$encounterChase + [int][bool]$encounterFramework + [int][bool]$encounterCombined) -gt 1) { throw 'Conflicting isolated encounter profiles' }
+$encounterLinked = $Linked
+if (([int][bool]$encounterChase + [int][bool]$encounterFramework + [int][bool]$encounterCombined + [int][bool]$encounterLinked) -gt 1) { throw 'Conflicting isolated encounter profiles' }
 . (Join-Path $PSScriptRoot 'Test-IsolatedMutation.ps1')
+. (Join-Path $PSScriptRoot 'LinkedEncounterEvidence.ps1')
 
 function Assert-EncounterStep($Record, [int] $Step) {
     Assert-MutationCount $Record.step $Step 'encounter step'
 }
 
-function Assert-EncounterClient($Record, [int] $Step, [bool] $Observer, [bool] $Gameplay = $false, [bool] $Framework = $false, [int] $DataWrites = 0) {
+function Assert-EncounterClient($Record, [int] $Step, [bool] $Observer, [bool] $Gameplay = $false, [bool] $Framework = $false, [int] $DataWrites = 0, [switch] $Linked) {
     Assert-EncounterStep $Record $Step
     Assert-MutationDigest $Record
     $name = if ($Observer) { 'mvp2e-observer' } else { 'mvp2e-writer' }
@@ -35,14 +38,16 @@ function Assert-EncounterClient($Record, [int] $Step, [bool] $Observer, [bool] $
     if ($Observer) {
         Assert-MutationClientWrites $Record 0 0
         if ($Framework) { Assert-MutationCount $Record.deltaWrites 0 'observer delta writes' }
-        Assert-MutationReadCount $Record 1 1
+        $maps = if ($Linked) { 3 } else { 1 }
+        Assert-MutationReadCount $Record $maps $maps
     } else {
         if ($Framework) {
             $next = [int][Math]::Floor($Step / 2)
             Assert-MutationCount $Record.initiativeWrites $next 'client initiative writes'
             Assert-MutationCount $Record.movementWrites ([int][Math]::Ceiling($Step / 2)) 'client movements'
-            Assert-MutationCount $Record.deltaWrites $next 'client callback deltas'
-            Assert-MutationCount $Record.wireWrites ($Step + $next + $DataWrites) 'client total writes'
+            $deltas = if ($Linked) { 4 * $next } else { $next }
+            Assert-MutationCount $Record.deltaWrites $deltas 'client callback deltas'
+            Assert-MutationCount $Record.wireWrites ($Step + $deltas + $DataWrites) 'client total writes'
         } elseif ($Gameplay) {
             if ($Step -lt 0 -or $Step -gt 4) { throw 'Unexpected synthetic callback step' }
             # The first approved move has two distinct token frames, including the retained effect.
@@ -129,8 +134,11 @@ function Get-EncounterWriterSequence([int] $Steps, [bool] $Combined = $false) {
     'stopped'
 }
 
-function Get-EncounterProfile([bool] $Gameplay, [bool] $Chase, [bool] $Framework = $false, [bool] $Combined = $false) {
-    if (([int]$Gameplay + [int]$Chase + [int]$Framework + [int]$Combined) -gt 1) { throw 'Conflicting isolated encounter profiles' }
+function Get-EncounterProfile([bool] $Gameplay, [bool] $Chase, [bool] $Framework = $false, [bool] $Combined = $false, [bool] $Linked = $false) {
+    if (([int]$Gameplay + [int]$Chase + [int]$Framework + [int]$Combined + [int]$Linked) -gt 1) { throw 'Conflicting isolated encounter profiles' }
+    if ($Linked) {
+        return [pscustomobject]@{ Name = 'linked'; ClientClass = 'net.rptools.maptool.headless.IsolatedLinkedClient'; Operations = @('move', 'next') }
+    }
     if ($Combined) {
         return [pscustomobject]@{ Name = 'combined'; ClientClass = 'net.rptools.maptool.headless.IsolatedCombinedClient'; Operations = @('move', 'next') * 10 }
     }
@@ -157,13 +165,14 @@ function Assert-ChaseHostStep($Record, [int] $Step) {
     }
 }
 
-function Assert-FrameworkHostStep($Record, [int] $Step, [int] $DataWrites = 0) {
+function Assert-FrameworkHostStep($Record, [int] $Step, [int] $DataWrites = 0, [switch] $Linked) {
     $next = [int][Math]::Floor($Step / 2)
+    $deltas = if ($Linked) { 4 * $next } else { $next }
     Assert-MutationCount $Record.nextCount $next 'framework initiative advances'
     Assert-MutationCount $Record.moveCount ([int][Math]::Ceiling($Step / 2)) 'framework movements'
-    Assert-MutationCount $Record.deltaCount $next 'framework callback deltas'
+    Assert-MutationCount $Record.deltaCount $deltas 'framework callback deltas'
     foreach ($field in @('wireWrites', 'desktopWrites', 'verifiedWrites')) {
-        Assert-MutationCount $Record.$field ($Step + $next + $DataWrites) "framework host $field"
+        Assert-MutationCount $Record.$field ($Step + $deltas + $DataWrites) "framework host $field"
     }
     if ($Record.type -ceq 'clientDeparted' -and ($Record.writesComplete -isnot [bool] -or !$Record.writesComplete)) {
         throw 'Framework host did not reconcile complete writes at departure'
@@ -176,25 +185,45 @@ function Assert-CombinedData($Record, [bool] $Changed, [string] $Digest = '') {
         ($Digest -and $Record.dataSha256 -cne $Digest)) { throw 'Invalid combined datastore evidence' }
 }
 
-function Assert-CombinedHostStep($Record, [int] $Step, [bool] $Changed, [string] $Digest = '') {
-    Assert-FrameworkHostStep $Record $Step ([int]$Changed)
+function Assert-CombinedHostStep($Record, [int] $Step, [bool] $Changed, [string] $Digest = '', [switch] $Linked) {
+    $writes = if ($Linked -and $Changed) { 2 } else { [int]$Changed }
+    Assert-FrameworkHostStep $Record $Step $writes -Linked:$Linked
     Assert-CombinedData $Record $Changed $Digest
-    Assert-MutationCount $Record.dataWrites ([int]$Changed) 'host datastore writes'
-    Assert-MutationCount $Record.importedWrites ([int]$Changed) 'host datastore imports'
+    Assert-MutationCount $Record.dataWrites $writes 'host datastore writes'
+    Assert-MutationCount $Record.importedWrites $writes 'host datastore imports'
+    if ($Linked) { Assert-LinkedMaps $Record }
 }
 
-function Assert-CombinedClient($Record, [int] $Step, [bool] $Observer, [bool] $Changed, [string] $Digest) {
+function Assert-CombinedClient($Record, [int] $Step, [bool] $Observer, [bool] $Changed, [string] $Digest, [switch] $Linked) {
     $wrote = !$Observer -and $Changed
-    Assert-EncounterClient $Record $Step $Observer $false $true ([int]$wrote)
+    $writes = if ($Linked -and $wrote) { 2 } else { [int]$wrote }
+    Assert-EncounterClient $Record $Step $Observer $false $true $writes -Linked:$Linked
     Assert-CombinedData $Record $Changed $Digest
-    Assert-MutationCount $Record.dataWrites ([int]$wrote) 'client datastore writes'
+    Assert-MutationCount $Record.dataWrites $writes 'client datastore writes'
     $calls = if ($Observer) { 0 } else { $Step + [int][Math]::Floor($Step / 2) }
     Assert-MutationCount $Record.callbackCalls $calls 'registered callback calls'
-    if ($Record.type -cin @('initReady', 'initialized', 'registered')) { Assert-MutationReadCount $Record 1 1 }
+    if ($Linked) {
+        Assert-LinkedReads $Record $Step $Observer
+        $confirmed = $wrote -and $Record.type -cin @('registered', 'verified', 'stopped')
+        Assert-MutationCount $Record.dataSnapshotVerifiedWrites (2 * [int]$Changed) 'linked native datastore state'
+        if ($Record.dataConfirmed -isnot [bool] -or $Record.dataConfirmed -ne $confirmed) {
+            throw 'Linked host import confirmation is missing or premature'
+        }
+    }
+    elseif ($Record.type -cin @('initReady', 'initialized', 'registered')) { Assert-MutationReadCount $Record 1 1 }
     if ($Record.registered -isnot [bool] -or $Record.registered -ne $wrote -or
         $Record.wireDataVerified -isnot [bool] -or !$Record.wireDataVerified -or
         $Record.wireAddOnsVerified -isnot [bool] -or !$Record.wireAddOnsVerified) { throw 'Invalid combined registration evidence' }
-    $progress = $Record.dataEvidence
+    if ($Linked) {
+        if ($Record.dataEvidence -isnot [array] -or $Record.dataEvidence.Count -ne 2) { throw 'Both startup write records are required' }
+        foreach ($progress in $Record.dataEvidence) { Assert-CombinedWrite $progress $wrote }
+    } else {
+        Assert-CombinedWrite $Record.dataEvidence $wrote
+    }
+}
+
+function Assert-CombinedWrite($Progress, [bool] $Wrote) {
+    if ($Progress -isnot [pscustomobject]) { throw 'Malformed startup write record' }
     foreach ($key in @('armed', 'notification', 'encoded', 'exactNotification', 'exactBaseline', 'typedEquivalent',
             'delegateEntered', 'delegateReturned', 'commandReturned', 'completed', 'scriptReturned')) {
         if ($progress.$key -isnot [bool] -or $progress.$key -ne $wrote) { throw "Invalid combined datastore phase $key" }
@@ -205,7 +234,7 @@ function Assert-CombinedClient($Record, [int] $Step, [bool] $Observer, [bool] $C
     if ($progress.failureStage -cne 'none' -or $progress.cleanupStage -cne 'none') { throw 'Combined datastore lifecycle failure' }
 }
 
-function Assert-FrameworkDriverEvidence($Record, [int] $Step) {
+function Assert-FrameworkDriverEvidence($Record, [int] $Step, [switch] $Linked) {
     Assert-ChaseDriverEvidence $Record $Step
     $gameplay = $Record.gameplay
     if ($null -eq $gameplay -or @($gameplay.PSObject.Properties).Count -ne 4 -or
@@ -215,6 +244,8 @@ function Assert-FrameworkDriverEvidence($Record, [int] $Step) {
     if ($Step % 2 -eq 1) {
         if ($gameplay.phase -cne 'move' -or $gameplay.handler -cne 'onTokenMove' -or
             $gameplay.effects.Count -ne 1 -or $gameplay.effects[0] -cne 'putToken') { throw 'Invalid movement callback evidence' }
+    } elseif ($Linked) {
+        Assert-LinkedEffects $gameplay $Step
     } else {
         $actors = @('A0000000000000000000000000000003', 'A0000000000000000000000000000004', 'A0000000000000000000000000000007', 'A0000000000000000000000000000008', 'A0000000000000000000000000000009')
         $turn = [int]($Step / 2)
@@ -567,7 +598,7 @@ function Get-EncounterWriterProcess($Run, $Record) {
 
 function Wait-EncounterPhase($Run, [int] $HostCount, [int] $WriterCount, [int] $DriverCount, [int] $ObserverCount,
     [string] $TcpPhase, [int] $Timeout, [string] $Phase, [switch] $DriverExit, [switch] $ObserverExit, [switch] $HostExit) {
-    $combined = $Run.Profile -ceq 'combined'
+    $combined = $Run.Profile -cin @('combined','linked')
     $hostSequence = @(Get-EncounterHostSequence $Run.Operations $combined)
     $writerSequence = @(Get-EncounterWriterSequence $Run.Operations.Count $combined)
     $driverSequence = @('started') + @(Get-EncounterWriterSequence $Run.Operations.Count)
@@ -639,6 +670,7 @@ function Send-EncounterDriverLaunch($Run, $ClientBuild, $WriterStage, [string] $
     elseif ($Run.Profile -ceq 'chase') { $launch.Start.Arguments += ' chase' }
     elseif ($Run.Profile -ceq 'framework') { $launch.Start.Arguments += ' framework' }
     elseif ($Run.Profile -ceq 'combined') { $launch.Start.Arguments += ' combined' }
+    elseif ($Run.Profile -ceq 'linked') { $launch.Start.Arguments += ' linked' }
     elseif ($Run.Profile -cne 'encounter') { throw 'Unknown isolated encounter launch profile' }
     $Run.DriverChild = Start-IsolatedProcess $WriterStage $launch.Start
     $Run.DriverStartTime = $Run.DriverChild.Process.StartTime
@@ -686,8 +718,10 @@ function Write-EncounterTimings([string] $Operation, [double[]] $Timings) {
     Write-Host ('  {0}: min {1:F0} ms, avg {2:F0} ms, max {3:F0} ms' -f $Operation, $stats.Minimum, $stats.Average, $stats.Maximum)
 }
 
-function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $WriterStage, $ObserverStage, [string] $Dotnet, [string] $DriverDll, [switch] $Gameplay, [switch] $Chase, [switch] $Framework, [switch] $Combined) {
-    $profile = Get-EncounterProfile $Gameplay $Chase $Framework $Combined
+function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $WriterStage, $ObserverStage, [string] $Dotnet, [string] $DriverDll, [switch] $Gameplay, [switch] $Chase, [switch] $Framework, [switch] $Combined, [switch] $Linked) {
+    $profile = Get-EncounterProfile $Gameplay $Chase $Framework $Combined $Linked
+    # Both staged profiles use the same one-shot initialization and import confirmation protocol.
+    $Combined = $Combined -or $Linked
     $hostOffset = if ($Combined) { 2 } else { 0 }
     $writerOffset = if ($Combined) { 3 } else { 0 }
     $driverOffset = if ($Combined) { 1 } else { 0 }
@@ -722,7 +756,7 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
         Assert-MutationDigest $ready
         if ($Chase) { Assert-ChaseHostStep $ready 0 }
         if ($Framework) { Assert-FrameworkHostStep $ready 0 }
-        if ($Combined) { Assert-CombinedHostStep $ready 0 $false }
+        if ($Combined) { Assert-CombinedHostStep $ready 0 $false -Linked:$Linked }
         $initialRows = @(Get-IsolatedPairTcpRows $hostId 0 $run.Port)
         try {
             Assert-IsolatedPairTcpState $initialRows $hostId 0 $run.Port 'Unconnected'
@@ -746,14 +780,14 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
         Assert-MutationRoster $phase.Host[2] 'mvp2e-writer' 2
         if ($Combined) {
             foreach ($record in $phase.Writer) {
-                Assert-CombinedClient $record 0 $false $false $ready.dataSha256
-                Assert-MutationDigestMatch $ready $record
+                Assert-CombinedClient $record 0 $false $false $ready.dataSha256 -Linked:$Linked
+                Assert-EncounterDigests $ready $record -Linked:$Linked
             }
         } else {
             Assert-EncounterClient $phase.Writer[0] 0 $false $Gameplay $Framework
             Assert-MutationCount $phase.Driver[1].approvals 0 'initial MCP approvals'
         }
-        Assert-MutationDigestMatch $ready $phase.Writer[0]
+        Assert-EncounterDigests $ready $phase.Writer[0] -Linked:$Linked
         Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows 0 $driverId 0) 0 $driverId 0 'Closed'
         $rows = @(Get-IsolatedPairTcpRows $hostId $writerId $run.Port)
         Assert-IsolatedPairTcpState $rows $hostId $writerId $run.Port 'Connected'
@@ -767,26 +801,26 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
             $phase = Wait-EncounterPhase $run 4 2 1 0 'Connected' 15 'initialization arm'
             Assert-EncounterStep $phase.Host[-1] 0
             if ($phase.Host[-1].name -cne 'mvp2e-writer') { throw 'Unexpected initialization arm identity' }
-            Assert-CombinedHostStep $phase.Host[-1] 0 $false $ready.dataSha256
-            Assert-MutationDigestMatch $ready $phase.Host[-1]
+            Assert-CombinedHostStep $phase.Host[-1] 0 $false $ready.dataSha256 -Linked:$Linked
+            Assert-EncounterDigests $ready $phase.Host[-1] -Linked:$Linked
             $startupClock = [Diagnostics.Stopwatch]::StartNew()
             Send-MutationControl $run.DriverChild 'INITIALIZE'
             $phase = Wait-EncounterPhase $run 5 3 2 0 'Connected' 60 'initialization verification'
             $dataReady = $phase.Host[-1]
             Assert-EncounterStep $dataReady 0
             if ($dataReady.name -cne 'mvp2e-writer') { throw 'Unexpected initialization verification identity' }
-            Assert-CombinedHostStep $dataReady 0 $true
-            Assert-MutationDigestMatch $ready $dataReady
+            Assert-CombinedHostStep $dataReady 0 $true -Linked:$Linked
+            Assert-EncounterDigests $ready $dataReady -Linked:$Linked
             $dataDigest = $dataReady.dataSha256
             if ($dataDigest -ceq $ready.dataSha256) { throw 'Initializer did not change the expected datastore digest' }
-            Assert-CombinedClient $phase.Writer[-1] 0 $false $true $dataDigest
-            Assert-MutationDigestMatch $dataReady $phase.Writer[-1]
+            Assert-CombinedClient $phase.Writer[-1] 0 $false $true $dataDigest -Linked:$Linked
+            Assert-EncounterDigests $dataReady $phase.Writer[-1] -Linked:$Linked
             Assert-MutationCount $phase.Driver[-1].approvals 0 'initialization MCP approvals'
             $importMs = $startupClock.ElapsedMilliseconds
             Send-MutationControl $run.DriverChild 'CONFIRM'
             $phase = Wait-EncounterPhase $run 5 4 3 0 'Connected' 60 'registered gameplay readiness'
-            Assert-CombinedClient $phase.Writer[-1] 0 $false $true $dataDigest
-            Assert-MutationDigestMatch $dataReady $phase.Writer[-1]
+            Assert-CombinedClient $phase.Writer[-1] 0 $false $true $dataDigest -Linked:$Linked
+            Assert-EncounterDigests $dataReady $phase.Writer[-1] -Linked:$Linked
             Assert-MutationCount $phase.Driver[-1].approvals 0 'registered MCP approvals'
             if ($phase.Driver[-1].postDenialVerified -isnot [bool] -or !$phase.Driver[-1].postDenialVerified) {
                 throw 'Missing fresh post-denial preview evidence'
@@ -804,13 +838,17 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
             $phase = Wait-EncounterPhase $run ($hostCount + 1) ($step + $writerOffset) ($step + 1 + $driverOffset) 0 'Connected' 15 "step $step host arm"
             Assert-EncounterStep $phase.Host[$hostCount] $step
             if ($phase.Host[$hostCount].name -cne 'mvp2e-writer') { throw 'Encounter arm named an unexpected writer' }
+            if ($Linked) {
+                Assert-CombinedHostStep $phase.Host[$hostCount] ($step - 1) $true $dataDigest -Linked
+                Assert-EncounterDigests $previous $phase.Host[$hostCount] -Linked
+            }
             Send-MutationControl $run.DriverChild "STEP $step"
             $phase = Wait-EncounterPhase $run ($hostCount + 2) ($step + 1 + $writerOffset) ($step + 2 + $driverOffset) 0 'Connected' 45 "step $step verification"
             $verified = $phase.Host[$hostCount + 1]
             $writerEvidence = $phase.Writer[$step + $writerOffset]
             $driverEvidence = $phase.Driver[$step + 1 + $driverOffset]
             Assert-EncounterStep $verified $step
-            if ($Combined) { Assert-CombinedClient $writerEvidence $step $false $true $dataDigest }
+            if ($Combined) { Assert-CombinedClient $writerEvidence $step $false $true $dataDigest -Linked:$Linked }
             else { Assert-EncounterClient $writerEvidence $step $false $Gameplay $Framework }
             Assert-EncounterDriverStep $driverEvidence $step $Gameplay
             if ($Gameplay) { Assert-GameplayHostFrames $verified $step }
@@ -819,12 +857,13 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
                 Assert-ChaseDriverEvidence $phase.Driver[$step + 1] $step
             }
             if ($Framework -or $Combined) {
-                if ($Combined) { Assert-CombinedHostStep $verified $step $true $dataDigest }
+                if ($Combined) { Assert-CombinedHostStep $verified $step $true $dataDigest -Linked:$Linked }
                 else { Assert-FrameworkHostStep $verified $step }
-                Assert-FrameworkDriverEvidence $driverEvidence $step
+                Assert-FrameworkDriverEvidence $driverEvidence $step -Linked:$Linked
             }
-            Assert-MutationDigestMatch $verified $writerEvidence
+            Assert-EncounterDigests $verified $writerEvidence -Linked:$Linked
             if ($verified.zoneSha256 -ceq $previous.zoneSha256) { throw 'Encounter step did not change the canonical zone digest' }
+            if ($Linked) { Assert-LinkedTransition $previous $verified $step }
             $previous = $verified
             if ($operation -ceq 'NEXT') { $nextTimings += $driverEvidence.elapsedMs }
             else { $moveTimings += $driverEvidence.elapsedMs }
@@ -834,7 +873,7 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
         }
         $total.Stop()
         Write-Host ('{0} operations verified in {1:F2} seconds (including host arm and verification).' -f $steps, $total.Elapsed.TotalSeconds)
-        if (!$Gameplay) {
+        if (!$Gameplay -and !$Linked) {
             Write-EncounterTimings 'MCP movement' $moveTimings
             Write-EncounterTimings 'MCP initiative' $nextTimings
         }
@@ -845,16 +884,17 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
         $driverCount = $steps + 3 + $driverOffset
         $phase = Wait-EncounterPhase $run $departed $writerCount $driverCount 0 'Departing' 30 'writer departure' -DriverExit
         Assert-MutationRoster $phase.Host[-1] 'mvp2e-writer' 1
-        if ($Combined) { Assert-CombinedClient $phase.Writer[-1] $steps $false $true $dataDigest }
+        if ($Combined) { Assert-CombinedClient $phase.Writer[-1] $steps $false $true $dataDigest -Linked:$Linked }
         else { Assert-EncounterClient $phase.Writer[-1] $steps $false $Gameplay $Framework }
         Assert-MutationReadCount $phase.Host[-1] $steps 512
         Assert-MutationCount $phase.Host[-1].getZoneCount $phase.Writer[-1].getZoneCount 'writer host/client read agreement'
         Assert-MutationCount $phase.Driver[-1].approvals $steps 'final MCP approvals'
-        Assert-MutationDigestMatch $previous $phase.Writer[-1]
+        Assert-EncounterDigests $previous $phase.Writer[-1] -Linked:$Linked
         if ($Gameplay) { Assert-GameplayHostFrames $phase.Host[-1] $steps }
         if ($Chase) { Assert-ChaseHostStep $phase.Host[-1] $steps }
         if ($Framework) { Assert-FrameworkHostStep $phase.Host[-1] $steps }
-        if ($Combined) { Assert-CombinedHostStep $phase.Host[-1] $steps $true $dataDigest }
+        if ($Combined) { Assert-CombinedHostStep $phase.Host[-1] $steps $true $dataDigest -Linked:$Linked }
+        if ($Linked) { Assert-EncounterDigests $previous $phase.Host[-1] -Linked }
         Wait-MutationDeparture $run.HostChild ([pscustomobject]@{ Process = $run.WriterProcess }) $run.Port 0
         $run.RetiredPort = $writerPort
         Write-Host 'MCP driver and native writer exited; roster and TCP departure verified.'
@@ -868,37 +908,41 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
         $gmPassword = $null
         $phase = Wait-EncounterPhase $run ($departed + 2) $writerCount $driverCount 1 'Connecting' 120 'observer readiness' -DriverExit
         Assert-MutationRoster $phase.Host[-1] 'mvp2e-observer' 2
-        if ($Combined) { Assert-CombinedClient $phase.Observer[0] $steps $true $true $dataDigest }
+        if ($Combined) { Assert-CombinedClient $phase.Observer[0] $steps $true $true $dataDigest -Linked:$Linked }
         else { Assert-EncounterClient $phase.Observer[0] $steps $true $Gameplay $Framework }
-        Assert-MutationDigestMatch $previous $phase.Observer[0]
+        Assert-EncounterDigests $previous $phase.Observer[0] -Linked:$Linked
         Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows $hostId $observerId $run.Port) $hostId $observerId $run.Port 'Connected' $run.RetiredPort
         Write-Host 'PASS fresh read-only GM observer confirmed the final canonical zone digest with zero writes.'
 
         Send-MutationControl $run.ObserverChild 'stop' -Close
         $phase = Wait-EncounterPhase $run ($departed + 3) $writerCount $driverCount 2 'Departing' 30 'observer departure' -DriverExit -ObserverExit
         Assert-MutationRoster $phase.Host[-1] 'mvp2e-observer' 1
-        if ($Combined) { Assert-CombinedClient $phase.Observer[1] $steps $true $true $dataDigest }
+        if ($Combined) { Assert-CombinedClient $phase.Observer[1] $steps $true $true $dataDigest -Linked:$Linked }
         else { Assert-EncounterClient $phase.Observer[1] $steps $true $Gameplay $Framework }
-        Assert-MutationReadCount $phase.Host[-1] 1 1
+        $readCount = if ($Linked) { 3 } else { 1 }
+        Assert-MutationReadCount $phase.Host[-1] $readCount $readCount
         if ($Gameplay) { Assert-GameplayHostFrames $phase.Host[-1] $steps }
         if ($Chase) { Assert-ChaseHostStep $phase.Host[-1] $steps }
         if ($Framework) { Assert-FrameworkHostStep $phase.Host[-1] $steps }
-        if ($Combined) { Assert-CombinedHostStep $phase.Host[-1] $steps $true $dataDigest }
-        Assert-MutationDigestMatch $previous $phase.Observer[1]
+        if ($Combined) { Assert-CombinedHostStep $phase.Host[-1] $steps $true $dataDigest -Linked:$Linked }
+        Assert-EncounterDigests $previous $phase.Observer[1] -Linked:$Linked
+        if ($Linked) { Assert-EncounterDigests $previous $phase.Host[-1] -Linked }
         Wait-MutationDeparture $run.HostChild $run.ObserverChild $run.Port $run.RetiredPort
 
         Send-MutationControl $run.HostChild 'stop' -Close
         $phase = Wait-EncounterPhase $run ($departed + 4) $writerCount $driverCount 2 '' 45 'host shutdown' -DriverExit -ObserverExit -HostExit
         $shutdown = $phase.Host[-1]
-        Assert-MutationDigestMatch $previous $shutdown
+        Assert-EncounterDigests $previous $shutdown -Linked:$Linked
         Assert-MutationCount $shutdown.admissionCount 2 'host admissions'
         Assert-MutationCount $shutdown.departureCount 2 'host departures'
         if ($Chase) { Assert-ChaseHostStep $shutdown $steps }
         if ($Framework) { Assert-FrameworkHostStep $shutdown $steps }
-        if ($Combined) { Assert-CombinedHostStep $shutdown $steps $true $dataDigest }
+        if ($Combined) { Assert-CombinedHostStep $shutdown $steps $true $dataDigest -Linked:$Linked }
         if ($Gameplay) {
             Assert-GameplayHostFrames $shutdown $steps
             Write-Host 'PASS host confirmed the veto, effect, reset, prefix and Next across five frames and two departures.'
+        } elseif ($Linked) {
+            Write-Host 'PASS linked initialization, 2 approvals, 4 callback deltas, 8 frames and 3 authoritative maps verified.'
         } else {
             Assert-MutationCount $shutdown.nextCount 10 'host initiative advances'
             Assert-MutationCount $shutdown.moveCount 10 'host movements'
@@ -968,9 +1012,10 @@ if (@($encounterBuildPaths.Values | Where-Object { ![string]::IsNullOrWhiteSpace
 $builder = Join-Path $PSScriptRoot 'Build-IsolatedHost.ps1'
 Test-MutationSupervisor
 Test-EncounterSupervisor
-if ($encounterChase -or $encounterFramework -or $encounterCombined) { Test-ChaseSupervisor }
-if ($encounterFramework -or $encounterCombined) { Test-FrameworkSupervisor }
-if ($encounterCombined) { Test-CombinedSupervisor }
+if ($encounterChase -or $encounterFramework -or $encounterCombined -or $encounterLinked) { Test-ChaseSupervisor }
+if ($encounterFramework -or $encounterCombined -or $encounterLinked) { Test-FrameworkSupervisor }
+if ($encounterCombined -or $encounterLinked) { Test-CombinedSupervisor }
+if ($encounterLinked) { Test-LinkedSupervisor }
 $hostBuild = & $builder @encounterBuildPaths -Mutation
 $clientBuild = & $builder @encounterBuildPaths -Mutation -Rehearsal
 $temporaryDirectory = [IO.Path]::GetTempPath()
@@ -978,17 +1023,18 @@ Invoke-IsolatedMutationOfflineTest $hostBuild 'offline' 'net.rptools.maptool.iso
 Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.VanillaFixtureTests' 'PASS synthetic vanilla fixture assertions' $temporaryDirectory
 Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.VanillaRoundTripTests' 'PASS native vanilla fixture roundtrip' $temporaryDirectory
 Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.EncounterFixtureTests' 'PASS synthetic encounter fixture assertions' $temporaryDirectory
-if ($encounterChase -or $encounterFramework -or $encounterCombined) {
+if ($encounterChase -or $encounterFramework -or $encounterCombined -or $encounterLinked) {
     Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.ChaseFixtureTests' 'PASS synthetic pursuit fixture assertions' $temporaryDirectory
     Invoke-IsolatedMutationOfflineTest $clientBuild 'client' 'net.rptools.maptool.headless.IsolatedChaseTransportTests' 'PASS synthetic pursuit transport restrictions' $temporaryDirectory
 }
-if ($encounterFramework -or $encounterCombined) {
+if ($encounterFramework -or $encounterCombined -or $encounterLinked) {
     Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.FrameworkPursuitFixtureTests' 'PASS synthetic framework pursuit fixture' $temporaryDirectory
     Invoke-IsolatedMutationOfflineTest $clientBuild 'client' 'net.rptools.maptool.headless.IsolatedFrameworkPursuitTransportTests' 'PASS synthetic framework pursuit transport restrictions' $temporaryDirectory
     Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.IsolatedFrameworkPursuitCallbackTests' 'PASS synthetic framework pursuit callbacks' $temporaryDirectory
     Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.IsolatedFrameworkPursuitCallbackTests' 'PASS synthetic framework pursuit callback partial failure' $temporaryDirectory @('delta-failure')
 }
-if ($encounterCombined) { Test-CombinedOffline $clientBuild $temporaryDirectory }
+if ($encounterCombined -or $encounterLinked) { Test-CombinedOffline $clientBuild $temporaryDirectory }
+if ($encounterLinked) { Test-LinkedOffline $clientBuild $temporaryDirectory }
 $dotnet = (Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source
 $driverProject = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../tests/MapTool.IsolatedEncounter/MapTool.IsolatedEncounter.csproj')).Path
 & $dotnet build $driverProject --no-restore -m:1
@@ -1001,7 +1047,7 @@ if ($encounterHostValidation) {
         $writerStage = New-IsolatedEmptyStage $temporaryDirectory
         $writerStage | Add-Member -NotePropertyName RetainForCleanup -NotePropertyValue $false
         $observerStage = New-IsolatedEmptyStage $temporaryDirectory
-        Invoke-IsolatedEncounterHost $hostBuild $clientBuild $hostStage $writerStage $observerStage $dotnet $driverDll -Chase:$encounterChase -Framework:$encounterFramework -Combined:$encounterCombined
+        Invoke-IsolatedEncounterHost $hostBuild $clientBuild $hostStage $writerStage $observerStage $dotnet $driverDll -Chase:$encounterChase -Framework:$encounterFramework -Combined:$encounterCombined -Linked:$encounterLinked
     } finally {
         try { Remove-MutationStage $observerStage }
         finally {

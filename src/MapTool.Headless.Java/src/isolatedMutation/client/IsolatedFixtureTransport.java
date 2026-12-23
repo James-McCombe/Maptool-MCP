@@ -177,6 +177,10 @@ abstract class IsolatedFixtureTransport implements Connection {
         return data.getDataStoreType().equals("default") && data.getDataCount() == 0;
     }
 
+    protected boolean validCampaignShape(CampaignDto campaign) {
+        return campaign.getZonesCount() == 1 && campaign.getId().equals(VanillaFixture.CAMPAIGN_ID);
+    }
+
     private boolean validIncomingApplication(Message message) throws IOException {
         return switch (message.getMessageTypeCase()) {
             case PLAYER_CONNECTED_MSG -> {
@@ -193,7 +197,7 @@ abstract class IsolatedFixtureTransport implements Connection {
                 if (initialCampaign != null || !repeatedSelf || roster.size() != 2
                         || !message.getSetCampaignMsg().hasCampaign()) yield false;
                 var campaign = message.getSetCampaignMsg().getCampaign();
-                if (campaign.getZonesCount() != 1 || !campaign.getId().equals(VanillaFixture.CAMPAIGN_ID)) yield false;
+                if (!validCampaignShape(campaign)) yield false;
                 acceptCampaign(campaign);
                 initialCampaign = campaign;
                 yield true;

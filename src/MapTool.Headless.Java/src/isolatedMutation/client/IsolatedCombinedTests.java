@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -41,7 +42,8 @@ public final class IsolatedCombinedTests {
             require(args.length == 1 && Boolean.getBoolean("maptool.stageOne") && IsolatedPreferencesFactory.isActive()
                     && "1".equals(System.getProperty("isolated.port")));
             IsolatedNetworkGuard.abortClientConnectionAfterChecksForTest();
-            run(args[0]);
+            if (args[0].startsWith("linked-")) runLinked(args[0]);
+            else run(args[0]);
             System.out.println("PASS isolated combined " + args[0]);
             exit = 0;
         } catch (Throwable failure) {
@@ -57,6 +59,163 @@ public final class IsolatedCombinedTests {
             }
         }
         System.exit(exit);
+    }
+
+    private static void runLinked(String scenario) throws Exception {
+        require(List.of("linked-success", "linked-prefix", "linked-partial", "linked-data-failure",
+                "linked-cancel", "linked-stale").contains(scenario));
+        var campaign = LinkedFixture.initialCampaign();
+        var success = ConnectionSuccessfulMsg.newBuilder().setRoleDto(RoleDto.GM)
+                .setGameDataDto(LinkedFixture.data(0)).setAddOnLibraryListDto(LinkedFixture.advertisement())
+                .setServerPolicyDto(new ServerPolicy().toDto().toBuilder().setUsingAstarPathfinding(true)
+                        .setVblBlocksMove(false).setMovementMetric(WalkerMetricDto.ONE_TWO_ONE)).build();
+        var fake = new FakePeer(success, campaign, scenario);
+        var report = new IsolatedEncounterClient.Report(Path.of(System.getProperty("isolated.root"))
+                .resolve("combined-test-" + scenario + ".jsonl"), true);
+        var wire = new IsolatedFrameworkPursuitTransport(fake.connection(), WRITER, report, true, true);
+        var client = new IsolatedFrameworkPursuitIpc(new LocalPlayer(WRITER,
+                NativeConnectedTransportTests.TEST_PASSWORD), wire);
+        MapTool.initializeStageOne(client);
+        require(offlineWire == null);
+        offlineWire = wire;
+        try {
+            client.start();
+            require(fake.peer.awaitHandshake() && wire.clean() && client.getState() == MapToolClient.State.Connected);
+            fake.application = true;
+            fake.peer.deliver(roster(WRITER));
+            fake.peer.deliver(roster(IsolatedFixtureTransport.HOST));
+            fake.peer.deliver(roster(WRITER));
+            fake.peer.deliver(Message.newBuilder().setSetCampaignMsg(SetCampaignMsg.newBuilder().setCampaign(campaign)).build());
+            require(StageOne.campaignReady.await(5, TimeUnit.SECONDS));
+            client.prepareCombined();
+            require(wire.clean() && wire.reads() == 3 && fake.reads == 3
+                    && wire.dataUntouched() && fake.frames.isEmpty() && wire.wireWrites() == 0);
+            if (scenario.equals("linked-data-failure")) {
+                denied(client::initializeCombined);
+                var first = wire.dataEvidence(0).report();
+                var second = wire.dataEvidence(1).report();
+                require(!wire.clean() && fake.dataAttempts == 2 && wire.dataWrites() == 2 && !wire.dataComplete()
+                        && wire.hasDataFailure() && !wire.dataUntouched() && !wire.dataConfirmed()
+                        && wire.dataReport().getAsJsonArray().size() == 2
+                        && wire.dataSnapshotVerifiedWrites() == 0
+                        && LinkedFixture.digest(0).equals(wire.dataSnapshotDigest())
+                        && fake.acceptedDataFrames.size() == 1
+                        && Arrays.equals(fake.acceptedDataFrames.getFirst(), LinkedFixture.update(1).toByteArray())
+                        && !fake.dataChanged && wire.verified() == 0 && wire.wireWrites() == 0 && fake.frames.isEmpty());
+                require(first.get("armed").getAsBoolean() && first.get("notification").getAsBoolean()
+                        && first.get("exactNotification").getAsBoolean() && first.get("exactBaseline").getAsBoolean()
+                        && first.get("delegateEntered").getAsBoolean() && first.get("delegateReturned").getAsBoolean()
+                        && first.get("commandReturned").getAsBoolean() && !first.get("scriptReturned").getAsBoolean()
+                        && !first.get("completed").getAsBoolean() && "none".equals(first.get("failureStage").getAsString()));
+                require(second.get("armed").getAsBoolean() && second.get("notification").getAsBoolean()
+                        && second.get("exactNotification").getAsBoolean() && second.get("exactBaseline").getAsBoolean()
+                        && second.get("delegateEntered").getAsBoolean() && !second.get("delegateReturned").getAsBoolean()
+                        && !second.get("commandReturned").getAsBoolean() && !second.get("scriptReturned").getAsBoolean()
+                        && !second.get("completed").getAsBoolean() && second.get("uncertain").getAsBoolean()
+                        && !"none".equals(second.get("failureStage").getAsString()));
+                denied(client::confirmCombined);
+                denied(() -> onEdt(() -> { client.combinedExercise(0); return null; }));
+                require(fake.dataAttempts == 2 && fake.acceptedDataFrames.size() == 1
+                        && wire.dataWrites() == 2 && fake.frames.isEmpty());
+                return;
+            }
+            client.initializeCombined();
+            require(wire.clean() && wire.dataComplete() && wire.dataWrites() == 2 && fake.dataAttempts == 2 && fake.dataChanged);
+            client.confirmCombined();
+            checkValid(client, 0);
+            onEdt(() -> { client.combinedExercise(0); return null; });
+            readLinked(client);
+            require(wire.verified() == 1 && wire.wireWrites() == 1 && fake.reads == 6);
+            if (scenario.equals("linked-cancel")) {
+                var pending = onEdt(client::linkedReadForTest);
+                // The first read of this group is already consumed. Hold its
+                // second response, so concurrent admission and cancellation
+                // can be exercised without sleeping or a timing race.
+                var late = fake.heldResponse.get(5, TimeUnit.SECONDS);
+                onEdt(() -> {
+                    require(!pending.isDone() && wire.clean() && wire.readOutstanding && wire.reads() == 8
+                            && !wire.canStartLinkedGroup());
+                    denied(() -> client.linkedReadForTest());
+                    require(!pending.isDone() && wire.clean() && fake.reads == 8 && wire.verified() == 1);
+                    client.cancelLinkedReadForTest(pending);
+                    require(pending.isCancelled() && !wire.clean());
+                    return null;
+                });
+                fake.peer.deliver(late);
+                onEdt(() -> {
+                    require(pending.isCancelled() && !wire.clean() && wire.readOutstanding && wire.reads() == 8
+                            && wire.verified() == 1 && wire.wireWrites() == 1);
+                    LinkedFixture.assertCampaign(LinkedFixture.expectedCampaign(campaign, 1), client.getCampaign().toDto());
+                    denied(wire::linkedGroup);
+                    denied(() -> client.linkedReadForTest());
+                    denied(() -> client.combinedExercise(1));
+                    return null;
+                });
+                require(fake.reads == 8 && fake.frames.size() == 1 && wire.dataConfirmed());
+                return;
+            }
+            if (scenario.equals("linked-partial")) {
+                denied(() -> onEdt(() -> { client.combinedExercise(1); return null; }));
+                require(!wire.clean() && wire.verified() == 1 && wire.wireWrites() == 3
+                        && wire.deltaWrites() == 2 && wire.initiativeWrites() == 0 && fake.frames.size() == 2
+                        && fake.deltaAttempts == 2 && fake.reads == 6);
+                denied(() -> onEdt(() -> { client.combinedExercise(1); return null; }));
+                require(fake.frames.size() == 2 && wire.dataComplete());
+                return;
+            }
+            onEdt(() -> { client.combinedExercise(1); return null; });
+            require(wire.wireWrites() == 6 && wire.deltaWrites() == 4 && fake.frames.size() == 6);
+            readLinked(client);
+            if (scenario.equals("linked-prefix")) {
+                // Active map and third map are already final, but the independent
+                // master's authoritative read still contains the earlier value.
+                require(wire.verified() == 1 && fake.staleReturned);
+                readLinked(client);
+            }
+            require(wire.verified() == 6 && wire.clean() && wire.initiativeWrites() == 1
+                    && fake.reads == (scenario.equals("linked-prefix") ? 12 : 9));
+            checkValid(client, 3);
+            onEdt(() -> {
+                LinkedFixture.assertCampaign(LinkedFixture.expectedCampaign(campaign, 6), client.getCampaign().toDto());
+                return null;
+            });
+            LinkedFixture.assertData(new DataStoreManager().toDto().get(5, TimeUnit.SECONDS), 2);
+            if (scenario.equals("linked-stale")) {
+                // This is a valid earlier master-map DTO, not a corrupt frame.
+                // Once the final projection was observed it cannot regress.
+                denied(() -> readLinked(client));
+                require(fake.staleReturned && !wire.clean() && wire.verified() == 6
+                        && wire.reads() == 10 && fake.reads == 10 && fake.frames.size() == 6);
+                onEdt(() -> {
+                    LinkedFixture.assertCampaign(LinkedFixture.expectedCampaign(campaign, 6), client.getCampaign().toDto());
+                    denied(() -> client.linkedReadForTest());
+                    return null;
+                });
+            }
+        } finally {
+            try { fake.stopResponses(); }
+            finally {
+                try { onEdt(() -> { client.cleanup(); NativePathPreview.close(); return null; }); }
+                finally {
+                    try {
+                        StageOne.stopping.countDown();
+                        wire.beginClose();
+                        try { client.close(); }
+                        finally { wire.finishClose(); }
+                        onEdt(() -> { NativeLibraryAssets.close(); NativeGameData.clear(); return null; });
+                        NativeLibraryAssets.awaitVerificationCleanup();
+                        require(client.getState() == MapToolClient.State.Closed
+                                && !client.getConnection().isAlive() && !fake.peer.isAlive());
+                    } finally { offlineWire = null; }
+                }
+            }
+        }
+    }
+
+    private static void readLinked(IsolatedFrameworkPursuitIpc client) throws Exception {
+        var pending = onEdt(client::linkedReadForTest);
+        var snapshot = pending.get(8, TimeUnit.SECONDS);
+        require(snapshot.activityCursorReset() && snapshot.zone().getId().equals(VanillaFixture.MAP_ID));
     }
 
     private static void run(String scenario) throws Exception {
@@ -287,7 +446,11 @@ public final class IsolatedCombinedTests {
     private static final class FakePeer {
         final NativeConnectedTransportTests.ScriptedConnection peer;
         final List<byte[]> frames = new CopyOnWriteArrayList<>();
+        final List<byte[]> acceptedDataFrames = new CopyOnWriteArrayList<>();
+        final CompletableFuture<Message> heldResponse = new CompletableFuture<>();
         final ZoneDto baseline;
+        final CampaignDto linkedBaseline;
+        final String linkedScenario;
         final boolean failWrite;
         final boolean failDelta;
         final java.util.concurrent.ExecutorService responses = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
@@ -295,12 +458,24 @@ public final class IsolatedCombinedTests {
         volatile boolean application, dataChanged;
         volatile int dataAttempts, reads, deltaAttempts;
         volatile byte[] lastDeltaAttempt;
+        volatile boolean staleReturned;
 
         FakePeer(ConnectionSuccessfulMsg success, ZoneDto baseline, boolean failWrite, boolean failDelta) {
             peer = new NativeConnectedTransportTests.ScriptedConnection(WRITER, success);
             this.baseline = baseline;
+            linkedBaseline = null;
+            linkedScenario = "";
             this.failWrite = failWrite;
             this.failDelta = failDelta;
+        }
+
+        FakePeer(ConnectionSuccessfulMsg success, CampaignDto baseline, String linkedScenario) {
+            peer = new NativeConnectedTransportTests.ScriptedConnection(WRITER, success);
+            linkedBaseline = baseline;
+            this.baseline = LinkedFixture.zone(baseline, VanillaFixture.MAP_ID);
+            this.linkedScenario = linkedScenario;
+            failWrite = linkedScenario.equals("linked-data-failure");
+            failDelta = linkedScenario.equals("linked-partial");
         }
 
         Connection connection() {
@@ -313,10 +488,14 @@ public final class IsolatedCombinedTests {
                             // Record the native command in the existing scripted peer;
                             // then queue any stock-equivalent response in send order.
                             var returned = invoke(method, args);
-                            if (response != null) responses.execute(() -> {
-                                try { peer.deliver(response); }
-                                catch (Throwable failure) { responseFailure.compareAndSet(null, failure); }
-                            });
+                            if (response != null) {
+                                if (linkedScenario.equals("linked-cancel") && message.hasGetZoneMsg() && reads == 8) {
+                                    require(heldResponse.complete(response));
+                                } else responses.execute(() -> {
+                                    try { peer.deliver(response); }
+                                    catch (Throwable failure) { responseFailure.compareAndSet(null, failure); }
+                                });
+                            }
                             return returned;
                         }
                         return invoke(method, args);
@@ -331,6 +510,7 @@ public final class IsolatedCombinedTests {
         private Message accept(Message message, byte[] bytes) {
             if (message.hasHeartbeatMsg()) return null;
             require(EventQueue.isDispatchThread());
+            if (linkedBaseline != null) return acceptLinked(message, bytes);
             if (message.hasGetZoneMsg()) {
                 require(message.getGetZoneMsg().getZoneGuid().equals(VanillaFixture.MAP_ID));
                 reads++;
@@ -359,6 +539,44 @@ public final class IsolatedCombinedTests {
             frames.add(bytes.clone());
             // Pinned server broadcasts initiative to the sender; the move and token
             // property updates are already applied locally by their native senders.
+            return message.hasUpdateInitiativeMsg() ? message : null;
+        }
+
+        private Message acceptLinked(Message message, byte[] bytes) {
+            if (message.hasGetZoneMsg()) {
+                var order = List.of(LinkedFixture.MAP_IDS.get(1), LinkedFixture.MAP_IDS.get(2), LinkedFixture.MAP_IDS.getFirst());
+                String id = order.get(reads % order.size());
+                require(message.getGetZoneMsg().getZoneGuid().equals(id));
+                reads++;
+                int frame = frames.size();
+                if (linkedScenario.equals("linked-prefix") && frame == 6 && id.equals(order.getFirst()) && !staleReturned) {
+                    frame = 1;
+                    staleReturned = true;
+                }
+                if (linkedScenario.equals("linked-stale") && frame == 6 && reads == 10) {
+                    frame = 1;
+                    staleReturned = true;
+                }
+                return Message.newBuilder().setPutZoneMsg(PutZoneMsg.newBuilder()
+                        .setZone(LinkedFixture.zone(LinkedFixture.expectedCampaign(linkedBaseline, frame), id))).build();
+            }
+            if (message.hasUpdateDataMsg()) {
+                dataAttempts++;
+                LinkedFixture.assertUpdate(bytes, dataAttempts);
+                require(dataAttempts <= 2 && frames.isEmpty() && reads == 3);
+                if (failWrite && dataAttempts == 2) throw new IllegalStateException("Synthetic second data frame rejected");
+                acceptedDataFrames.add(bytes.clone());
+                dataChanged = dataAttempts == 2;
+                return null;
+            }
+            require(dataChanged);
+            var next = LinkedFixture.envelope(linkedBaseline, frames.size() + 1);
+            require(Arrays.equals(next.toByteArray(), bytes));
+            if (message.hasUpdateTokenPropertyMsg()) {
+                deltaAttempts++;
+                if (failDelta && deltaAttempts == 2) throw new IllegalStateException("Synthetic second delta rejected");
+            }
+            frames.add(bytes.clone());
             return message.hasUpdateInitiativeMsg() ? message : null;
         }
 

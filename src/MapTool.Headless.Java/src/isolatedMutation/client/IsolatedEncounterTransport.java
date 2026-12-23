@@ -3,6 +3,10 @@ package net.rptools.maptool.headless;
 
 import java.awt.EventQueue;
 import java.io.IOException;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import net.rptools.clientserver.simple.connection.Connection;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.server.proto.*;
@@ -11,6 +15,7 @@ import net.rptools.maptool.server.proto.*;
  * The supervisor separately grants the exact host-side writes before each MCP call. */
 sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
         permits IsolatedGameplayTransport, IsolatedChaseTransport, IsolatedFrameworkPursuitTransport {
+    private static final int MAX_LINKED_WRITER_READS = 510;
     private final IsolatedEncounterClient.Report report;
     private final int operationCount;
     private final ZoneDto[] expected;
@@ -18,6 +23,13 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
     private int initiativeBroadcasts;
     private int observedFrame;
     private volatile int reads, completedOperations, initiativeWrites, movementWrites, deltaWrites;
+    // Linked is a separate literal synthetic profile. Its native GetZone reads
+    // form one serialized group, never a concurrent or atomic campaign read.
+    private CampaignDto[] linkedExpected;
+    private final Map<String, Integer> linkedObserved = new LinkedHashMap<>();
+    private final Map<String, ZoneDto> pendingGroup = new LinkedHashMap<>();
+    private Map<String, ZoneDto> linkedGroup = Map.of();
+    private String readMap;
 
     IsolatedEncounterTransport(Connection delegate, String username, IsolatedEncounterClient.Report report) {
         this(delegate, username, report, EncounterFixture.OPERATION_COUNT, EncounterFixture.OPERATION_COUNT);
@@ -41,6 +53,49 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
     int wireWrites() { return initiativeWrites + movementWrites + deltaWrites; }
     int verified() { return framesAfterStep(completedOperations); }
 
+    boolean linked() { return false; }
+
+    List<String> linkedReadOrder() {
+        require(linked());
+        return List.of(LinkedFixture.MAP_IDS.get(1), LinkedFixture.MAP_IDS.get(2), LinkedFixture.MAP_IDS.getFirst());
+    }
+
+    synchronized Map<String, ZoneDto> linkedGroup() {
+        require(linked() && !readOutstanding && pendingGroup.isEmpty()
+                && linkedGroup.size() == LinkedFixture.MAP_IDS.size());
+        return linkedGroup;
+    }
+
+    synchronized boolean canStartLinkedGroup() {
+        if (!linked() || readOutstanding || !pendingGroup.isEmpty()) return false;
+        int groupSize = linkedReadOrder().size();
+        int limit = writer ? MAX_LINKED_WRITER_READS : groupSize;
+        return reads % groupSize == 0 && reads <= limit - groupSize;
+    }
+
+    synchronized CampaignDto linkedBaseline() {
+        require(linked() && linkedExpected != null);
+        return linkedExpected[0];
+    }
+
+    synchronized CampaignDto linkedFinal() {
+        require(linked() && linkedExpected != null);
+        return linkedExpected[envelopes.length];
+    }
+
+    static Map<String, String> mapDigests(CampaignDto campaign) {
+        var result = new LinkedHashMap<String, String>();
+        for (var zone : campaign.getZonesList())
+            require(result.put(zone.getId(), VanillaFixture.zoneSha256(zone)) == null);
+        return Map.copyOf(result);
+    }
+
+    synchronized Map<String, String> linkedReadDigests() {
+        var result = new LinkedHashMap<String, String>();
+        linkedGroup().forEach((id, zone) -> result.put(id, VanillaFixture.zoneSha256(zone)));
+        return Map.copyOf(result);
+    }
+
     synchronized ZoneDto finalZone() {
         require(initialCampaign != null);
         return finalZoneExpected();
@@ -53,8 +108,10 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
     synchronized boolean complete() {
         return clean() && closing && !delegate.isAlive() && !readOutstanding && initialCampaign != null
                 && (writer ? wireWrites() == envelopes.length && completedOperations == operationCount
-                        && observedFrame == wireWrites() && initiativeBroadcasts == initiativeWrites
-                        : wireWrites() == 0 && reads == 1);
+                        && (linked() ? groupMatches(linkedFinal()) : observedFrame == wireWrites())
+                        && initiativeBroadcasts == initiativeWrites
+                        : wireWrites() == 0 && (linked() ? reads == linkedReadOrder().size()
+                                && groupMatches(linkedFinal()) : reads == 1));
     }
 
     protected int framesAfterStep(int completedOperations) {
@@ -74,6 +131,10 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
     }
 
     @Override protected void checkOutgoingApplication(Message message) {
+        if (linked() && message.hasGetZoneMsg()) {
+            checkLinkedRead(message);
+            return;
+        }
         if (message.equals(read)) {
             require(initialCampaign != null && EventQueue.isDispatchThread() && !readOutstanding
                     && reads < (writer ? 512 : 1));
@@ -87,6 +148,7 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
             int sent = wireWrites();
             require(EventQueue.isDispatchThread() && writer && initialCampaign != null && reads > 0
                     && !readOutstanding && completedOperations < operationCount
+                    && (!linked() || pendingGroup.isEmpty() && reads % linkedReadOrder().size() == 0)
                     && sent < framesAfterStep(completedOperations + 1)
                     && initiativeBroadcasts == initiativeWrites && envelopes[sent].equals(message));
             // Count possible dispatch even if the transport subsequently throws.
@@ -95,6 +157,21 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
             else if (message.hasUpdateTokenPropertyMsg()) deltaWrites++;
             else throw reject("outbound-write");
         }
+    }
+
+    private void checkLinkedRead(Message message) {
+        var order = linkedReadOrder();
+        String requested = order.get(reads % order.size());
+        require(initialCampaign != null && EventQueue.isDispatchThread() && !readOutstanding
+                && reads < (writer ? MAX_LINKED_WRITER_READS : order.size())
+                && message.equals(Message.newBuilder().setGetZoneMsg(
+                        GetZoneMsg.newBuilder().setZoneGuid(requested)).build()));
+        if (reads == 0) LinkedFixture.assertCampaign(writer ? linkedBaseline() : linkedFinal(),
+                MapTool.getClient().getCampaign().toDto());
+        require(!pendingGroup.containsKey(requested));
+        readMap = requested;
+        reads++;
+        readOutstanding = true;
     }
 
     @Override protected void openDelegate() throws IOException {
@@ -111,7 +188,28 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
         return WalkerMetricDto.NO_DIAGONALS;
     }
 
+    @Override protected boolean validCampaignShape(CampaignDto campaign) {
+        if (!linked()) return super.validCampaignShape(campaign);
+        return campaign.getId().equals(VanillaFixture.CAMPAIGN_ID)
+                && campaign.getZonesCount() == LinkedFixture.MAP_IDS.size()
+                && campaign.getZonesList().stream().map(ZoneDto::getId).collect(java.util.stream.Collectors.toSet())
+                        .equals(Set.copyOf(LinkedFixture.MAP_IDS));
+    }
+
     @Override protected void acceptCampaign(CampaignDto campaign) throws IOException {
+        if (linked()) {
+            linkedExpected = new CampaignDto[expected.length];
+            var baseline = LinkedFixture.baselineFor(campaign);
+            for (int frame = 0; frame < expected.length; frame++) {
+                var complete = LinkedFixture.expectedCampaign(baseline, frame);
+                linkedExpected[frame] = complete;
+                expected[frame] = LinkedFixture.zone(complete, VanillaFixture.MAP_ID);
+                if (frame != 0) envelopes[frame - 1] = LinkedFixture.envelope(baseline, frame);
+            }
+            LinkedFixture.assertCampaign(writer ? linkedBaseline() : linkedFinal(), campaign);
+            if (writer) report.state("ready", LinkedFixture.zone(campaign, VanillaFixture.MAP_ID), 0, mapDigests(campaign));
+            return;
+        }
         var baseline = fixtureBaseline(campaign.getZones(0));
         for (int frame = 0; frame < expected.length; frame++) {
             expected[frame] = fixtureZone(baseline, frame);
@@ -127,6 +225,7 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
         return switch (message.getMessageTypeCase()) {
             case PUT_ZONE_MSG -> {
                 var zone = message.getPutZoneMsg().getZone();
+                if (linked()) yield acceptLinkedRead(zone);
                 if (!readOutstanding || !zone.getId().equals(VanillaFixture.MAP_ID)) yield false;
                 readOutstanding = false;
                 // The pin may service a read before its queued writes. Tolerate only
@@ -155,6 +254,48 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
             }
             default -> false;
         };
+    }
+
+    private boolean acceptLinkedRead(ZoneDto zone) throws IOException {
+        if (!readOutstanding || !zone.getId().equals(readMap)) return false;
+        readOutstanding = false;
+        readMap = null;
+        int sent = writer ? wireWrites() : envelopes.length;
+        int first = linkedObserved.getOrDefault(zone.getId(), writer ? 0 : sent);
+        // Accept each independently observed map only at a known monotonic
+        // prefix. An unchanged map can match several frames; choose the latest.
+        int frame = sent;
+        for (; frame >= first; frame--) {
+            if (sameZone(zone, LinkedFixture.zone(linkedExpected[frame], zone.getId()))) break;
+        }
+        if (frame < first) return false;
+        linkedObserved.put(zone.getId(), frame);
+        if (pendingGroup.putIfAbsent(zone.getId(), zone) != null) return false;
+        if (pendingGroup.size() == linkedReadOrder().size()) {
+            linkedGroup = Map.copyOf(pendingGroup);
+            pendingGroup.clear();
+            if (writer && completedOperations < operationCount
+                    && sent == framesAfterStep(completedOperations + 1) && groupMatches(linkedExpected[sent])) {
+                completedOperations++;
+                report.state("verified", linkedGroup.get(VanillaFixture.MAP_ID), completedOperations, linkedReadDigests());
+            }
+        }
+        return true;
+    }
+
+    private boolean groupMatches(CampaignDto campaign) {
+        if (linkedGroup.size() != LinkedFixture.MAP_IDS.size() || !pendingGroup.isEmpty()) return false;
+        for (String id : LinkedFixture.MAP_IDS) {
+            if (!sameZone(linkedGroup.get(id), LinkedFixture.zone(campaign, id))) return false;
+        }
+        return true;
+    }
+
+    static boolean sameZone(ZoneDto actual, ZoneDto expected) {
+        if (actual == null || expected == null
+                || !VanillaFixture.zoneSha256(actual).equals(VanillaFixture.zoneSha256(expected))) return false;
+        VanillaFixture.assertZone(expected, actual);
+        return true;
     }
 
     private ZoneDto finalZoneExpected() { return expected[envelopes.length]; }

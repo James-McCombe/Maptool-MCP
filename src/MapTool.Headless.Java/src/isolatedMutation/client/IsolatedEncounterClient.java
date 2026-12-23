@@ -44,22 +44,26 @@ public final class IsolatedEncounterClient {
     }
 
     static void run(String[] args, boolean gameplay) {
-        run(args, gameplay, false, false, false);
+        run(args, gameplay, false, false, false, false);
     }
 
     static void runChase(String[] args) {
-        run(args, false, true, false, false);
+        run(args, false, true, false, false, false);
     }
 
     static void runFrameworkPursuit(String[] args) {
-        run(args, false, false, true, false);
+        run(args, false, false, true, false, false);
     }
 
     static void runCombined(String[] args) {
-        run(args, false, false, true, true);
+        run(args, false, false, true, true, false);
     }
 
-    private static void run(String[] args, boolean gameplay, boolean chase, boolean framework, boolean combined) {
+    static void runLinked(String[] args) {
+        run(args, false, false, true, true, true);
+    }
+
+    private static void run(String[] args, boolean gameplay, boolean chase, boolean framework, boolean combined, boolean linked) {
         int port;
         boolean writer;
         Report report;
@@ -103,13 +107,13 @@ public final class IsolatedEncounterClient {
             if (writer) {
                 // Only the isolated supervisor supplies this distinct synthetic child secret.
                 var player = player(username, System.getenv("MAPTOOL_ISOLATED_WRITER_SECRET"));
-                createTransport(username, port, report, gameplay, chase, framework, combined);
+                createTransport(username, port, report, gameplay, chase, framework, combined, linked);
                 System.setOut(protocolOut); // NativeAdapter.launch takes ownership of this stream.
                 runWriter(port, player, report, gameplay, framework);
             } else {
                 try (var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
                     var player = player(username, input.readLine());
-                    createTransport(username, port, report, gameplay, chase, framework, combined);
+                    createTransport(username, port, report, gameplay, chase, framework, combined, linked);
                     runObserver(new MapToolClient(player, transport), report, input, combined);
                 }
             }
@@ -128,10 +132,10 @@ public final class IsolatedEncounterClient {
     }
 
     private static void createTransport(String username, int port, Report report, boolean gameplay,
-                                        boolean chase, boolean framework, boolean combined) throws Exception {
+                                        boolean chase, boolean framework, boolean combined, boolean linked) throws Exception {
         var connection = ConnectionFactory.getInstance().createConnection(username,
                 new RemoteServerConfig.Socket("127.0.0.1", port));
-        transport = framework ? new IsolatedFrameworkPursuitTransport(connection, username, report, combined)
+        transport = framework ? new IsolatedFrameworkPursuitTransport(connection, username, report, combined, linked)
                 : gameplay ? new IsolatedGameplayTransport(connection, username, report)
                 : chase ? new IsolatedChaseTransport(connection, username, report)
                 : new IsolatedEncounterTransport(connection, username, report);
@@ -158,7 +162,8 @@ public final class IsolatedEncounterClient {
         require(exit == 0 && transport.complete() && client != null
                 && client.getState() == MapToolClient.State.Closed && !client.getConnection().isAlive());
         stage = "closed";
-        report.state("stopped", transport.finalZone(), transport.operationCount());
+        report.state("stopped", transport.linked() ? transport.linkedGroup().get(VanillaFixture.MAP_ID)
+                : transport.finalZone(), transport.operationCount());
     }
 
     private static void runObserver(MapToolClient client, Report report, BufferedReader input, boolean combined) throws Exception {
@@ -180,9 +185,9 @@ public final class IsolatedEncounterClient {
             var expected = transport.finalZone();
             // Check late-join wire data and the native model before an authoritative read
             // could replace the model and hide an import defect.
-            VanillaFixture.assertCampaign(imported, expected);
+            assertObserverCampaign(imported, expected);
             onEdt(() -> {
-                VanillaFixture.assertCampaign(client.getCampaign().toDto(), expected);
+                assertObserverCampaign(client.getCampaign().toDto(), expected);
                 require(client.getCampaign().getZone(mapId) != null);
                 requireReady(client);
                 return null;
@@ -190,17 +195,28 @@ public final class IsolatedEncounterClient {
             if (combined) verifyCombinedObserver();
 
             stage = "initial-authoritative-read";
-            var snapshot = onEdt(() -> NativeMutationRefresh.request(client, mapId, 5_000,
-                    () -> observerHealthy(client))).get(8, TimeUnit.SECONDS);
-            require(snapshot.activityCursorReset());
-            VanillaFixture.assertCampaign(imported.toBuilder().setZones(0, snapshot.zone()).build(), expected);
+            if (transport.linked()) {
+                for (String id : transport.linkedReadOrder()) {
+                    var snapshot = onEdt(() -> NativeMutationRefresh.request(client, GUID.valueOf(id), 5_000,
+                            () -> observerHealthy(client))).get(8, TimeUnit.SECONDS);
+                    require(snapshot.activityCursorReset());
+                    VanillaFixture.assertZone(LinkedFixture.zone(transport.linkedFinal(), id), snapshot.zone());
+                    if (id.equals(VanillaFixture.MAP_ID)) settled = snapshot.zone();
+                }
+                require(settled != null);
+            } else {
+                var snapshot = onEdt(() -> NativeMutationRefresh.request(client, mapId, 5_000,
+                        () -> observerHealthy(client))).get(8, TimeUnit.SECONDS);
+                require(snapshot.activityCursorReset());
+                VanillaFixture.assertCampaign(imported.toBuilder().setZones(0, snapshot.zone()).build(), expected);
+                settled = snapshot.zone();
+            }
             onEdt(() -> {
                 requireReady(client);
-                VanillaFixture.assertCampaign(client.getCampaign().toDto(), expected);
+                assertObserverCampaign(client.getCampaign().toDto(), expected);
                 return null;
             });
             if (combined) verifyCombinedObserver();
-            settled = snapshot.zone();
             report.state("ready", settled, transport.operationCount());
 
             stage = "await-stop";
@@ -208,7 +224,7 @@ public final class IsolatedEncounterClient {
             stage = "final-cache-comparison";
             onEdt(() -> {
                 requireReady(client);
-                VanillaFixture.assertCampaign(client.getCampaign().toDto(), expected);
+                assertObserverCampaign(client.getCampaign().toDto(), expected);
                 return null;
             });
             if (combined) verifyCombinedObserver();
@@ -240,17 +256,23 @@ public final class IsolatedEncounterClient {
         report.state("stopped", settled, transport.operationCount());
     }
 
+    private static void assertObserverCampaign(net.rptools.maptool.server.proto.CampaignDto actual, ZoneDto expected) {
+        if (transport.linked()) LinkedFixture.assertCampaign(transport.linkedFinal(), actual);
+        else VanillaFixture.assertCampaign(actual, expected);
+    }
+
     private static void verifyCombinedObserver() throws Exception {
         var wire = (IsolatedFrameworkPursuitTransport) transport;
         require(wire.combined() && wire.wireDataVerified() && wire.wireAddOnsVerified()
-                && wire.dataWrites() == 0 && wire.wireWrites() == 0 && wire.dataEvidence().untouched());
-        DatastoreFixture.assertData(new DataStoreManager().toDto().get(5, TimeUnit.SECONDS), true);
+                && wire.dataWrites() == 0 && wire.wireWrites() == 0 && wire.dataUntouched());
+        var data = new DataStoreManager().toDto().get(5, TimeUnit.SECONDS);
+        if (wire.linked()) wire.recordDataSnapshot(data, wire.expectedDataWrites());
+        else DatastoreFixture.assertData(data, true);
         onEdt(() -> {
-            var reference = new NativeAddOns.Reference(CombinedFixture.NAMESPACE, CombinedFixture.VERSION,
-                    CombinedFixture.assetKey());
+            var reference = IsolatedOrdinaryWriter.reference(wire.linked() ? LinkedFixture.advertisement() : CombinedFixture.advertisement());
             require(NativeAddOns.isOnlyReference(reference)
-                    && !new LibraryManager().addOnLibraryExists(CombinedFixture.NAMESPACE)
-                    && !JSMacro.isFunctionDefined("js." + CombinedFixture.FUNCTION));
+                    && !new LibraryManager().addOnLibraryExists(reference.namespace())
+                    && !JSMacro.isFunctionDefined("js." + (wire.linked() ? LinkedFixture.FUNCTION : CombinedFixture.FUNCTION)));
             return null;
         });
     }
@@ -330,6 +352,10 @@ public final class IsolatedEncounterClient {
         }
 
         synchronized void state(String type, ZoneDto zone, int step) throws IOException {
+            state(type, zone, step, transport.linked() ? transport.linkedReadDigests() : Map.of());
+        }
+
+        synchronized void state(String type, ZoneDto zone, int step, Map<String, String> mapDigests) throws IOException {
             require(!failed);
             if (type.equals("verified") && transport instanceof IsolatedFrameworkPursuitTransport wire && wire.combined()) {
                 require(registered && MapTool.getClient() instanceof IsolatedFrameworkPursuitIpc);
@@ -338,6 +364,13 @@ public final class IsolatedEncounterClient {
             var result = status(type);
             result.addProperty("step", step);
             result.addProperty("zoneSha256", VanillaFixture.zoneSha256(zone));
+            if (transport.linked()) {
+                require(mapDigests.keySet().equals(java.util.Set.copyOf(LinkedFixture.MAP_IDS))
+                        && mapDigests.get(VanillaFixture.MAP_ID).equals(VanillaFixture.zoneSha256(zone)));
+                var digests = new JsonObject();
+                mapDigests.forEach(digests::addProperty);
+                result.add("mapSha256", digests);
+            }
             if (type.equals("ready")) {
                 result.addProperty("role", "GM");
                 result.addProperty("campaignId", VanillaFixture.CAMPAIGN_ID);
@@ -361,8 +394,7 @@ public final class IsolatedEncounterClient {
             result.addProperty("category", category);
             boolean uncertain = transport != null && transport.wireWrites() > transport.verified();
             if (transport instanceof IsolatedFrameworkPursuitTransport wire && wire.combined()) {
-                var evidence = wire.dataEvidence();
-                uncertain |= wire.dataWrites() > 0 && (!evidence.completeLocally() || wire.dataArmed());
+                uncertain |= wire.dataWrites() > 0 && (!wire.dataComplete() || wire.dataArmed());
             }
             result.addProperty("uncertain", uncertain);
             if (cause != null) {
@@ -400,10 +432,17 @@ public final class IsolatedEncounterClient {
                 result.addProperty("wireAddOnsVerified", wire.wireAddOnsVerified());
                 result.addProperty("registered", registered);
                 result.addProperty("callbackCalls", callbackCalls);
-                boolean changed = writer ? wire.dataEvidence().completeLocally() : wire.wireDataVerified();
+                boolean changed = writer ? wire.dataComplete() : wire.wireDataVerified();
                 result.addProperty("dataChanged", changed);
-                result.addProperty("dataSha256", DatastoreFixture.digest(changed));
-                result.add("dataEvidence", wire.dataEvidence().report());
+                result.addProperty("dataSha256", wire.linked() ? wire.dataSnapshotDigest() : DatastoreFixture.digest(changed));
+                result.add("dataEvidence", wire.dataReport());
+                if (wire.linked()) {
+                    result.addProperty("verifiedFrames", wire.verified());
+                    // This digest belongs to the most recent exact native read.
+                    // An incomplete startup can already have changed local data.
+                    result.addProperty("dataSnapshotVerifiedWrites", wire.dataSnapshotVerifiedWrites());
+                    result.addProperty("dataConfirmed", wire.dataConfirmed());
+                }
             }
             return result;
         }

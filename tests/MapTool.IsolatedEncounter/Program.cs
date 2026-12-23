@@ -67,10 +67,11 @@ internal static partial class Program
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(11));
         try
         {
-            Require(OperatingSystem.IsWindows() && args is [] or ["gameplay"] or ["chase"] or ["framework"] or ["combined"] && Environment.GetEnvironmentVariable("MAPTOOL_GM_PASSWORD") is null);
+            Require(OperatingSystem.IsWindows() && args is [] or ["gameplay"] or ["chase"] or ["framework"] or ["combined"] or ["linked"] && Environment.GetEnvironmentVariable("MAPTOOL_GM_PASSWORD") is null);
             bool gameplay = args is ["gameplay"];
             bool chase = args is ["chase"];
-            bool combined = args is ["combined"];
+            bool linked = args is ["linked"];
+            bool combined = args is ["combined"] || linked;
             bool framework = args is ["framework"] || combined;
             string root = Directory.GetCurrentDirectory();
             Require(IsIsolatedRoot(root));
@@ -81,7 +82,7 @@ internal static partial class Program
             try
             {
                 stage = "launch_contract";
-                var launch = await ReadLaunchAsync(root, gameplay, chase, framework, combined, deadline.Token);
+                var launch = await ReadLaunchAsync(root, gameplay, chase, framework, combined, linked, deadline.Token);
                 using var host = Process.GetProcessById(launch.HostPid);
                 Require(HostAlive(host, launch.Java));
                 var approval = new FixtureApproval(host, launch.Java, launch.HostRoot);
@@ -99,18 +100,19 @@ internal static partial class Program
                     Require(events.Length != 0 &&
                         String(events[^1], "type") == (number % 2 == 1 ? "moveArmed" : "nextArmed") &&
                         Int(events[^1], "step") == number);
-                }, framework, combined) : null;
+                }, framework, combined, linked) : null;
                 await RunSessionAsync(launch.Start, approval, fixture, pursuit, root, deadline.Token,
                     combined ? phase =>
                     {
                         Require(HostAlive(host, launch.Java));
                         var events = ReadEvents(Path.Combine(launch.HostRoot, "host.jsonl"));
                         Require(events.Length != 0 && String(events[^1], "type") == phase && Int(events[^1], "step") == 0);
-                        int dataWrites = phase == "dataArmed" ? 0 : 1;
+                        int dataWrites = phase == "dataArmed" ? 0 : linked ? 2 : 1;
                         Require(Int(events[^1], "dataWrites") == dataWrites && Int(events[^1], "importedWrites") == dataWrites &&
                             Int(events[^1], "wireWrites") == dataWrites && Int(events[^1], "moveCount") == 0 &&
                             Int(events[^1], "nextCount") == 0 && Int(events[^1], "deltaCount") == 0 &&
                             String(events[^1], "zoneSha256") == String(events[0], "zoneSha256"));
+                        if (linked) Require(JsonElement.DeepEquals(events[^1].GetProperty("mapSha256"), events[0].GetProperty("mapSha256")));
                     } : null);
                 WriteRecord(new { type = "stopped", approvals = pursuit?.Approvals ?? fixture?.Approvals ?? approval.Approvals });
                 return 0;
@@ -158,7 +160,7 @@ internal static partial class Program
         return line!;
     }
 
-    private static async Task<Launch> ReadLaunchAsync(string root, bool gameplay, bool chase, bool framework, bool combined, CancellationToken cancellationToken)
+    private static async Task<Launch> ReadLaunchAsync(string root, bool gameplay, bool chase, bool framework, bool combined, bool linked, CancellationToken cancellationToken)
     {
         var line = await ReadLineAsync(cancellationToken);
         Require(line.Length <= 32_768);
@@ -188,7 +190,7 @@ internal static partial class Program
             "-Djava.net.preferIPv4Stack=true", "--add-opens=java.desktop/java.awt=ALL-UNNAMED",
             "--add-opens=java.desktop/java.awt.geom=ALL-UNNAMED", "--add-opens=java.desktop/sun.awt.geom=ALL-UNNAMED",
             "--add-opens=java.base/java.util=ALL-UNNAMED", "--add-opens=java.base/java.lang=ALL-UNNAMED", "-cp"];
-        var clientClass = combined ? "IsolatedCombinedClient" : framework ? "IsolatedFrameworkPursuitClient" : gameplay ? "IsolatedGameplayClient" : chase ? "IsolatedChaseClient" : "IsolatedEncounterClient";
+        var clientClass = linked ? "IsolatedLinkedClient" : combined ? "IsolatedCombinedClient" : framework ? "IsolatedFrameworkPursuitClient" : gameplay ? "IsolatedGameplayClient" : chase ? "IsolatedChaseClient" : "IsolatedEncounterClient";
         Require(arguments.Length == prefix.Length + 4 && arguments.Take(prefix.Length).SequenceEqual(prefix) &&
             arguments[^3] == "net.rptools.maptool.headless." + clientClass &&
             arguments[^2] == Path.Combine(root, "writer.jsonl") && arguments[^1] == "writer");
@@ -374,7 +376,7 @@ internal static partial class Program
         PursuitFixture? pursuit,
         string root, CancellationToken token, Action<string>? verifyCombinedHost = null)
     {
-        int steps = fixture is null ? Steps : GameplayFixture.Steps;
+        int steps = pursuit?.OperationCount ?? (fixture is null ? Steps : GameplayFixture.Steps);
         int Approvals() => pursuit?.Approvals ?? fixture?.Approvals ?? approval.Approvals;
         var requests = new Pipe();
         var responses = new Pipe();
@@ -561,7 +563,13 @@ internal static partial class Program
         Require(evidence.Length != 0 && evidence.All(item => String(item, "type") != "failure"));
         var stopped = evidence[^1];
         Require(String(stopped, "type") == "stopped" && Int(stopped, "step") == steps && stopped.GetProperty("clientClosed").GetBoolean());
-        if (combined)
+        if (pursuit?.IsLinked == true)
+        {
+            Require(Int(stopped, "wireWrites") == 8 && Int(stopped, "movementWrites") == 1 &&
+                Int(stopped, "initiativeWrites") == 1 && Int(stopped, "deltaWrites") == 4 &&
+                Int(stopped, "dataWrites") == 2 && Int(stopped, "callbackCalls") == 3 && stopped.GetProperty("registered").GetBoolean());
+        }
+        else if (combined)
         {
             Require(Int(stopped, "wireWrites") == 31 && Int(stopped, "movementWrites") == 10 &&
                 Int(stopped, "initiativeWrites") == 10 && Int(stopped, "deltaWrites") == 10 &&
@@ -658,10 +666,10 @@ internal static partial class Program
                 Require(evidence.Select(item => String(item, "type")).SequenceEqual(["ready", "initReady", "initialized", "registered"]));
                 for (int index = 0; index < evidence.Length; index++)
                 {
-                    int dataWrites = index < 2 ? 0 : 1;
+                    int dataWrites = index < 2 ? 0 : pursuit.IsLinked ? 2 : 1;
                     Require(Int(evidence[index], "wireWrites") == dataWrites && Int(evidence[index], "dataWrites") == dataWrites &&
                         Int(evidence[index], "deltaWrites") == 0 && Int(evidence[index], "callbackCalls") == 0 &&
-                        evidence[index].GetProperty("registered").GetBoolean() == (dataWrites == 1));
+                        evidence[index].GetProperty("registered").GetBoolean() == (dataWrites > 0));
                 }
             }
             else

@@ -52,9 +52,9 @@
 +        var reference = combined.reference();
 +        if (parameters == null || !reference.equals(NativeAddOns.resolve(parameters.get("namespace").getAsString(),
 +                parameters.get("assetKey").getAsString())) || !NativeAddOns.isOnlyReference(reference)
-+                || !Arrays.equals(CombinedFixture.archive(), NativeLibraryAssets.verifiedArchive(parameters))
++                || !Arrays.equals(combined.archive(), NativeLibraryAssets.verifiedArchive(parameters))
 +                || new LibraryManager().addOnLibraryExists(reference.namespace()) || !initializations.isEmpty()
-+                || net.rptools.maptool.client.script.javascript.JSMacro.isFunctionDefined("js." + CombinedFixture.FUNCTION))
++                || net.rptools.maptool.client.script.javascript.JSMacro.isFunctionDefined("js." + combined.function()))
 +            throw new IllegalStateException("Combined ordinary authorization unavailable");
 +        var library = NativeLibraryAssets.prepared(parameters);
 +        combined.grant();
