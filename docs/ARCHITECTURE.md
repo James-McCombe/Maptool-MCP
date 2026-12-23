@@ -453,12 +453,23 @@ of campaign invalidates the writer. These controls exist only in the isolated
 build. The production adapter keeps its empty add-on requirement for mutations.
 
 The shared native overlay supplies selected-map initiative reads and a closed
-frame query. Headless JavaScript string property and Boolean state changes require a
-single-use grant bound to the exact client, campaign generation, map, token,
-typed value and model thread. Only isolated fixtures issue these grants.
-The token update and initiative advance are separate native messages.
-A failed or uncertain effect stops further publication. There is no rollback
-guarantee and no new production authorization.
+frame query. Only isolated fixtures grant headless JavaScript string property
+and Boolean state changes. Each scope binds the client, campaign generation
+and model thread to an ordered list of up to 128 exact effects. Each effect
+checks the map, token, operation, prior value and expected typed value.
+The [linked trial](NATIVE-MUTATION-ASSESSMENT.md#linked-synthetic-registration-and-writes-mvp-2h10)
+checks changes across several maps. Sequential refreshes can detect stale or
+partial results but cannot make these separate messages atomic. A failed or
+uncertain effect stops publication. No rollback is implied.
+
+For the [isolated pursuit profile](NATIVE-FRAMEWORK-COMPATIBILITY.md#isolated-deterministic-resource-profile-mvp-2h10b),
+resource ordering and exact startup imports are separate checks. The former
+is limited to three fingerprinted resource subsets in staged test builds.
+The latter requires evidence from the host at each import. Successful
+encoding, transport return and a late join with the expected final values
+cannot distinguish repeated equal-value imports from an unchanged baseline.
+The ordinary connected adapter grants neither initialization nor gameplay
+on a framework campaign.
 
 ## Human authority and incremental development
 
@@ -642,4 +653,4 @@ At the 6B.2A checkpoint, authorization excluded live verification, real
 framework execution, peer execution, shared mutations and Increment 6C.
 The owner separately authorized and accepted 6B.2B and 6B.2C. See the
 [current runtime disposition](HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition)
-for the later isolated work and the pause at 6C.3D.
+for the historical 6C.3D result and the separately instrumented pursuit test.

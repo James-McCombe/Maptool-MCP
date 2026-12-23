@@ -352,7 +352,8 @@ Boolean state update before the initiative update. The host and a fresh
 observer check the resulting state.
 Both profiles use fixed inputs and test-only permissions. See the
 [proof boundaries](../../docs/NATIVE-MUTATION-ASSESSMENT.md#synthetic-framework-compatibility-mvp-2h8)
-before interpreting the results. Connected PF2E initialization remains paused.
+before interpreting the results. See the later
+[instrumented PF2E result](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#drann-quays-pursuit-readiness).
 
 ## Combined synthetic initialization and pursuit (MVP 2H.9)
 
@@ -839,20 +840,50 @@ execution. Stop on any failure or uncertain outcome. The synthetic tests run
 under `Test-IsolatedCampaign.ps1 @native`. See the
 [effect checks](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#offline-pf2e-ordinary-initialization-6c3c).
 
+## Isolated pursuit rehearsal (MVP 2H)
+
+With separate permission to rehearse the actual framework on the pinned
+disposable campaign, use the [build paths](#build-and-test) and one of these
+socket-free commands. The third selects the native campaign DTO round trip
+and requires both pursuit switches.
+
+```powershell
+.\src\MapTool.Headless.Java\Invoke-PursuitFrameEligibility.ps1 @native
+.\src\MapTool.Headless.Java\Invoke-IsolatedRehearsal.ps1 @native -PursuitProfile -PursuitGameplay
+.\src\MapTool.Headless.Java\Invoke-IsolatedRehearsal.ps1 @native -PursuitProfile -PursuitGameplay -CampaignDtoRoundTrip
+```
+
+The first command compares 23 native writes across fresh processes using
+the [staged resource order](../../docs/NATIVE-FRAMEWORK-COMPATIBILITY.md#isolated-deterministic-resource-profile-mvp-2h10b).
+Adding `-NativeResourceOrder` is diagnostic only. A separately authorized
+`Invoke-IsolatedPf2eOrdinary.ps1 @native -PursuitProfile` invocation runs a
+new proof internally and checks the new host and writer before granting
+one isolated ordinary initialization. No saved report grants execution.
+These commands allow no connected PF2E gameplay. The historical 6C.3D
+authorization and the later single-attempt authorization cannot be reused.
+
+`Test-IsolatedCampaign.ps1` includes the five synthetic evidence suites.
+The separate [linked multi-map trial](../../docs/NATIVE-MUTATION-ASSESSMENT.md#linked-synthetic-registration-and-writes-mvp-2h10)
+uses generated data. `Test-IsolatedEncounter.ps1 @native -Linked` runs
+offline checks. Add `-HostValidation` for the authorized synthetic
+loopback trial.
+
 ## Connected PF2E ordinary initialization (6C.3D)
 
 The isolated test suite passed before the single authorized connected run.
 That attempt stopped with an uncertain outbound failure after the ordinary
 grant. The fresh verifier was never reached. Process and TCP cleanup, file
 hash checks and removal of temporary files passed. The attempt authorization
-has been consumed. Work is paused for owner review, with no retry or
-restoration performed. See the
+was consumed. No retry or restoration was performed. A separately authorized
+pursuit-profile run later verified all 23 imports and a fresh passive join
+without resolving that historical outcome. See the
 [runtime findings](../../docs/HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d).
 
 The separate opt-in launcher requires explicit approval for one connected
 ordinary initialization against the isolated host of the pinned disposable
 `pf2eTestCampaign.cmpgn` fixture, followed by fresh passive verification.
-The command below records usage for an expressly authorized future attempt.
+The command below records the historical profile. It lacks the pursuit
+profile's mandatory fresh two-process proof and cannot qualify that fixture.
 Use the pinned build paths from the [build instructions](#build-and-test).
 
 ```powershell

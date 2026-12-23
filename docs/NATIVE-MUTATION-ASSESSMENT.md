@@ -727,6 +727,34 @@ the intended framework and snapshot. The historical 6C.3D uncertain outcome
 and pause remain in effect, with the existing authorization boundaries and
 upstream assessment prerequisites for further substantial runtime work.
 
+## Linked synthetic registration and writes (MVP 2H.10)
+
+The [Linked fixture](../src/MapTool.Headless.Java/src/isolatedMutation/common/LinkedFixture.java)
+extends the 2H.9 synthetic library with a master token, a linked copy and
+an unrelated decoy on two additional maps. One writer retains registration
+after two ordinary datastore messages. The host verifies both imports before
+gameplay. One approved move sends a token with its movement history. One
+approved Next produces four ordered property and state changes on the
+incoming actor and linked tokens, then publishes the initiative list.
+The host checks eight frames in total and verifies both server and desktop
+models. A fresh passive observer verifies the final maps and datastore.
+
+The [writer](../src/MapTool.Headless.Java/src/isolatedMutation/client/LinkedRefreshSource.java)
+reads the master, copy and active maps in groups of three, up to 510 reads.
+Sequential reads cannot establish an atomic snapshot. A known partial
+prefix allows only bounded readback. Cancellation, a late response, a
+regression to a previous map version or partial delivery cannot authorize
+the next operation. A local sender return cannot establish host import.
+The six socket-free cases cover success, a mixed prefix, a partial update,
+a failed second startup write, cancellation and stale state.
+
+Two hosted trials took 4.01 and 3.79 seconds for the move and Next including
+host coordination. In the second trial, host-confirmed initialization took
+2,268 ms and prechecks finished at 3,465 ms. The MCP move took 408 ms and
+Next took 274 ms. Both trials verified process exit and TCP closure.
+Automatic approvals remain confined to generated fixtures. For the actual
+PF2E archive, see the separate [resource order assessment](NATIVE-FRAMEWORK-COMPATIBILITY.md#resource-enumeration-and-exact-ordinary-frames).
+
 ## Reuse trade-off
 
 Adapting pinned primitives is moderate work and avoids another protocol stack or pathfinder. A client-only backport cannot change server ordering. A matched upgrade is substantially larger and leaves callbacks coupled to the UI. Upstream `ServerMessageHandlerModelThreadTest` covers map and label events. `InitiativeListTest` covers current-entry handling during edits. Reuse these patterns and add direct write/read cases. A dedicated server still needs independent verification because `InitiativeList.getZone()` can consult the global client campaign. Verify licensing and provenance before adapting external material.

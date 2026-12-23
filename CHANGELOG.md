@@ -1,5 +1,63 @@
 # Milestone history and validation
 
+## MVP 2H.10–12 Drann Quays readiness
+
+This checkpoint keeps MapTool 1.18.9. The [runtime investigation](docs/HEADLESS-RUNTIME-INVESTIGATION.md#drann-quays-pursuit-readiness)
+separates actual PF2E callback evidence from generated MCP gameplay.
+Production writes remain limited to the individually approved vanilla
+mode. The historical 6C.3D result remains uncertain.
+
+- The [linked synthetic profile](docs/NATIVE-MUTATION-ASSESSMENT.md#linked-synthetic-registration-and-writes-mvp-2h10)
+  verified two startup writes and six gameplay messages on one persistent
+  MCP connection, including four ordered deltas across three maps. All
+  six offline linked cases passed. Host-verified startup took 2,268 ms in
+  the second trial, followed by a 408 ms move and a 274 ms Next.
+- All nine earlier generated host profiles passed fresh passive readback
+  and cleanup. The default, Chase, Framework and Combined encounters each
+  completed ten moves and ten advances. Their operation times including
+  host coordination were 33.08, 34.71, 38.13 and 34.94 seconds respectively.
+  Combined startup took another 2,175 ms through host verification. Vanilla
+  verified a move and Next. Gameplay verified the veto, reset, prefix move
+  and Next. Datastore, Callback and Ordinary each verified one import.
+- The Release build had zero warnings and errors. All 485 .NET tests
+  passed with zero skips, including seven Java IPC cases. The normal
+  Java test launcher exited successfully in 676 seconds with 142
+  success-stream PASS markers. The focused offline gameplay suite
+  passed 47 cases. The campaign suite passed its launcher checks, five
+  pursuit evidence suites and 36 isolated Java scenarios in 154 seconds.
+  The final rerun took 141 seconds after adding checks that immediate
+  and deferred peer dispatch both leave the sender untouched after the
+  event queue drains. These runs overlap in coverage.
+- Two fresh pairs of socket-free native PF2E clients qualified all
+  23 startup writes. The pairs took 228 and 174 seconds including
+  preparation. The raw-order diagnostic and the intermediate two-subset
+  qualification both rejected unequal bytes. See the [resource-order
+  evidence](docs/NATIVE-FRAMEWORK-COMPATIBILITY.md#isolated-deterministic-resource-profile-mvp-2h10b).
+- One separately authorized instrumented isolated PF2E initialization
+  passed in 429 seconds including a further fresh two-process proof and
+  builds. The host accepted the reviewed 40-path startup transition.
+  Server, desktop and native importer each verified 23 of 23 messages.
+  A fresh passive join matched the settled baseline. File hashes, process
+  exit, TCP closure and disposable stage cleanup passed. The run used
+  the staged resource profile and no connected gameplay.
+- The two actual, socket-free PF2E rehearsals on the packed campaign
+  and its native DTO reconstruction took 138 and 114 seconds including
+  preparation. Both retained ordinary registration, reused 50 GM and
+  one campaign button, and withheld one deferred UI request. Both
+  completed ten movement decisions and ten advances from round 2 to
+  round 4. Each verified 148 stock command encodings and replayed 122
+  token and initiative frames on three independent map copies.
+  The 40-unit pursuer took the valid extra eastward diagonal in the
+  first round. All other final cells matched the manual GM reference.
+  The additional DTO-mode fog receiver verified all six messages against
+  its own native projections. Raw sender and receiver contours differed
+  on both PC moves. No screen or peer observations were inferred.
+- The [stock sandbox comparison](docs/NATIVE-FRAMEWORK-COMPATIBILITY.md#stock-host-comparison)
+  matched all 228 scripts and 20 of 22 distinct startup fingerprints.
+  Two read-only console visits took 80.92 and 71.14 seconds. Both
+  exited with no remaining client TCP connection. No sandbox action,
+  save, restoration or witnessed demonstration ran.
+
 ## MVP 2H.9 combined synthetic initialization and pursuit
 
 The [combined trial](docs/NATIVE-MUTATION-ASSESSMENT.md#combined-synthetic-initialization-and-pursuit-mvp-2h9)

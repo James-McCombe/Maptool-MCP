@@ -24,14 +24,14 @@ verified denial, movement and initiative advancement. The movement preview match
 Separate diagonal segment and geometric sight checks reached work limits,
 so broader spatial verification remains open.
 
-**Connected PF2E initialization remains paused at 6C.3D.** Following
-[isolated hosting and rehearsal](src/MapTool.Headless.Java/README.md#isolated-native-host-rehearsal-6c2)
-and the reviewed PF2E startup fog-history correction,
-the [passive PF2E observer](docs/HEADLESS-RUNTIME-INVESTIGATION.md#isolated-pf2e-passive-observer-6c3ab)
-and [offline ordinary initialization](docs/HEADLESS-RUNTIME-INVESTIGATION.md#offline-pf2e-ordinary-initialization-6c3c)
-passed. [Connected ordinary initialization](docs/HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d)
-stopped on the first outbound update. The outcome is uncertain and fresh
-passive verification remains outstanding. The approved attempt is spent.
+**Framework campaigns remain read-only in production.** The
+[Drann Quays rehearsal](src/MapTool.Headless.Java/README.md#isolated-pursuit-rehearsal-mvp-2h)
+exercises ordinary PF2E startup and two rounds of movement and initiative
+on disposable in-memory models. A separate instrumented isolated host
+verified all 23 startup imports and a fresh passive join. See the
+[current evidence and limits](docs/HEADLESS-RUNTIME-INVESTIGATION.md#drann-quays-pursuit-readiness).
+The first [6C.3D attempt](docs/HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d)
+stopped on the first outbound update. Its outcome remains uncertain.
 
 The [isolated test profiles](src/MapTool.Headless.Java/README.md#combined-synthetic-initialization-and-pursuit-mvp-2h9)
 can exercise ordinary add-on initialization and two rounds of movement and
@@ -365,9 +365,10 @@ The Increment 5 integration passed 33 native Java scenario processes and
 corrections received targeted Java validation recorded in the [changelog](CHANGELOG.md).
 Earlier native live validation established one distinct GM connection, matching
 campaign data and independent selection. The ordinary native adapter reports
-`executionReady: false`. The isolated PF2E tests are limited to the pinned
-disposable copy and reviewed ordinary startup effects. They exclude first
-initialization, deferred UI delivery, peer macro execution, gameplay and saving.
+`executionReady: false`. The isolated PF2E tests use the pinned disposable
+copy. Actual PF2E gameplay runs only in socket-free rehearsal. The connected
+test scope excludes gameplay, first initialization, deferred UI delivery,
+peer macro execution and saving.
 Shell approval confers no campaign permissions.
 
 | Need | Read |

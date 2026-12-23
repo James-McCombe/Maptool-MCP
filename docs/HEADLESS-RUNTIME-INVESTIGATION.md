@@ -7,7 +7,11 @@ and applies the [approved architecture](ARCHITECTURE.md#native-client-functional
 
 ## Current disposition
 
-Connected PF2E initialization is paused at [6C.3D](#connected-pf2e-ordinary-initialization-6c3d).
+The original [6C.3D](#connected-pf2e-ordinary-initialization-6c3d) outcome
+remains uncertain. The [Drann Quays work](#drann-quays-pursuit-readiness)
+used separate authorization, fixture checks and instrumentation. A single
+isolated ordinary initialization passed through fresh passive verification.
+The stock host still cannot qualify for a framework pursuit.
 The [2H.8 synthetic trials](NATIVE-MUTATION-ASSESSMENT.md#synthetic-framework-compatibility-mvp-2h8)
 exercise a generated initializer and a separate local gameplay library.
 The [2H.9 combined trial](NATIVE-MUTATION-ASSESSMENT.md#combined-synthetic-initialization-and-pursuit-mvp-2h9)
@@ -35,13 +39,15 @@ uses the persistent C#/Java architecture independently of this investigation.
 | Isolated hosting and socket-free PF2E rehearsal | [Increment 6C.2](#isolated-native-host-and-rehearsal-boundary-6c2) |
 | Isolated PF2E host admission and guarded passive observer | [Increment 6C.3A–B](#isolated-pf2e-passive-observer-6c3ab) |
 | Offline ordinary initialization and effect checks | [Increment 6C.3C](#offline-pf2e-ordinary-initialization-6c3c) |
-| Isolated connected ordinary initialization, uncertain outcome and owner review pending | [Increment 6C.3D](#connected-pf2e-ordinary-initialization-6c3d) |
+| Historical isolated connected ordinary initialization, uncertain outcome | [Increment 6C.3D](#connected-pf2e-ordinary-initialization-6c3d) |
+| Instrumented ordinary initialization, offline callbacks and remaining stock-host limits | [Drann Quays](#drann-quays-pursuit-readiness) |
 
 The owner accepted 6B.2B–C and the read-only 6C.1 PF2E inspection.
 The [6C.2 assignment](#isolated-native-host-and-rehearsal-boundary-6c2)
 limited ordinary initialization to isolated fixtures. The single approved
 6C.3D attempt ended with an uncertain outcome before fresh passive verification.
-The authorization is spent. Gameplay and peer execution remain outside scope.
+That authorization is spent. Connected PF2E gameplay and peer execution
+remain outside the isolated ordinary initialization test.
 The earlier R1-R5 review requirements concern the synthetic registration
 implementation and are distinct from the legacy C# Milestone 6.4 F1-F9
 reliability audit. See the [validation history](../CHANGELOG.md).
@@ -1882,7 +1888,113 @@ requirement remains in effect.
 All owned Java processes exited and TCP endpoints closed. The source and
 disposable campaign file hashes matched and temporary run files were
 removed. No retry or restoration was attempted. The single authorization
-has been consumed and further work is paused for owner review.
+was consumed. The instrumented investigation below does not revise that result.
+
+### Drann Quays pursuit readiness
+
+The [staged compatibility assessment](NATIVE-FRAMEWORK-COMPATIBILITY.md#drann-quays-compatibility-extension-mvp-2h10a)
+retains MapTool 1.18.9. Two bounded read-only sandbox visits used the native
+console with temporary passive diagnostics, the identified GM and no
+other peers. The 0.16.0 archive matched all 228 saved script sources,
+including 171 JavaScript files. The framework remained unregistered.
+The GM session reported a 50-pixel square grid, five units per cell,
+One-Two-One costs, shared night fog and automatic movement exposure.
+The client could reveal for the owned PC but not for unowned NPCs.
+The [stock host comparison](NATIVE-FRAMEWORK-COMPATIBILITY.md#stock-host-comparison)
+found two startup frame mismatches. The sandbox received no initialization
+or gameplay commands.
+
+**Startup.** The [frame qualification](../src/MapTool.Headless.Java/Invoke-PursuitFrameEligibility.ps1)
+transfers the first socket-free process's settled native datastore directly
+to a fresh process. Each runs ordinary initialization with the typed false
+flag, validates registration, and checks all 23 encoded frames against
+the 22 distinct settled values. The proof preserves raw JSON, including
+member order. Matching content alone does not qualify. The supervisor
+compares the two reports, requires the same final native datastore and
+binds the digest to both the host and the writer before execution.
+Reports retain counters, typed property names and fingerprints.
+
+The one authorized instrumented run passed. The launcher performed a
+new two-process proof and admitted the writer only after verifying the
+host transition, archive identity, roster, flag, data and TCP ownership.
+Server receipt, desktop handling and native importer replacement each
+reached 23/23. The runner verified registration, 50 reused GM buttons,
+one reused campaign button and one withheld UI call. After it left, a
+new passive observer confirmed the settled native baseline without
+registering the framework. The final model and file hashes matched,
+all owned processes and TCP endpoints closed, and temporary roots were
+removed. The attempt is spent. It involved no connected gameplay.
+
+**Gameplay.** The [isolated rehearsal](../src/MapTool.Headless.Java/README.md#isolated-pursuit-rehearsal-mvp-2h)
+retains the registered JavaScript context through ten movement decisions
+and ten native initiative advances. The fixture chooses a native path
+toward the current target, stops at an affordable unoccupied cell, and
+checks an alternative step if a double-cost diagonal would leave movement
+unused. It applies the same topology to the 40-unit pursuer. The PC goes
+five cells east and then five north. The remaining pursuers have a
+25-unit budget. These choices stay in the fixture.
+
+The [turn checks](../src/MapTool.Headless.Java/src/isolatedRehearsal/java/Pf2eTurns.java)
+require the reviewed five actors with no holds, active conditions or effects.
+Each incoming actor's three counters reset to 3 actions, 1 reaction and
+0 attacks this round. Each NPC turn includes six state writes on that NPC.
+On PC turns the six state changes apply to each of the library token and
+the other copy listed in its `pcTokens` on two additional maps. The
+Drann Quays PC receives the counters. No link is repaired. The eight NPC
+turns and two PC turns therefore produce 102 typed deltas, including
+equal-value writes. Each turn checks the reviewed NOTGM and GM message
+in that order, plus local GM filtering. Only the reviewed self UI request
+is withheld during startup. There is no peer delivery or desktop claim.
+
+The [native command capture](../src/MapTool.Headless.Java/src/isolatedRehearsal/java/Pf2eGameplayEncoder.java)
+uses an unstarted client with no functioning transport. It checks the
+same command encoders as the desktop client. The 148 expected envelopes
+cover ten moved tokens with history, ten initiative lists, 102 deltas,
+six fog messages and 20 chat messages. They exclude drag previews and
+desktop pointer notifications. The [state receiver](../src/MapTool.Headless.Java/src/isolatedRehearsal/java/Pf2eGameplayReceiver.java)
+replays the 122 token and initiative frames on three detached maps.
+Checks compare the complete projected map after each operation. The
+native initiative list can resolve via the global client, so the decoded
+list is explicitly bound to its detached zone after checking that lookup.
+The packed case also exposed a native wire distinction. In 1.18.9
+`Token.fromDto` (3063–3065) materializes absent notes, GM notes and
+GM name as empty strings. `Token.toDto` (3198–3208) emits the wrappers.
+The wire check admits exactly that one-way conversion. The resulting
+token must still match the receiver's own prior token plus the movement
+and path. The test preserves all unrelated fields.
+
+The separate [fog receiver](../src/MapTool.Headless.Java/src/isolatedRehearsal/java/Pf2eFogReceiver.java)
+tests the two PC moves when the actor starts from a campaign DTO. It
+applies the last-path exposure, metadata replacement and final exposure
+to the packed model in native order. A saved token-key and exposure-key
+history share one object before transfer. A DTO copy can separate them.
+Only the addressed entry may be replaced. Compare each native import
+with the receiving model's own expected state. Exact agreement with the
+sender's geometry is a separate measurement. Moving a token back does
+not undo fog or other framework effects.
+
+On both PC moves the exact global paths and addressed history paths
+differed between sender and receiver. Both independent global projections
+and both history wire checks passed. In the global controls, changing just
+the starting representation or just the decoded operands also broke raw
+equality on both moves. The pinned `Mapper` encodes double coordinates
+but reconstructs them through the float-backed path in
+`ExtendedGeneralPath_Double` before rebuilding the AWT area. Each check
+therefore uses the exact native operations appropriate to that side.
+The tests grant no geometric tolerance and establish no visual equivalence.
+The largest native movement-mask input had 7,212 segments. The offline
+work checks measured 7,554 output segments, 4,138,712 edge-box comparisons
+and 664 potential overlaps. Production geometry limits are unchanged.
+
+**Stock host boundary.** The [linked MCP trial](NATIVE-MUTATION-ASSESSMENT.md#linked-synthetic-registration-and-writes-mvp-2h10)
+uses a generated library and a separately observed host. On stock 1.18.9,
+`ServerMessageHandler` relays datastore updates and `ClientMessageHandler`
+imports them locally. A peer can observe a reserialized message. A fresh
+handshake can verify final values. Neither observation proves every
+same-value import or the order of intermediate application. Map readback
+is separate and cannot establish datastore import. Production still
+requires a vanilla campaign for writes. No framework action can be
+approved using that attestation.
 
 ### Remaining questions
 
