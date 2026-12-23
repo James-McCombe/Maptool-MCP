@@ -67,10 +67,11 @@ internal static partial class Program
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(11));
         try
         {
-            Require(OperatingSystem.IsWindows() && args is [] or ["gameplay"] or ["chase"] or ["framework"] && Environment.GetEnvironmentVariable("MAPTOOL_GM_PASSWORD") is null);
+            Require(OperatingSystem.IsWindows() && args is [] or ["gameplay"] or ["chase"] or ["framework"] or ["combined"] && Environment.GetEnvironmentVariable("MAPTOOL_GM_PASSWORD") is null);
             bool gameplay = args is ["gameplay"];
             bool chase = args is ["chase"];
-            bool framework = args is ["framework"];
+            bool combined = args is ["combined"];
+            bool framework = args is ["framework"] || combined;
             string root = Directory.GetCurrentDirectory();
             Require(IsIsolatedRoot(root));
             string reportPath = Path.Combine(root, "driver.jsonl");
@@ -80,7 +81,7 @@ internal static partial class Program
             try
             {
                 stage = "launch_contract";
-                var launch = await ReadLaunchAsync(root, gameplay, chase, framework, deadline.Token);
+                var launch = await ReadLaunchAsync(root, gameplay, chase, framework, combined, deadline.Token);
                 using var host = Process.GetProcessById(launch.HostPid);
                 Require(HostAlive(host, launch.Java));
                 var approval = new FixtureApproval(host, launch.Java, launch.HostRoot);
@@ -98,8 +99,19 @@ internal static partial class Program
                     Require(events.Length != 0 &&
                         String(events[^1], "type") == (number % 2 == 1 ? "moveArmed" : "nextArmed") &&
                         Int(events[^1], "step") == number);
-                }, framework) : null;
-                await RunSessionAsync(launch.Start, approval, fixture, pursuit, root, deadline.Token);
+                }, framework, combined) : null;
+                await RunSessionAsync(launch.Start, approval, fixture, pursuit, root, deadline.Token,
+                    combined ? phase =>
+                    {
+                        Require(HostAlive(host, launch.Java));
+                        var events = ReadEvents(Path.Combine(launch.HostRoot, "host.jsonl"));
+                        Require(events.Length != 0 && String(events[^1], "type") == phase && Int(events[^1], "step") == 0);
+                        int dataWrites = phase == "dataArmed" ? 0 : 1;
+                        Require(Int(events[^1], "dataWrites") == dataWrites && Int(events[^1], "importedWrites") == dataWrites &&
+                            Int(events[^1], "wireWrites") == dataWrites && Int(events[^1], "moveCount") == 0 &&
+                            Int(events[^1], "nextCount") == 0 && Int(events[^1], "deltaCount") == 0 &&
+                            String(events[^1], "zoneSha256") == String(events[0], "zoneSha256"));
+                    } : null);
                 WriteRecord(new { type = "stopped", approvals = pursuit?.Approvals ?? fixture?.Approvals ?? approval.Approvals });
                 return 0;
             }
@@ -137,16 +149,16 @@ internal static partial class Program
         return (attributes & FileAttributes.ReparsePoint) == 0 && ((attributes & FileAttributes.Directory) != 0) == directory;
     }
 
-    private static async Task<string> ReadLineAsync(CancellationToken cancellationToken)
+    private static async Task<string> ReadLineAsync(CancellationToken cancellationToken, int timeoutSeconds = 50)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(50));
+        timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
         var line = await Console.In.ReadLineAsync(timeout.Token);
         Require(line is not null);
         return line!;
     }
 
-    private static async Task<Launch> ReadLaunchAsync(string root, bool gameplay, bool chase, bool framework, CancellationToken cancellationToken)
+    private static async Task<Launch> ReadLaunchAsync(string root, bool gameplay, bool chase, bool framework, bool combined, CancellationToken cancellationToken)
     {
         var line = await ReadLineAsync(cancellationToken);
         Require(line.Length <= 32_768);
@@ -176,7 +188,7 @@ internal static partial class Program
             "-Djava.net.preferIPv4Stack=true", "--add-opens=java.desktop/java.awt=ALL-UNNAMED",
             "--add-opens=java.desktop/java.awt.geom=ALL-UNNAMED", "--add-opens=java.desktop/sun.awt.geom=ALL-UNNAMED",
             "--add-opens=java.base/java.util=ALL-UNNAMED", "--add-opens=java.base/java.lang=ALL-UNNAMED", "-cp"];
-        var clientClass = framework ? "IsolatedFrameworkPursuitClient" : gameplay ? "IsolatedGameplayClient" : chase ? "IsolatedChaseClient" : "IsolatedEncounterClient";
+        var clientClass = combined ? "IsolatedCombinedClient" : framework ? "IsolatedFrameworkPursuitClient" : gameplay ? "IsolatedGameplayClient" : chase ? "IsolatedChaseClient" : "IsolatedEncounterClient";
         Require(arguments.Length == prefix.Length + 4 && arguments.Take(prefix.Length).SequenceEqual(prefix) &&
             arguments[^3] == "net.rptools.maptool.headless." + clientClass &&
             arguments[^2] == Path.Combine(root, "writer.jsonl") && arguments[^1] == "writer");
@@ -360,7 +372,7 @@ internal static partial class Program
 
     private static async Task RunSessionAsync(ProcessStartInfo start, FixtureApproval approval, GameplayFixture? fixture,
         PursuitFixture? pursuit,
-        string root, CancellationToken token)
+        string root, CancellationToken token, Action<string>? verifyCombinedHost = null)
     {
         int steps = fixture is null ? Steps : GameplayFixture.Steps;
         int Approvals() => pursuit?.Approvals ?? fixture?.Approvals ?? approval.Approvals;
@@ -373,6 +385,8 @@ internal static partial class Program
         Process? java = null;
         McpClient? client = null;
         int starts = 0;
+        bool combined = pursuit?.IsCombined == true;
+        var adapterStarted = new TaskCompletionSource<NativeAdapterProcess>(TaskCreationOptions.RunContinuationsAsynchronously);
         var server = NativeMcpServer.RunWithMutationsAsync(input, output, () =>
         {
             Require(++starts == 1);
@@ -386,6 +400,7 @@ internal static partial class Program
                 // shut down the child and released its independently owned handle.
                 _ = java.SafeHandle;
                 WriteRecord(new { type = "started", pid = adapter.ProcessId });
+                if (combined) Require(adapterStarted.TrySetResult(adapter));
                 return adapter;
             }
             catch (Exception)
@@ -393,7 +408,8 @@ internal static partial class Program
                 adapter.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 throw;
             }
-        }, pursuit?.Options ?? fixture?.Options ?? new(CampaignId, MapId, approval.RequestAsync), token);
+        }, pursuit?.Options ?? fixture?.Options ?? new(CampaignId, MapId, approval.RequestAsync), token,
+            readinessTimeout: combined ? TimeSpan.FromMinutes(3) : null);
 
         ExceptionDispatchInfo? firstFailure = null;
         string? firstFailureStage = null;
@@ -418,8 +434,50 @@ internal static partial class Program
         {
             stage = "mcp_client_start";
             client = await McpClient.CreateAsync(new StreamClientTransport(clientInput, clientOutput), cancellationToken: token);
-            await PrechecksAsync(client, approval, fixture, pursuit, root, token);
-            WriteRecord(new { type = "ready", approvals = Approvals() });
+            if (combined)
+            {
+                Require(verifyCombinedHost is not null);
+                using var precheckDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var prechecks = PrechecksAsync(client, approval, fixture, pursuit, root, precheckDeadline.Token);
+                try
+                {
+                    if (await Task.WhenAny(adapterStarted.Task, prechecks) == prechecks)
+                    {
+                        await prechecks;
+                        Require(false); // Gameplay cannot be ready before initialization.
+                    }
+                    var adapter = await adapterStarted.Task.WaitAsync(token);
+                    stage = "combined_initialize";
+                    Require(await ReadLineAsync(token, 120) == "INITIALIZE" && Approvals() == 0);
+                    verifyCombinedHost("dataArmed");
+                    outcome = "uncertain";
+                    await CombinedGateAsync(adapter, "combined_initialize", "initialized", token);
+                    WriteRecord(new { type = "initialized", approvals = Approvals() });
+                    stage = "combined_confirm";
+                    Require(await ReadLineAsync(token) == "CONFIRM" && Approvals() == 0);
+                    verifyCombinedHost("dataVerified");
+                    await CombinedGateAsync(adapter, "combined_confirm", "registered", token);
+                    outcome = "verified";
+                    await prechecks;
+                }
+                finally
+                {
+                    if (!prechecks.IsCompleted)
+                    {
+                        precheckDeadline.Cancel();
+                        try { await prechecks; }
+                        catch (Exception) when (precheckDeadline.IsCancellationRequested) { }
+                    }
+                    else if (prechecks.IsFaulted) _ = prechecks.Exception;
+                }
+            }
+            else await PrechecksAsync(client, approval, fixture, pursuit, root, token);
+            if (combined)
+            {
+                Require(pursuit!.PostDenialVerified);
+                WriteRecord(new { type = "ready", approvals = Approvals(), postDenialVerified = pursuit.PostDenialVerified });
+            }
+            else WriteRecord(new { type = "ready", approvals = Approvals() });
             for (step = 1; step <= steps; step++)
             {
                 stage = "wait_step";
@@ -503,7 +561,13 @@ internal static partial class Program
         Require(evidence.Length != 0 && evidence.All(item => String(item, "type") != "failure"));
         var stopped = evidence[^1];
         Require(String(stopped, "type") == "stopped" && Int(stopped, "step") == steps && stopped.GetProperty("clientClosed").GetBoolean());
-        if (pursuit?.IsFramework == true)
+        if (combined)
+        {
+            Require(Int(stopped, "wireWrites") == 31 && Int(stopped, "movementWrites") == 10 &&
+                Int(stopped, "initiativeWrites") == 10 && Int(stopped, "deltaWrites") == 10 &&
+                Int(stopped, "dataWrites") == 1 && Int(stopped, "callbackCalls") == 30 && stopped.GetProperty("registered").GetBoolean());
+        }
+        else if (pursuit?.IsFramework == true)
         {
             Require(Int(stopped, "wireWrites") == 30 && Int(stopped, "movementWrites") == 10 &&
                 Int(stopped, "initiativeWrites") == 10 && Int(stopped, "deltaWrites") == 10);
@@ -516,6 +580,16 @@ internal static partial class Program
         }
     }
 
+    private static async Task CombinedGateAsync(NativeAdapterProcess adapter, string operation, string phase, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var response = await adapter.RequestAsync(operation, new { }, deadline.Token);
+        Require(response.GetProperty("success").GetBoolean());
+        var result = response.GetProperty("result");
+        Require(result.EnumerateObject().Count() == 1 && String(result, "phase") == phase);
+    }
+
     private static Dictionary<string, object?> MapArgs() => new() { ["mapId"] = MapId };
     private static Dictionary<string, object?> TokenArgs(string id) => new() { ["mapId"] = MapId, ["tokenId"] = id };
     private static Dictionary<string, object?> MoveArgs(string id, int x, int y) => new()
@@ -523,10 +597,10 @@ internal static partial class Program
         ["mapId"] = MapId, ["tokenId"] = id, ["to"] = new { cellX = x, cellY = y }
     };
 
-    private static async Task<JsonElement> QueryAsync(McpClient client, string name, Dictionary<string, object?>? arguments, CancellationToken token)
+    private static async Task<JsonElement> QueryAsync(McpClient client, string name, Dictionary<string, object?>? arguments, CancellationToken token, int timeoutSeconds = 45)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
         var result = await client.CallToolAsync(name, arguments, cancellationToken: timeout.Token);
         Require(result.IsError != true && result.StructuredContent.HasValue);
         return result.StructuredContent.GetValueOrDefault();
@@ -560,10 +634,10 @@ internal static partial class Program
         stage = "native_ready";
         using (var ready = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
-            ready.CancelAfter(TimeSpan.FromSeconds(60));
+            ready.CancelAfter(TimeSpan.FromSeconds(pursuit?.IsCombined == true ? 180 : 60));
             while (true)
             {
-                var status = await QueryAsync(client, "get_status", null, ready.Token);
+                var status = await QueryAsync(client, "get_status", null, ready.Token, pursuit?.IsCombined == true ? 180 : 45);
                 if (status.GetProperty("connected").GetBoolean() && !status.GetProperty("synchronizing").GetBoolean())
                 {
                     Require(String(status, "role") == "GM" && status.GetProperty("passiveRuntimeReady").GetBoolean() &&
@@ -579,8 +653,22 @@ internal static partial class Program
             stage = "before_step";
             await pursuit.PrechecksAsync(client, token);
             var evidence = ReadEvents(Path.Combine(root, "writer.jsonl"));
-            Require(evidence.Any(item => String(item, "type") == "ready") && evidence.All(item => Int(item, "wireWrites") == 0));
-            if (pursuit.IsFramework) Require(evidence.All(item => Int(item, "deltaWrites") == 0));
+            if (pursuit.IsCombined)
+            {
+                Require(evidence.Select(item => String(item, "type")).SequenceEqual(["ready", "initReady", "initialized", "registered"]));
+                for (int index = 0; index < evidence.Length; index++)
+                {
+                    int dataWrites = index < 2 ? 0 : 1;
+                    Require(Int(evidence[index], "wireWrites") == dataWrites && Int(evidence[index], "dataWrites") == dataWrites &&
+                        Int(evidence[index], "deltaWrites") == 0 && Int(evidence[index], "callbackCalls") == 0 &&
+                        evidence[index].GetProperty("registered").GetBoolean() == (dataWrites == 1));
+                }
+            }
+            else
+            {
+                Require(evidence.Any(item => String(item, "type") == "ready") && evidence.All(item => Int(item, "wireWrites") == 0));
+                if (pursuit.IsFramework) Require(evidence.All(item => Int(item, "deltaWrites") == 0));
+            }
             return;
         }
         if (fixture is not null)

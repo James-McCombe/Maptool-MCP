@@ -12,7 +12,7 @@ namespace MapTool.IsolatedEncounter;
 internal static partial class Program
 {
     /// <summary>Policy and approval for the disposable five-actor chase only.</summary>
-    private sealed class PursuitFixture(Action<int> verifyHost, bool framework = false)
+    private sealed class PursuitFixture(Action<int> verifyHost, bool framework = false, bool combined = false)
     {
         private const int Hero = 1;
         private const int Units = 5;
@@ -32,6 +32,8 @@ internal static partial class Program
 
         public int Approvals { get; private set; }
         public bool IsFramework => framework;
+        public bool IsCombined => combined;
+        public bool PostDenialVerified { get; private set; }
         public object? LastMovement { get; private set; }
         public JsonElement? LastGameplay { get; private set; }
         public NativeMutationOptions Options => framework
@@ -314,6 +316,17 @@ internal static partial class Program
                 Expect(1, plan, denied: true);
                 denied["previewOnly"] = false;
                 await MutationAsync(client, "move_token", denied, "unsent", Actors[0], token, execution: true);
+                if (combined)
+                {
+                    // A new preview refreshes from the host and checks the retained
+                    // registry and zero gameplay writes/callbacks before planning.
+                    denied["previewOnly"] = true;
+                    var preview = await MutationAsync(client, "move_token", denied, "preview", Actors[0], token);
+                    Require(String(preview, "reason") == "preview_only" && preview.GetProperty("activityCursorReset").GetBoolean());
+                    VerifyMoveSummary(preview, plan);
+                    VerifyGameplaySummary(preview, 1);
+                    PostDenialVerified = true;
+                }
             }
             else
             {
