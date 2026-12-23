@@ -49,7 +49,7 @@ try {
         throw 'Overlay source does not match the pinned upstream revision'
     }
 } finally { $hash.Dispose() }
-$originalExecution = $null
+$stagedOriginals = @()
 Push-Location $repo
 try {
     & git apply --no-index "--directory=$buildPath/upstream" $patch
@@ -57,19 +57,24 @@ try {
     if ($Mutation) {
         # Only synthetic test outputs contain this one-writer registration grant or
         # advertise the fixed fixture. Never patch the checked-in execution guard.
-        $extra = 'host/ordinary-advertisement.patch'
+        $extras = @('host/ordinary-advertisement.patch')
         if ($Rehearsal) {
-            $extra = 'client/ordinary-execution.patch'
-            $file = 'net/rptools/maptool/headless/NativeExecution.java'
-            $originalExecution = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "src/main/java/$file")).Path
-            $target = Join-Path $sources $file
-            New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
-            $content = [IO.File]::ReadAllText($originalExecution).Replace("`r`n", "`n")
-            [IO.File]::WriteAllText($target, $content, [Text.UTF8Encoding]::new($false))
+            $extras = @('client/ordinary-execution.patch', 'client/combined-adapter.patch')
+            foreach ($name in @('NativeExecution', 'NativeAdapter', 'NativeMutationIpc')) {
+                $file = "net/rptools/maptool/headless/$name.java"
+                $original = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "src/main/java/$file")).Path
+                $stagedOriginals += $original
+                $target = Join-Path $sources $file
+                New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
+                $content = [IO.File]::ReadAllText($original).Replace("`r`n", "`n")
+                [IO.File]::WriteAllText($target, $content, [Text.UTF8Encoding]::new($false))
+            }
         }
-        $syntheticPatch = Join-Path $PSScriptRoot "src/isolatedMutation/$extra"
-        & git apply --no-index "--directory=$buildPath/upstream" $syntheticPatch
-        if ($LASTEXITCODE -ne 0) { throw 'Synthetic ordinary initialization overlay did not apply' }
+        foreach ($extra in $extras) {
+            $syntheticPatch = Join-Path $PSScriptRoot "src/isolatedMutation/$extra"
+            & git apply --no-index "--directory=$buildPath/upstream" $syntheticPatch
+            if ($LASTEXITCODE -ne 0) { throw "Synthetic initialization overlay did not apply ($extra)" }
+        }
     }
 } finally { Pop-Location }
 $deps = Get-ChildItem -LiteralPath $MapToolApp -File -Filter '*.jar' |
@@ -94,7 +99,7 @@ if ($Rehearsal) {
         ForEach-Object { Join-Path $PSScriptRoot $_ }
 }
 $files = Get-ChildItem -LiteralPath $roots -Recurse -Filter '*.java' |
-    Where-Object { (!$Rehearsal -or $_.Name -cne 'IsolatedHost.java') -and $_.FullName -ne $originalExecution } |
+    Where-Object { (!$Rehearsal -or $_.Name -cne 'IsolatedHost.java') -and $_.FullName -notin $stagedOriginals } |
     ForEach-Object FullName
 # The native classpath and full source paths together exceed Windows' command limit.
 $sourceList = Join-Path $output 'sources.args'

@@ -23,7 +23,10 @@ import net.rptools.clientserver.ConnectionFactory;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.client.MapToolClient;
 import net.rptools.maptool.client.RemoteServerConfig;
+import net.rptools.maptool.client.script.javascript.JSMacro;
 import net.rptools.maptool.model.GUID;
+import net.rptools.maptool.model.gamedata.DataStoreManager;
+import net.rptools.maptool.model.library.LibraryManager;
 import net.rptools.maptool.model.player.LocalPlayer;
 import net.rptools.maptool.model.player.Player;
 import net.rptools.maptool.server.proto.ZoneDto;
@@ -41,18 +44,22 @@ public final class IsolatedEncounterClient {
     }
 
     static void run(String[] args, boolean gameplay) {
-        run(args, gameplay, false, false);
+        run(args, gameplay, false, false, false);
     }
 
     static void runChase(String[] args) {
-        run(args, false, true, false);
+        run(args, false, true, false, false);
     }
 
     static void runFrameworkPursuit(String[] args) {
-        run(args, false, false, true);
+        run(args, false, false, true, false);
     }
 
-    private static void run(String[] args, boolean gameplay, boolean chase, boolean framework) {
+    static void runCombined(String[] args) {
+        run(args, false, false, true, true);
+    }
+
+    private static void run(String[] args, boolean gameplay, boolean chase, boolean framework, boolean combined) {
         int port;
         boolean writer;
         Report report;
@@ -96,14 +103,14 @@ public final class IsolatedEncounterClient {
             if (writer) {
                 // Only the isolated supervisor supplies this distinct synthetic child secret.
                 var player = player(username, System.getenv("MAPTOOL_ISOLATED_WRITER_SECRET"));
-                createTransport(username, port, report, gameplay, chase, framework);
+                createTransport(username, port, report, gameplay, chase, framework, combined);
                 System.setOut(protocolOut); // NativeAdapter.launch takes ownership of this stream.
                 runWriter(port, player, report, gameplay, framework);
             } else {
                 try (var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
                     var player = player(username, input.readLine());
-                    createTransport(username, port, report, gameplay, chase, framework);
-                    runObserver(new MapToolClient(player, transport), report, input);
+                    createTransport(username, port, report, gameplay, chase, framework, combined);
+                    runObserver(new MapToolClient(player, transport), report, input, combined);
                 }
             }
             exit = 0;
@@ -121,10 +128,10 @@ public final class IsolatedEncounterClient {
     }
 
     private static void createTransport(String username, int port, Report report, boolean gameplay,
-                                        boolean chase, boolean framework) throws Exception {
+                                        boolean chase, boolean framework, boolean combined) throws Exception {
         var connection = ConnectionFactory.getInstance().createConnection(username,
                 new RemoteServerConfig.Socket("127.0.0.1", port));
-        transport = framework ? new IsolatedFrameworkPursuitTransport(connection, username, report)
+        transport = framework ? new IsolatedFrameworkPursuitTransport(connection, username, report, combined)
                 : gameplay ? new IsolatedGameplayTransport(connection, username, report)
                 : chase ? new IsolatedChaseTransport(connection, username, report)
                 : new IsolatedEncounterTransport(connection, username, report);
@@ -154,7 +161,7 @@ public final class IsolatedEncounterClient {
         report.state("stopped", transport.finalZone(), transport.operationCount());
     }
 
-    private static void runObserver(MapToolClient client, Report report, BufferedReader input) throws Exception {
+    private static void runObserver(MapToolClient client, Report report, BufferedReader input, boolean combined) throws Exception {
         boolean cleanStop = false;
         boolean initialized = false;
         ZoneDto settled = null;
@@ -180,6 +187,7 @@ public final class IsolatedEncounterClient {
                 requireReady(client);
                 return null;
             });
+            if (combined) verifyCombinedObserver();
 
             stage = "initial-authoritative-read";
             var snapshot = onEdt(() -> NativeMutationRefresh.request(client, mapId, 5_000,
@@ -191,6 +199,7 @@ public final class IsolatedEncounterClient {
                 VanillaFixture.assertCampaign(client.getCampaign().toDto(), expected);
                 return null;
             });
+            if (combined) verifyCombinedObserver();
             settled = snapshot.zone();
             report.state("ready", settled, transport.operationCount());
 
@@ -202,6 +211,7 @@ public final class IsolatedEncounterClient {
                 VanillaFixture.assertCampaign(client.getCampaign().toDto(), expected);
                 return null;
             });
+            if (combined) verifyCombinedObserver();
             cleanStop = true;
         } finally {
             if (cleanStop) stage = "client-cleanup";
@@ -228,6 +238,21 @@ public final class IsolatedEncounterClient {
                 && !client.getConnection().isAlive());
         stage = "closed";
         report.state("stopped", settled, transport.operationCount());
+    }
+
+    private static void verifyCombinedObserver() throws Exception {
+        var wire = (IsolatedFrameworkPursuitTransport) transport;
+        require(wire.combined() && wire.wireDataVerified() && wire.wireAddOnsVerified()
+                && wire.dataWrites() == 0 && wire.wireWrites() == 0 && wire.dataEvidence().untouched());
+        DatastoreFixture.assertData(new DataStoreManager().toDto().get(5, TimeUnit.SECONDS), true);
+        onEdt(() -> {
+            var reference = new NativeAddOns.Reference(CombinedFixture.NAMESPACE, CombinedFixture.VERSION,
+                    CombinedFixture.assetKey());
+            require(NativeAddOns.isOnlyReference(reference)
+                    && !new LibraryManager().addOnLibraryExists(CombinedFixture.NAMESPACE)
+                    && !JSMacro.isFunctionDefined("js." + CombinedFixture.FUNCTION));
+            return null;
+        });
     }
 
     private static boolean observerHealthy(MapToolClient client) {
@@ -290,6 +315,8 @@ public final class IsolatedEncounterClient {
         private final boolean writer;
         private volatile IsolatedEncounterTransport transport;
         private boolean failed;
+        private boolean registered;
+        private int callbackCalls;
 
         Report(Path path, boolean writer) throws IOException {
             this.path = path;
@@ -304,6 +331,10 @@ public final class IsolatedEncounterClient {
 
         synchronized void state(String type, ZoneDto zone, int step) throws IOException {
             require(!failed);
+            if (type.equals("verified") && transport instanceof IsolatedFrameworkPursuitTransport wire && wire.combined()) {
+                require(registered && MapTool.getClient() instanceof IsolatedFrameworkPursuitIpc);
+                callbackCalls = ((IsolatedFrameworkPursuitIpc) MapTool.getClient()).combinedCalls();
+            }
             var result = status(type);
             result.addProperty("step", step);
             result.addProperty("zoneSha256", VanillaFixture.zoneSha256(zone));
@@ -315,13 +346,25 @@ public final class IsolatedEncounterClient {
             write(result);
         }
 
+        synchronized void milestone(String type, ZoneDto zone, int calls) throws IOException {
+            require(!failed && writer);
+            registered = type.equals("initialized") || type.equals("registered");
+            callbackCalls = calls;
+            state(type, zone, 0);
+        }
+
         synchronized void failure(String category, Throwable cause) {
             if (failed) return;
             failed = true;
             var result = status("failure");
             result.addProperty("stage", stage);
             result.addProperty("category", category);
-            result.addProperty("uncertain", transport != null && transport.wireWrites() > transport.verified());
+            boolean uncertain = transport != null && transport.wireWrites() > transport.verified();
+            if (transport instanceof IsolatedFrameworkPursuitTransport wire && wire.combined()) {
+                var evidence = wire.dataEvidence();
+                uncertain |= wire.dataWrites() > 0 && (!evidence.completeLocally() || wire.dataArmed());
+            }
+            result.addProperty("uncertain", uncertain);
             if (cause != null) {
                 // Do not emit exception messages, arbitrary stack frames or native payloads.
                 for (int depth = 0; depth < 8 && cause.getCause() != null && cause.getCause() != cause; depth++)
@@ -350,6 +393,18 @@ public final class IsolatedEncounterClient {
                 result.addProperty("deltaWrites", transport.deltaWrites());
             result.addProperty("wireWrites", transport == null ? 0 : transport.wireWrites());
             result.addProperty("getZoneCount", transport == null ? 0 : transport.reads());
+            if (transport instanceof IsolatedFrameworkPursuitTransport wire && wire.combined()) {
+                result.addProperty("wireWrites", wire.wireWrites() + wire.dataWrites());
+                result.addProperty("dataWrites", wire.dataWrites());
+                result.addProperty("wireDataVerified", wire.wireDataVerified());
+                result.addProperty("wireAddOnsVerified", wire.wireAddOnsVerified());
+                result.addProperty("registered", registered);
+                result.addProperty("callbackCalls", callbackCalls);
+                boolean changed = writer ? wire.dataEvidence().completeLocally() : wire.wireDataVerified();
+                result.addProperty("dataChanged", changed);
+                result.addProperty("dataSha256", DatastoreFixture.digest(changed));
+                result.add("dataEvidence", wire.dataEvidence().report());
+            }
             return result;
         }
 

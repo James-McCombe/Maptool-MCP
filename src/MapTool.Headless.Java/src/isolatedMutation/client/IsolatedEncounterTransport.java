@@ -46,6 +46,10 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
         return finalZoneExpected();
     }
 
+    protected void reportMilestone(String type, ZoneDto zone, int calls) throws IOException {
+        report.milestone(type, zone, calls);
+    }
+
     synchronized boolean complete() {
         return clean() && closing && !delegate.isAlive() && !readOutstanding && initialCampaign != null
                 && (writer ? wireWrites() == envelopes.length && completedOperations == operationCount

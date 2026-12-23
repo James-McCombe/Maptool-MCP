@@ -238,6 +238,14 @@ function Wait-MutationDeparture($HostChild, $ClientChild, [int] $Port, [int] $Re
     throw 'The departed mutation validation client still has a live TCP socket'
 }
 
+function Test-CombinedOffline($ClientBuild, [string] $TemporaryDirectory) {
+    foreach ($case in @('success', 'premature', 'duplicate', 'stale', 'failed-write', 'extra-write',
+            'lost-registration', 'failed-delta')) {
+        Invoke-IsolatedMutationOfflineTest $ClientBuild 'client' 'net.rptools.maptool.headless.IsolatedCombinedTests' `
+            "PASS isolated combined $case" $TemporaryDirectory @($case)
+    }
+}
+
 function Invoke-IsolatedMutationOfflineTest($Build, [string] $Mode, [string] $MainClass, [string] $Marker, [string] $TemporaryDirectory,
     [string[]] $TestArguments = @()) {
     $stage = New-IsolatedEmptyStage $TemporaryDirectory
@@ -249,6 +257,7 @@ function Invoke-IsolatedMutationOfflineTest($Build, [string] $Mode, [string] $Ma
         if ($Mode -ceq 'client') {
             if ($MainClass -cnotin @('net.rptools.maptool.headless.IsolatedGameplayTransportTests',
                     'net.rptools.maptool.headless.IsolatedDatastoreTransportTests',
+                    'net.rptools.maptool.headless.IsolatedCombinedTests',
                     'net.rptools.maptool.headless.IsolatedFrameworkPursuitTransportTests',
                     'net.rptools.maptool.headless.IsolatedChaseTransportTests')) {
                 throw 'Unknown offline transport test'

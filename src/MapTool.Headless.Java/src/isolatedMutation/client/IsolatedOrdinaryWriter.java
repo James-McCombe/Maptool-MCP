@@ -13,6 +13,7 @@ import net.rptools.lib.MD5Key;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.model.gamedata.proto.GameDataValueDto;
 import net.rptools.maptool.model.library.LibraryManager;
+import net.rptools.maptool.model.library.proto.AddOnLibraryListDto;
 import net.rptools.maptool.server.proto.AssetChunkDto;
 import net.rptools.maptool.server.proto.AssetTransferHeaderDto;
 
@@ -29,12 +30,20 @@ final class IsolatedOrdinaryWriter implements NativeFixtureClient.Rehearsal {
     record Run(NativeExecution.Authorization authorization, NativeExecution.Initialization initialization) {}
 
     static NativeAddOns.Reference reference() {
-        var entry = OrdinaryFixture.advertisement().getLibraries(0);
+        return reference(OrdinaryFixture.advertisement());
+    }
+
+    static NativeAddOns.Reference reference(AddOnLibraryListDto advertisement) {
+        require(advertisement.getLibrariesCount() == 1);
+        var entry = advertisement.getLibraries(0);
         return new NativeAddOns.Reference(entry.getDetails().getNamespace(), entry.getDetails().getVersion(), entry.getMd5Hash());
     }
 
     static JsonObject parameters() {
-        var reference = reference();
+        return parameters(reference());
+    }
+
+    static JsonObject parameters(NativeAddOns.Reference reference) {
         var parameters = new JsonObject();
         parameters.addProperty("namespace", reference.namespace());
         parameters.addProperty("assetKey", reference.assetKey());
@@ -43,12 +52,14 @@ final class IsolatedOrdinaryWriter implements NativeFixtureClient.Rehearsal {
 
     /** Feed only the fixed, already advertised fixture bytes through native preparation. */
     static JsonObject prepare() throws Exception {
-        byte[] bytes = OrdinaryFixture.archive();
-        var reference = reference();
+        return prepare(OrdinaryFixture.archive(), reference());
+    }
+
+    static JsonObject prepare(byte[] bytes, NativeAddOns.Reference reference) throws Exception {
         String key = new MD5Key(bytes).toString();
         require(reference.namespace().equals(DatastoreFixture.NAMESPACE) && reference.version().equals("1")
                 && key.equals(reference.assetKey()));
-        var parameters = parameters();
+        var parameters = parameters(reference);
         IsolatedDatastoreClient.onEdt(() -> {
             require(NativeAddOns.isOnlyReference(reference));
             NativeLibraryAssets.request(parameters, ignored -> {});

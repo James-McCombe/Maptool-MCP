@@ -1,6 +1,23 @@
 --- a/net/rptools/maptool/headless/NativeExecution.java
 +++ b/net/rptools/maptool/headless/NativeExecution.java
-@@ -460,6 +460,26 @@
+@@ -40,9 +40,16 @@
+         private final AddOnLibrary library;
+         private final Scope scope;
+         private final String approvedCampaignId;
++        private final CombinedInitialization combined;
+ 
+         private Authorization(MapToolClient client, NativeAddOns.Reference reference, AddOnLibrary library,
+                               Scope scope, String approvedCampaignId) {
++            this(client, reference, library, scope, approvedCampaignId, null);
++        }
++
++        private Authorization(MapToolClient client, NativeAddOns.Reference reference, AddOnLibrary library,
++                              Scope scope, String approvedCampaignId, CombinedInitialization combined) {
++            this.combined = combined;
+             this.client = client;
+             this.campaign = client.getCampaign();
+             this.generation = StageOne.campaignGeneration();
+@@ -460,6 +467,65 @@
          return authorization;
      }
  
@@ -24,15 +41,58 @@
 +        return authorization;
 +    }
 +
++    /** A separate one-use grant only for the isolated, combined registration and pursuit fixture. */
++    static Authorization authorizeCombined(IsolatedFrameworkPursuitIpc client, CombinedInitialization combined,
++                                           JsonObject parameters) {
++        requireRuntimeContext(client);
++        combined.requireInitializationContext(client, false);
++        invalidateStale();
++        requireRuntimeContext(client);
++        combined.requireInitializationContext(client, false);
++        var reference = combined.reference();
++        if (parameters == null || !reference.equals(NativeAddOns.resolve(parameters.get("namespace").getAsString(),
++                parameters.get("assetKey").getAsString())) || !NativeAddOns.isOnlyReference(reference)
++                || !Arrays.equals(CombinedFixture.archive(), NativeLibraryAssets.verifiedArchive(parameters))
++                || new LibraryManager().addOnLibraryExists(reference.namespace()) || !initializations.isEmpty()
++                || net.rptools.maptool.client.script.javascript.JSMacro.isFunctionDefined("js." + CombinedFixture.FUNCTION))
++            throw new IllegalStateException("Combined ordinary authorization unavailable");
++        var library = NativeLibraryAssets.prepared(parameters);
++        combined.grant();
++        var authorization = new Authorization(client, reference, library, Scope.ORDINARY_ONLY,
++                VanillaFixture.CAMPAIGN_ID, combined);
++        initializations.put(authorization, new Initialization(authorization));
++        return authorization;
++    }
++
++    /** End only this completed initialization grant. Later gameplay has its own individual authority. */
++    static AddOnLibrary retireCombined(Authorization authorization, Initialization initialization,
++                                       CombinedInitialization combined) {
++        requirePrerequisites(authorization);
++        if (authorization.combined != combined || initializations.get(authorization) != initialization
++                || initialization.authorization != authorization || initialization.state != State.READY
++                || !initialization.registrationVerified || initialization.registrationWindow || initialization.callbackAllowed
++                || !initialization.nativeFinished || initialization.uncertain || initialization.scriptDataFailure != null
++                || !initialization.completion.isDone() || initialization.completion.isCompletedExceptionally()
++                || !initialization.dispatchAttempts.isEmpty() || !initialization.presentation.isEmpty()
++                || activeCallback.get() != null || !combined.completed() || executionReady(authorization)
++                || !initializations.remove(authorization, initialization))
++            throw new IllegalStateException("Combined ordinary handoff unavailable");
++        return authorization.library;
++    }
++
      static State state(Authorization authorization) {
          var initialization = initializations.get(authorization);
          return initialization == null ? State.STALE : initialization.state();
-@@ -493,7 +513,10 @@
+@@ -493,7 +559,14 @@
  
      static void requirePrerequisites(Authorization authorization) {
          if (authorization == null) throw new IllegalArgumentException("Missing library authorization");
 -        if (authorization.connectedProbe()) {
-+        if (authorization.client instanceof IsolatedDatastoreClient.DatastoreClient client) {
++        if (authorization.combined != null) {
++            var client = (IsolatedFrameworkPursuitIpc) authorization.client;
++            requireRuntimeContext(client);
++            authorization.combined.requireInitializationContext(client, true);
++        } else if (authorization.client instanceof IsolatedDatastoreClient.DatastoreClient client) {
 +            requireRuntimeContext(client);
 +            client.requireOrdinaryContext(true);
 +        } else if (authorization.connectedProbe()) {
