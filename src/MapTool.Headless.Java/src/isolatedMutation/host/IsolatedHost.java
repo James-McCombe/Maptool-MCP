@@ -28,6 +28,7 @@ import net.rptools.maptool.client.AppPreferences;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.client.walker.WalkerMetric;
 import net.rptools.maptool.headless.ChaseFixture;
+import net.rptools.maptool.headless.CombinedFixture;
 import net.rptools.maptool.headless.DatastoreFixture;
 import net.rptools.maptool.headless.EncounterFixture;
 import net.rptools.maptool.headless.FrameworkPursuitFixture;
@@ -89,7 +90,7 @@ public final class IsolatedHost {
     private static volatile String modelCheck;
     private static Path report;
     private static boolean reportCreated;
-    private static boolean encounter, chase, gameplay, datastore, ordinary, framework;
+    private static boolean encounter, chase, gameplay, datastore, ordinary, framework, combined;
     private static String gmPassword, playerPassword;
     private static CampaignDto campaignBaseline;
     private static ZoneDto originalZone, finalZone, desktopBaseline;
@@ -104,14 +105,15 @@ public final class IsolatedHost {
     public static void main(String[] args) {
         try {
             if (args.length != 1 && !(args.length == 2
-                    && List.of("encounter", "chase", "gameplay", "datastore", "ordinary", "framework").contains(args[1]))) {
+                    && List.of("encounter", "chase", "gameplay", "datastore", "ordinary", "framework", "combined").contains(args[1]))) {
                 throw new IllegalArgumentException("Invalid host arguments");
             }
             encounter = args.length == 2 && "encounter".equals(args[1]);
-            framework = args.length == 2 && "framework".equals(args[1]);
+            combined = args.length == 2 && "combined".equals(args[1]);
+            framework = combined || (args.length == 2 && "framework".equals(args[1]));
             chase = framework || (args.length == 2 && "chase".equals(args[1]));
             gameplay = args.length == 2 && "gameplay".equals(args[1]);
-            ordinary = args.length == 2 && "ordinary".equals(args[1]);
+            ordinary = combined || (args.length == 2 && "ordinary".equals(args[1]));
             datastore = ordinary || (args.length == 2 && "datastore".equals(args[1]));
             IsolatedNetworkGuard.requireMode("host");
             if (!IsolatedPreferencesFactory.isActive() || java.awt.GraphicsEnvironment.isHeadless()) {
@@ -189,7 +191,13 @@ public final class IsolatedHost {
                 var zones = new ArrayList<ZoneDto>();
                 var frames = new ArrayList<Message>();
                 zones.add(originalZone);
-                for (int step = 1; step <= operationCount(); step++) {
+                // The ordinary write changes only the datastore. The independent
+                // pursuit oracle remains indexed by gameplay frame number.
+                if (combined) {
+                    zones.add(originalZone);
+                    frames.add(DatastoreFixture.update());
+                }
+                for (int step = 1; step <= operationCount() - (combined ? 1 : 0); step++) {
                     zones.add(framework ? FrameworkPursuitFixture.expectedZone(originalZone, step)
                             : chase ? ChaseFixture.expectedZone(originalZone, step)
                             : encounter ? EncounterFixture.expectedZone(originalZone, step)
@@ -293,7 +301,7 @@ public final class IsolatedHost {
 
     public static AddOnLibraryListDto fixtureAdvertisement(AddOnLibraryListDto original) {
         require(original.getLibrariesCount() == 0, "Unexpected native add-on advertisement");
-        return ordinary ? OrdinaryFixture.advertisement() : original;
+        return combined ? CombinedFixture.advertisement() : ordinary ? OrdinaryFixture.advertisement() : original;
     }
 
     public static void requireObserverSuccess(Player player, ConnectionSuccessfulMsg message) {
@@ -354,13 +362,7 @@ public final class IsolatedHost {
                         "Incomplete authorized remote session");
             }
             awaitRoster(false);
-            var event = named("clientDeparted");
-            event.addProperty("rosterCount", 1);
-            event.addProperty("getZoneCount", reads.get());
-            if (gameplay || datastore || chase) {
-                event.addProperty("writesComplete", completeWrites());
-                writeCounts(event);
-            }
+            var event = departureEvidence();
             departures.incrementAndGet();
             departed = true;
             // The supervisor may issue its next command as soon as it sees this record.
@@ -436,12 +438,16 @@ public final class IsolatedHost {
         try {
             require("ADMIT_WRITER".equals(input.readLine()) && ready && !armed, "Unexpected writer admission request");
             arm(originalZone);
+            if (combined) {
+                require("DATA".equals(input.readLine()) && activeWriter(), "Unexpected ordinary authorization");
+                verifyOperation(0, 0, 1, "data");
+            }
             for (int step = 1; step <= approvalCount(); step++) {
                 int lastFrame = framesAfterStep(step);
                 String name = operationName(step);
                 require(name.toUpperCase(java.util.Locale.ROOT).equals(input.readLine()) && activeWriter(),
                         "Unexpected operation authorization");
-                verifyOperation(step, lastFrame, name);
+                verifyOperation(step, framesAfterStep(step - 1), lastFrame, name);
             }
             require("ADMIT_OBSERVER".equals(input.readLine()), "Unexpected fresh observer request");
             requireCompleteSession();
@@ -488,18 +494,16 @@ public final class IsolatedHost {
                 && connection.isAlive() && sessionNumber == 0;
     }
 
-    private static void verifyOperation(int step, int lastFrame, String name) throws Exception {
+    private static void verifyOperation(int step, int before, int lastFrame, String name) throws Exception {
         stage = name;
-        int before = framesAfterStep(step - 1);
-        settle(expectedZones.get(before), true, before);
+        var settledBefore = settle(expectedZones.get(before), true, before);
         require(armedOperation == 0 && verifiedOperations == before, "Unexpected operation stage");
         armedOperation = lastFrame;
-        var armedEvent = named(name + "Armed");
-        if (encounter || chase || gameplay || datastore) armedEvent.addProperty("step", step);
-        write(armedEvent);
+        write(armedEvidence(name + "Armed", settledBefore, step));
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+        int imports = datastore ? 1 : 0;
         while (System.nanoTime() < deadline && (acceptedWrites.get() < lastFrame || desktopWrites.get() < lastFrame
-                || (datastore && importedWrites.get() < lastFrame))) {
+                || importedWrites.get() < imports)) {
             // For the new profiles, distinguish socket departure from incomplete writes. A
             // release in flight can finish its independent roster observation and record first.
             require(activeWriter() || ((gameplay || datastore) && !departed && connection != null
@@ -507,22 +511,19 @@ public final class IsolatedHost {
             Thread.sleep(25);
         }
         require(acceptedWrites.get() == lastFrame && desktopWrites.get() == lastFrame
-                && (!datastore || importedWrites.get() == lastFrame), "Native write did not arrive");
+                && importedWrites.get() == imports, "Native write did not arrive");
         // Native receipt is not application evidence. Verify the authoritative server
         // DTO after its queued EDT work and take repeated independent observations.
         var settled = settle(expectedZones.get(lastFrame), true, lastFrame);
         armedOperation = 0;
         verifiedOperations = lastFrame;
-        var verifiedEvent = evidence(name + "Verified", settled);
-        if (encounter || chase || gameplay || datastore) verifiedEvent.addProperty("step", step);
-        if (gameplay || datastore || chase) writeCounts(verifiedEvent);
-        write(verifiedEvent);
+        write(verifiedEvidence(name + "Verified", settled, step));
     }
 
     private static boolean completeWrites() {
         return acceptedWrites.get() == operationCount() && desktopWrites.get() == operationCount()
                 && verifiedOperations == operationCount() && armedOperation == 0
-                && (!datastore || importedWrites.get() == operationCount());
+                && importedWrites.get() == (datastore ? 1 : 0);
     }
 
     private static void requireCompleteSession() {
@@ -564,6 +565,7 @@ public final class IsolatedHost {
     }
 
     private static int operationCount() {
+        if (combined) return 1 + FrameworkPursuitFixture.FRAME_COUNT;
         if (gameplay) return 5;
         if (datastore) return 1;
         if (framework) return FrameworkPursuitFixture.FRAME_COUNT;
@@ -576,19 +578,31 @@ public final class IsolatedHost {
     }
 
     private static int framesAfterStep(int step) {
+        if (combined) return 1 + FrameworkPursuitFixture.framesAfterStep(step);
         if (framework) return FrameworkPursuitFixture.framesAfterStep(step);
         return gameplay && step > 0 ? step + 1 : step;
     }
 
     private static String operationName(int step) {
         if (gameplay) return List.of("move", "reset", "prefix", "next").get(step - 1);
-        if (datastore) return "data";
+        if (datastore && !combined) return "data";
         return expectedFrames.get(framesAfterStep(step - 1)).hasPutTokenMsg() ? "move" : "next";
     }
 
     private static void writeCounts(JsonObject event) {
         int accepted = acceptedWrites.get();
-        if (framework) {
+        if (combined) {
+            int data = Math.min(accepted, 1);
+            int gameplayFrames = accepted - data;
+            event.addProperty("nextCount", gameplayFrames / 3);
+            event.addProperty("moveCount", (gameplayFrames + 2) / 3);
+            event.addProperty("deltaCount", (gameplayFrames + 1) / 3);
+            event.addProperty("dataWrites", data);
+            event.addProperty("importedWrites", importedWrites.get());
+            event.addProperty("wireWrites", accepted);
+            event.addProperty("desktopWrites", desktopWrites.get());
+            event.addProperty("verifiedWrites", verifiedOperations);
+        } else if (framework) {
             event.addProperty("nextCount", accepted / 3);
             event.addProperty("moveCount", (accepted + 2) / 3);
             event.addProperty("deltaCount", (accepted + 1) / 3);
@@ -620,10 +634,11 @@ public final class IsolatedHost {
         for (int i = 0; i < (encounter || chase || gameplay ? 2 : 6); i++) {
             Thread.sleep(250);
             var data = new DataStoreManager().toDto().get(5, TimeUnit.SECONDS);
-            if (datastore) DatastoreFixture.assertData(data, writes == 1);
+            if (datastore) DatastoreFixture.assertData(data, combined ? writes >= 1 : writes == 1);
             else require(dataBaseline.equals(data), "Unexpected native datastore changes");
             last = edt(() -> {
-                require(rosterMatches(withRemote) && acceptedWrites.get() == writes && desktopWrites.get() == writes,
+                require(rosterMatches(withRemote) && acceptedWrites.get() == writes && desktopWrites.get() == writes
+                                && importedWrites.get() == (datastore && writes > 0 ? 1 : 0),
                         "Unexpected roster or write count");
                 require(policyBaseline.equals(MapTool.getServer().getPolicy().toDto()), "Unexpected server policy changes");
                 var campaign = MapTool.getServer().getCampaign().toDto();
@@ -641,7 +656,8 @@ public final class IsolatedHost {
     }
 
     private static void assertDesktop(ZoneDto serverExpected, int writes) {
-        var expected = framework ? expectedFrameworkDesktopZone(serverExpected, desktopBaseline, writes)
+        var expected = framework ? expectedFrameworkDesktopZone(serverExpected, desktopBaseline,
+                combined ? Math.max(0, writes - 1) : writes)
                 : expectedDesktopZone(serverExpected, desktopBaseline, writes, datastore);
         assertCampaign(MapTool.getCampaign().toDto(), expected);
     }
@@ -745,12 +761,44 @@ public final class IsolatedHost {
     private static JsonObject evidence(String type, ZoneDto zone) throws Exception {
         var event = event(type);
         event.addProperty("zoneSha256", VanillaFixture.zoneSha256(zone));
-        if (datastore) {
-            boolean changed = importedWrites.get() == 1;
-            event.addProperty("dataChanged", changed);
-            event.addProperty("dataSha256", DatastoreFixture.digest(changed));
-        }
+        if (datastore) writeDataEvidence(event);
         return event;
+    }
+
+    private static JsonObject armedEvidence(String type, ZoneDto zone, int step) throws Exception {
+        var event = combined && step == 0 ? evidence(type, zone) : named(type);
+        if (combined && step == 0) {
+            event.addProperty("name", sessionName);
+            writeCounts(event);
+        }
+        if (encounter || chase || gameplay || datastore) event.addProperty("step", step);
+        return event;
+    }
+
+    private static JsonObject verifiedEvidence(String type, ZoneDto zone, int step) throws Exception {
+        var event = evidence(type, zone);
+        if (combined && step == 0) event.addProperty("name", sessionName);
+        if (encounter || chase || gameplay || datastore) event.addProperty("step", step);
+        if (gameplay || datastore || chase) writeCounts(event);
+        return event;
+    }
+
+    private static JsonObject departureEvidence() {
+        var event = named("clientDeparted");
+        event.addProperty("rosterCount", 1);
+        event.addProperty("getZoneCount", reads.get());
+        if (gameplay || datastore || chase) {
+            event.addProperty("writesComplete", completeWrites());
+            writeCounts(event);
+        }
+        if (combined) writeDataEvidence(event);
+        return event;
+    }
+
+    private static void writeDataEvidence(JsonObject event) {
+        boolean changed = importedWrites.get() == 1;
+        event.addProperty("dataChanged", changed);
+        event.addProperty("dataSha256", DatastoreFixture.digest(changed));
     }
 
     private static synchronized void write(JsonObject event) {
@@ -813,7 +861,7 @@ public final class IsolatedHost {
 
     /** Exercise the same pure wire predicates used by the host before native dispatch. */
     public static final class PolicyTests {
-        public static void main(String[] args) {
+        public static void main(String[] args) throws Exception {
             IsolatedNetworkGuard.requireMode("offline");
             require(args.length == 0, "Unexpected policy test arguments");
             var init = InitiativeListDto.newBuilder().setZoneId("map").setCurrent(1).setRound(1);
@@ -858,9 +906,11 @@ public final class IsolatedHost {
             encounterPolicyTests();
             chasePolicyTests();
             frameworkPolicyTests();
+            combinedPolicyTests();
             gameplayPolicyTests();
             datastorePolicyTests();
             desktopBaselineTests();
+            combinedReportTests();
             System.out.println("Isolated mutation host policy tests passed");
         }
 
@@ -1103,6 +1153,120 @@ public final class IsolatedHost {
                 }
                 VanillaFixture.assertZone(server, normalized.build());
             }
+        }
+
+        private static void combinedPolicyTests() {
+            var baseline = ChaseFixture.initialZone();
+            var frames = new ArrayList<Message>();
+            var data = DatastoreFixture.update();
+            frames.add(data);
+            for (int frame = 1; frame <= FrameworkPursuitFixture.FRAME_COUNT; frame++) {
+                frames.add(FrameworkPursuitFixture.envelope(baseline, frame));
+            }
+            require(permittedArmedWrite(0, 0, 1, 0, frames, data.toByteArray(), data),
+                    "Combined ordinary prefix rejected");
+            var firstMove = frames.get(1);
+            require(!permittedArmedWrite(0, 0, 1, 0, frames, firstMove.toByteArray(), firstMove)
+                    && !permittedArmedWrite(0, 0, 1, 1, frames, firstMove.toByteArray(), firstMove),
+                    "Gameplay allowed under ordinary authorization");
+            int before = 1;
+            for (int step = 1; step <= FrameworkPursuitFixture.OPERATION_COUNT; step++) {
+                int last = 1 + FrameworkPursuitFixture.framesAfterStep(step);
+                for (int sent = before; sent < last; sent++) {
+                    var correct = frames.get(sent);
+                    require(permittedArmedWrite(0, before, last, sent, frames, correct.toByteArray(), correct)
+                                    && !permittedArmedWrite(0, before, last, sent, frames, data.toByteArray(), data),
+                            "Combined gameplay sequence or repeated data guard failed");
+                    require(!permittedArmedWrite(1, before, last, sent, frames, correct.toByteArray(), correct),
+                            "Combined observer write accepted");
+                }
+                before = last;
+            }
+            require(before == frames.size() && frames.size() == 31, "Combined frame count mismatch");
+        }
+
+        private static void combinedReportTests() throws Exception {
+            // Exercise the actual builders with the combined profile's counters at each
+            // relevant stage. This offline entry starts with an unused host state.
+            require(!combined && !framework && !chase && !ordinary && !datastore
+                    && acceptedWrites.get() == 0 && desktopWrites.get() == 0 && importedWrites.get() == 0
+                    && verifiedOperations == 0 && armedOperation == 0 && reads.get() == 0
+                    && sessionName.equals(WRITER), "Unexpected offline report state");
+            combined = framework = chase = ordinary = datastore = true;
+            var baseline = ChaseFixture.initialZone();
+            var operationFields = java.util.Set.of("type", "name", "step", "zoneSha256", "dataChanged", "dataSha256",
+                    "wireWrites", "desktopWrites", "verifiedWrites", "dataWrites", "importedWrites",
+                    "moveCount", "nextCount", "deltaCount");
+            var departureFields = java.util.Set.of("type", "name", "rosterCount", "getZoneCount", "writesComplete",
+                    "dataChanged", "dataSha256", "wireWrites", "desktopWrites", "verifiedWrites", "dataWrites",
+                    "importedWrites", "moveCount", "nextCount", "deltaCount");
+            try {
+                armedOperation = 1;
+                var armed = armedEvidence("dataArmed", baseline, 0);
+                require(armed.keySet().equals(operationFields) && armed.get("type").getAsString().equals("dataArmed")
+                        && armed.get("step").getAsInt() == 0 && armed.get("name").getAsString().equals(WRITER)
+                        && armed.get("zoneSha256").getAsString().equals(VanillaFixture.zoneSha256(baseline)),
+                        "Unexpected combined initialization arm report");
+                assertReportCounts(armed, 0, 0, 0, 0, 0);
+
+                // Dispatch and desktop receipt alone cannot attest that import completed.
+                acceptedWrites.set(1);
+                desktopWrites.set(1);
+                reads.set(1);
+                var incomplete = departureEvidence();
+                require(incomplete.keySet().equals(departureFields) && !incomplete.get("writesComplete").getAsBoolean(),
+                        "Unexpected combined incomplete departure report");
+                assertReportCounts(incomplete, 1, 0, 0, 0, 0);
+
+                importedWrites.set(1);
+                armedOperation = 0;
+                verifiedOperations = 1;
+                var verified = verifiedEvidence("dataVerified", baseline, 0);
+                require(verified.keySet().equals(operationFields)
+                                && verified.get("type").getAsString().equals("dataVerified")
+                                && verified.get("step").getAsInt() == 0 && verified.get("name").getAsString().equals(WRITER)
+                                && verified.get("zoneSha256").getAsString().equals(armed.get("zoneSha256").getAsString()),
+                        "Unexpected combined initialization verification report");
+                assertReportCounts(verified, 1, 1, 1, 0, 0);
+
+                acceptedWrites.set(31);
+                desktopWrites.set(31);
+                verifiedOperations = 31;
+                for (String name : List.of(WRITER, OBSERVER)) {
+                    sessionName = name;
+                    reads.set(name.equals(WRITER) ? 21 : 1);
+                    var departure = departureEvidence();
+                    require(departure.keySet().equals(departureFields)
+                                    && departure.get("type").getAsString().equals("clientDeparted")
+                                    && departure.get("name").getAsString().equals(name)
+                                    && departure.get("rosterCount").getAsInt() == 1
+                                    && departure.get("getZoneCount").getAsInt() == reads.get()
+                                    && departure.get("writesComplete").getAsBoolean(),
+                            "Unexpected combined complete departure report");
+                    assertReportCounts(departure, 31, 31, 1, 10, 10);
+                }
+            } finally {
+                combined = framework = chase = ordinary = datastore = false;
+                acceptedWrites.set(0);
+                desktopWrites.set(0);
+                importedWrites.set(0);
+                reads.set(0);
+                verifiedOperations = 0;
+                armedOperation = 0;
+                sessionName = WRITER;
+            }
+        }
+
+        private static void assertReportCounts(JsonObject event, int wire, int verified, int imported, int moves, int next) {
+            require(event.get("wireWrites").getAsInt() == wire && event.get("desktopWrites").getAsInt() == wire
+                    && event.get("verifiedWrites").getAsInt() == verified
+                    && event.get("dataWrites").getAsInt() == Math.min(wire, 1)
+                    && event.get("importedWrites").getAsInt() == imported
+                    && event.get("moveCount").getAsInt() == moves && event.get("nextCount").getAsInt() == next
+                    && event.get("deltaCount").getAsInt() == next
+                    && event.get("dataChanged").getAsBoolean() == (imported == 1)
+                    && event.get("dataSha256").getAsString().equals(DatastoreFixture.digest(imported == 1)),
+                    "Unexpected combined report counts or datastore evidence");
         }
     }
 }
