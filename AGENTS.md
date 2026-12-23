@@ -30,6 +30,12 @@ security or architectural uncertainty require it.
   discoverable MCP tools and keep procedural skills separate.
 - Prefer deterministic code for established mechanics and calculations; use AI
   reasoning for judgement, tactics, narrative and interpretation.
+- An explicit owner assignment authorizes the work within its stated scope.
+  Complete that work independently; interpret restrictions according to the
+  operations they prohibit, since a restriction on one operation does not
+  prohibit unrelated authorized work. Make routine implementation and
+  documentation decisions without repeated approval requests. Preserve
+  unrelated owner changes. See `docs/DEVELOPMENT.md` for execution guidance.
 - Implement only approved scope. Work incrementally, preserve established
   architecture and naming, prefer targeted changes, and avoid speculative
   infrastructure. Raise significant uncertainty, risks and scope changes.

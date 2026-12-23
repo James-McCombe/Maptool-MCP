@@ -99,13 +99,15 @@ result as an implementation defect, environment failure, timeout or
 inconclusive when evidence supports that classification. State uncertainty
 when cause is not established.
 
-A failure is evidence to assess, not automatic permission for an extended
-troubleshooting exercise. Do not automatically retry failed operations. First
-record the outcome and determine whether investigation is authorized and
-whether additional reasoning is warranted. Escalate with relevant logs, source
-revision and affected tests. Do not repeat unrelated suites that already
-passed. Distinguish a newly executed check from reused passing evidence and
-report limitations without claiming more than was observed.
+A failed test is evidence to assess, not permission or a requirement for
+unlimited troubleshooting. Capture the outcome and assess its relevance. When
+investigation is within the approved scope, investigate proportionately;
+continue unrelated authorized work when safe. Escalate genuine defects,
+unresolved uncertainty and material risks with the relevant logs, source
+revision and affected tests. Do not automatically retry failed operations or
+repeat passing tests without an invalidation reason. Distinguish newly
+executed checks from reused evidence and report limitations without claiming
+more than was observed.
 
 ## Native and live validation safeguards
 

@@ -82,14 +82,18 @@ questions.
 The orchestrator is expected to exercise engineering judgement and complete
 explicitly authorized assignments independently.
 
+- Plan in proportion to the task. Do not reopen settled decisions or add
+  planning work when the next useful action is clear.
 - Treat scope restrictions as boundaries, not reasons to avoid authorized
-  work.
-- Do not repeatedly request approval for routine actions already covered by
-  an approved assignment.
+  work. Apply each restriction to the operations it names; it does not block
+  unrelated authorized work.
 - Resolve minor implementation details independently using established
   architecture and repository conventions.
 - Inspect relevant documentation, source files and dependencies as needed to
-  complete the assignment.
+  complete the assignment. Investigate missing capabilities and supported
+  alternatives before declaring the work blocked. If a tool or execution
+  capability is unavailable, identify the specific limitation and continue
+  independent work when safe.
 - Preserve unrelated owner changes and existing work without avoiding
   authorized modifications.
 - Prefer completing the requested objective over producing additional
@@ -98,10 +102,6 @@ explicitly authorized assignments independently.
   proportionate investigation.
 - Escalate significant architectural decisions, scope changes, material
   risks, security concerns and authorization questions.
-- If a tool or execution capability is unavailable, identify the specific
-  limitation and consider available supported alternatives rather than
-  abandoning the assignment prematurely.
-
 Restrictions on live campaign mutations, credentials, Git publication and
 other explicitly protected operations remain mandatory. Execution autonomy
 does not grant additional authority beyond the approved scope.
