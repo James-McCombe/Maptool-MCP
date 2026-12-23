@@ -1,5 +1,51 @@
 # Milestone history and validation
 
+## MVP 2H.6 two-round pursuit
+
+The [pursuit proof](docs/NATIVE-MUTATION-ASSESSMENT.md#isolated-two-round-pursuit-mvp-2h6)
+uses the existing 1.18.9 path, movement and initiative tools. No production
+tool, runtime overlay or approval policy changed.
+
+- **Private offline replay.** The saved grid, five actors and turn order
+  matched the earlier GM observation. Detached native searches reproduced
+  the costs and ordered preview cells for all ten GM destinations. Five
+  drag screenshots supplied an additional visual check. Independent pursuit
+  used all 280 movement units over ten turns and matched eight landings.
+  The fast pursuer ended each move one cell farther east. The alternate
+  route was verified offline only.
+- **Movement budgets.** Two moves initially stopped five units short of
+  budget before a ten-unit diagonal. Rechecking a straight alternative
+  reduced each remaining native route cost by five units. Repeated runs
+  agreed on both adjustments and all final positions. Each run made 10
+  reference previews, 76 automatic previews and 8 diagnostic queries.
+- **Synthetic MCP trial.** On a separate in-memory layout, one writer
+  completed ten movements and ten initiative advances with individual
+  synthetic approvals. A fresh observer matched the final authoritative
+  zone with no writes. The two completed runs took 37.17 and 31.68 seconds
+  for the 20 operations including host checks. In the latter, driver steps
+  averaged 195 ms for movement and 48 ms for initiative.
+- **Admission safeguard.** Between those runs the supervisor rejected a TCP
+  snapshot before admitting the writer. It recorded zero writes and verified
+  process and TCP cleanup. The cause is unknown. A new diagnostic reports
+  only category counts on rejection. Synthetic checks confirm the same
+  strict admission rule still rejects unexpected rows.
+- **Callback boundary.** All seven [ordinary callback cases](docs/NATIVE-MUTATION-ASSESSMENT.md#ordinary-callback-evidence)
+  passed without a socket. The fixture needed a background paint for
+  native serialization and the default one-argument connection method
+  to route the encoded frame to the capture sink. Connected framework
+  initialization remains unverified. No live GM session was used.
+
+The Release build completed with zero warnings or errors. All 485 .NET
+tests passed with no skips, including seven cross-language cases. The
+integrated Java regression passed, including 39 gameplay cases. The isolated
+pathfinding suite passed 46 successful and 18 unavailable reference cases,
+16 adaptive versus broad window comparisons and the safety checks. The
+original 2E and 2F synthetic scenarios also passed with fresh observer
+verification and confirmed cleanup. All 21 isolated gameplay and datastore
+Java checks passed, including the seven callback cases above. The 2H.4 and
+2H.5 hosted trials again verified their expected effects, fresh observer
+imports and cleanup.
+
 ## MVP 2H.4 and 2H.5 isolated synthetic validation
 
 The [isolated launcher](src/MapTool.Headless.Java/README.md#isolated-gameplay-and-datastore-proofs-mvp-2h)

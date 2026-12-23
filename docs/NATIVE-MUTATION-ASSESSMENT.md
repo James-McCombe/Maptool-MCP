@@ -280,6 +280,55 @@ the local write. The test retains byte checks and uses a capture-only sink.
 This is one possible failure mechanism. The connected 6C.3D outcome is still
 unknown and its authorization remains spent.
 
+## Isolated two-round pursuit (MVP 2H.6)
+
+The private replay and the [repeatable synthetic scenario](../src/MapTool.Headless.Java/README.md#isolated-two-round-pursuit-mvp-2h6)
+answer different questions. The replay supplies detached numeric geometry,
+footprints and turn order to the pinned A* walker without opening the save in
+MapTool. It compares routes to the GM's recorded destinations and separately
+plans from the initial state. The snapshot, extraction helper and private
+coordinates stay out of Git. The GM's observed movement policy supplies
+settings the archive alone cannot establish.
+
+In the synthetic trial the [C# test driver](../tests/MapTool.IsolatedEncounter/PursuitFixture.cs)
+reads all five positions and the active turn through MCP. The target moves
+five cells east in round 2 and five north in round 3. Four pursuers know its
+current position. They rank unoccupied neighboring cells by native path cost,
+then by Y and X. A fast pursuer has 40 units and the other actors have 25.
+All use the same barriers. The square grid uses `ONE_TWO_ONE`, five units
+per cell, movement masks, no terrain costs and no vision-based blocking.
+
+The driver stays within budget and stops before entering an occupied cell
+or on first reaching a cell adjacent to the target. It previews the chosen
+endpoint again from the actual origin. Native A* can
+choose a different route to a shorter goal. Unsafe previews require a shorter
+verified endpoint. When a ten-unit diagonal leaves five units unused, the
+driver can check up to two straight alternatives toward the goal, starting
+with the larger coordinate gap. Each alternative needs its own complete,
+unoccupied, in-budget route. This bounded tactic makes no optimality claim.
+
+The [Java fixture](../src/MapTool.Headless.Java/src/isolatedMutation/common/ChaseFixture.java)
+independently fixes the ten expected paths and ten initiative transitions.
+The writer and host check the ordered messages and authoritative state,
+including previous positions and path history. The trial ends at the first
+entry in round 4. A new observer checks the final state without writing.
+The pursuit policy and individual synthetic approvals remain test-only.
+
+### Ordinary callback evidence
+
+[Seven socket-free cases](../src/MapTool.Headless.Java/src/isolatedMutation/client/IsolatedDatastoreCallbackTests.java)
+run a fixed synthetic ordinary initializer with its first-init flag false.
+The native encoder sends to a capture sink through the same exact-frame
+checks used by the isolated datastore trial. Both identical and changed
+values produce a notification. Semantic JSON equivalence cannot authorize
+different bytes. The late case injects a command after completion, without
+claiming to reproduce a timing race.
+
+The hosted datastore trial still uses a top-level script. The two proofs
+leave connected ordinary callback completion unverified. The 6C.3D outcome
+remains unknown and that work remains paused. Neither proof enables
+framework campaigns for production movement or initiative writes.
+
 ## Reuse trade-off
 
 Adapting pinned primitives is moderate work and avoids another protocol stack or pathfinder. A client-only backport cannot change server ordering. A matched upgrade is substantially larger and leaves callbacks coupled to the UI. Upstream `ServerMessageHandlerModelThreadTest` covers map and label events. `InitiativeListTest` covers current-entry handling during edits. Reuse these patterns and add direct write/read cases. A dedicated server still needs independent verification because `InitiativeList.getZone()` can consult the global client campaign. Verify licensing and provenance before adapting external material.

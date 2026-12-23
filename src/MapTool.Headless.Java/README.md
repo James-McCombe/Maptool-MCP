@@ -228,8 +228,11 @@ operation risks and scope.
 `Test-IsolatedGameplay.ps1` runs the offline synthetic checks by default. It
 builds the pinned isolated host and client, checks guarded Java transport and
 fixture behavior, and runs four vanilla MCP callback-boundary cases plus
-three C# synthetic approval cases. It starts no host in this mode. Restore
-the isolated driver dependencies first.
+three C# synthetic approval cases. Seven additional socket-free cases run a
+fixed synthetic ordinary callback through the native datastore encoder.
+They check changed and identical values, a wrong target, reordered JSON,
+duplicate and late attempts and a simulated dispatch failure. Restore the
+isolated driver dependencies first.
 
 ```powershell
 dotnet restore .\tests\MapTool.IsolatedEncounter\MapTool.IsolatedEncounter.csproj --locked-mode
@@ -254,6 +257,27 @@ independent server persistence or the outcome of 6C.3D. Neither profile
 tests the desktop initiative panel or requires personal campaign data.
 See the [2H assessment](../../docs/NATIVE-MUTATION-ASSESSMENT.md#isolated-mcp-gameplay-and-datastore-validation)
 and [validation record](../../CHANGELOG.md#mvp-2h4-and-2h5-isolated-synthetic-validation).
+
+## Isolated two-round pursuit (MVP 2H.6)
+
+Use the [encounter prerequisites](#isolated-mcp-encounter-readiness-mvp-2f)
+and the same pinned paths. The following command builds the driver and
+checks the supervisor, both fixtures and transport restrictions offline.
+
+```powershell
+.\src\MapTool.Headless.Java\Test-IsolatedEncounter.ps1 @native -Chase
+```
+
+With separate authorization, append `-HostValidation` to run the pursuit on
+an ephemeral loopback host. One persistent MCP writer plans ten moves and
+advances initiative after each. A fresh read-only observer verifies the
+final state after the writer disconnects. All inputs are fixed synthetic
+data. The launcher accepts no campaign file, server address or owner
+credential. Each synthetic approval applies to one operation.
+
+The [pursuit assessment](../../docs/NATIVE-MUTATION-ASSESSMENT.md#isolated-two-round-pursuit-mvp-2h6)
+describes the movement policy, the separate offline replay and the limits
+of the callback tests.
 
 ## Isolated native pathfinding proof
 
