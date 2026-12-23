@@ -21,6 +21,7 @@ import net.rptools.maptool.client.functions.TokenMoveFunctions;
 import net.rptools.maptool.client.walker.astar.PathPreview;
 import net.rptools.maptool.model.CellPoint;
 import net.rptools.maptool.model.InitiativeList;
+import net.rptools.maptool.model.MacroButtonProperties;
 import net.rptools.maptool.model.Path;
 import net.rptools.maptool.model.Token;
 import net.rptools.maptool.model.Zone;
@@ -120,6 +121,10 @@ final class NativeGameplayMovementTests {
         }
 
         void run(String scenario) {
+            if (scenario.equals("frame-query-rejected")) {
+                frameQueryRejected();
+                return;
+            }
             geometry();
             boolean pit = scenario.startsWith("pit") && !scenario.equals("pit-off-path");
             var route = scenario.equals("pit-off-path") ? OFF_PATH : ROUTE;
@@ -234,6 +239,53 @@ final class NativeGameplayMovementTests {
                     && chronology.equals(List.of("publish", "effect", "hook", "publish", "publish", "hook")),
                     "single pit hook effect persists through distinct reset and prefix callbacks");
             if (scenario.equals("pit-then-next")) advanceAfterPit();
+        }
+
+        private void frameQueryRejected() {
+            var namespace = "fixture-frame-query";
+            var frameName = "Synthetic dormant panel";
+            var event = TokenMoveFunctions.ON_TOKEN_MOVE_COMPLETE_CALLBACK;
+            var library = new Token();
+            library.setName("Lib:" + namespace);
+            library.setOwnedByAll(false);
+            library.addOwner(NativeGameplayFixture.PLAYER);
+            fixture.decoy().putToken(library);
+            var button = new MacroButtonProperties(1);
+            button.setLabel(event);
+            button.setCommand("[h:probe=isFrameVisible('" + frameName + "')][h:tokens.denyMove=1]");
+            button.setAllowPlayerEdits(false);
+            button.setTokenId(library);
+            library.saveMacro(button);
+            LibraryManager.reconcilePassiveTokens();
+
+            requireTargetContext();
+            var targets = new LibraryManager().getLegacyEventTargets(event).join();
+            check(targets.size() == 1 && targets.getFirst().getNamespace().join().equals(namespace),
+                    "exact synthetic movement handler discovered");
+            var before = snapshot();
+            var observations = new ArrayList<NativePresentation.Observation>();
+            boolean veto;
+            // No command capture is armed: the fixture rejects every command attempt,
+            // and its close() checks the rejection ledger even on a swallowed exception.
+            try (var scope = new NativePresentation.Scope(null, observations, "synthetic movement frame query")) {
+                veto = EventMacroUtil.pollEventHandlerForVeto(event, namespace, pathPixels(zone, path(ROUTE)), actor,
+                        TokenMoveFunctions.ON_TOKEN_MOVE_DENY_VARIABLE,
+                        Map.of(TokenMoveFunctions.ON_TOKEN_MOVE_COUNT_VARIABLE, 1));
+            }
+            // Native veto polling treats parser failures as no veto. Its return alone
+            // would therefore incorrectly classify this incomplete callback as success.
+            check(!veto, "native polling did not reach the synthetic post-query veto assignment");
+            check(observations.size() == 2, "one unsupported interaction and one local parser error: " + observations);
+            var unsupported = observations.getFirst();
+            check(unsupported.kind().equals("unsupported") && unsupported.blocksReadiness()
+                    && "isFrameVisible".equals(unsupported.details().get("operation"))
+                    && List.of(frameName).equals(unsupported.details().get("arguments")),
+                    "exact native headless rejection blocks readiness");
+            var error = observations.getLast();
+            check(error.kind().equals("chat") && error.details().get("message").toString()
+                    .contains("Unsupported headless interaction: isFrameVisible"), "native local parser error retained");
+            check(snapshot().equals(before) && publications.isEmpty() && chronology.isEmpty(),
+                    "rejected movement callback changes neither map, selection nor publication state");
         }
 
         private void seedEncounter() {

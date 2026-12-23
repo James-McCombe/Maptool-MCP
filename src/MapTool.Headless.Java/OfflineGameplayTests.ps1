@@ -85,7 +85,8 @@ foreach ($case in @('empty', 'no-handler', 'allow', 'veto', 'multiple-allow', 'm
     Test-GameplayScenario 'NativeGameplayInitiativeTests' $case "PASS synthetic initiative $case"
 }
 foreach ($case in @('no-handler', 'allow', 'veto', 'pit', 'pit-then-next', 'pit-off-path', 'pit-stale', 'pit-reset-mismatch',
-        'pit-map-drift', 'pit-selection-drift', 'pit-prefix-map-drift', 'pit-prefix-denied', 'pit-prefix-mismatch')) {
+        'pit-map-drift', 'pit-selection-drift', 'pit-prefix-map-drift', 'pit-prefix-denied', 'pit-prefix-mismatch',
+        'frame-query-rejected')) {
     Test-GameplayScenario 'NativeGameplayMovementTests' $case "PASS offline native movement $case"
 }
 foreach ($case in @('success', 'pre-write-reject', 'reordered-json', 'dispatch-error', 'post-command-error')) {

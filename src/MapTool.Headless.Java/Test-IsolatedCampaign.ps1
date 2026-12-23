@@ -736,6 +736,11 @@ try {
         foreach ($scenario in @('success', 'early-write', 'immediate-dispatch')) {
             Invoke-IsolatedJavaTest $rehearsalBuild 'rehearsal' 'net.rptools.maptool.headless.NativeRehearsalTests' @($scenario) "PASS native rehearsal $scenario" $fixtures $temporary
         }
+        foreach ($scenario in @('same-bytes', 'permuted-object', 'changed-value', 'wrong-native-type',
+            'wrong-target', 'notification-mismatch', 'pre-delegate-error', 'delegate-error')) {
+            Invoke-IsolatedJavaTest $rehearsalBuild 'rehearsal' 'net.rptools.maptool.headless.SyntheticFirstWriteTests' @($scenario) "PASS synthetic first-write $scenario" $fixtures $temporary
+        }
+        Invoke-IsolatedJavaTest $rehearsalBuild 'rehearsal' 'net.rptools.maptool.headless.SyntheticTokenDeltaTests' @() 'PASS synthetic token setter boundaries' $fixtures $temporary
         Invoke-IsolatedJavaTest $rehearsalBuild 'rehearsal' 'net.rptools.maptool.headless.HostCopyCheckTests' @() 'HOST_COPY_CHECK_TESTS_OK' $fixtures $temporary
     }
     Assert (@(Get-ChildItem -LiteralPath $temporary -Force).Count -eq 0) 'Disposable session directories remain after tests'
