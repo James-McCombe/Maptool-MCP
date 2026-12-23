@@ -27,6 +27,7 @@ import net.rptools.clientserver.simple.connection.Connection;
 import net.rptools.maptool.client.AppPreferences;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.client.walker.WalkerMetric;
+import net.rptools.maptool.headless.ChaseFixture;
 import net.rptools.maptool.headless.DatastoreFixture;
 import net.rptools.maptool.headless.EncounterFixture;
 import net.rptools.maptool.headless.GameplayFixture;
@@ -85,7 +86,7 @@ public final class IsolatedHost {
     private static volatile String modelCheck;
     private static Path report;
     private static boolean reportCreated;
-    private static boolean encounter, gameplay, datastore;
+    private static boolean encounter, chase, gameplay, datastore;
     private static String gmPassword, playerPassword;
     private static CampaignDto campaignBaseline;
     private static ZoneDto originalZone, finalZone, desktopBaseline;
@@ -100,10 +101,11 @@ public final class IsolatedHost {
     public static void main(String[] args) {
         try {
             if (args.length != 1 && !(args.length == 2
-                    && List.of("encounter", "gameplay", "datastore").contains(args[1]))) {
+                    && List.of("encounter", "chase", "gameplay", "datastore").contains(args[1]))) {
                 throw new IllegalArgumentException("Invalid host arguments");
             }
             encounter = args.length == 2 && "encounter".equals(args[1]);
+            chase = args.length == 2 && "chase".equals(args[1]);
             gameplay = args.length == 2 && "gameplay".equals(args[1]);
             datastore = args.length == 2 && "datastore".equals(args[1]);
             IsolatedNetworkGuard.requireMode("host");
@@ -149,7 +151,8 @@ public final class IsolatedHost {
             stage = "synthetic-source-baseline";
             var source = edt(() -> {
                 VanillaFixture.installImage();
-                var campaign = encounter ? EncounterFixture.createCampaign() : VanillaFixture.createCampaign();
+                var campaign = chase ? ChaseFixture.createCampaign()
+                        : encounter ? EncounterFixture.createCampaign() : VanillaFixture.createCampaign();
                 var expected = campaign.toDto();
                 assertBaseline(VanillaFixture.zone(campaign));
                 stage = "synthetic-start-server";
@@ -161,6 +164,10 @@ public final class IsolatedHost {
                 var policy = new ServerPolicy();
                 policy.setUsingAstarPathfinding(true);
                 if (encounter || gameplay) policy.setMovementMetric(WalkerMetric.NO_DIAGONALS);
+                if (chase) {
+                    policy.setMovementMetric(WalkerMetric.ONE_TWO_ONE);
+                    policy.setVblBlocksMove(false);
+                }
                 // Null announcement ID, ephemeral loopback socket, no registration, WebRTC or UPnP.
                 MapTool.startServer(null, config, false, policy, campaign, database, player);
                 return expected;
@@ -173,14 +180,16 @@ public final class IsolatedHost {
             // resulting complete zone against the independent synthetic fixture here.
             assertBaseline(originalZone);
             stage = "synthetic-expected-frames";
-            if (encounter || gameplay) {
+            if (encounter || chase || gameplay) {
                 var zones = new ArrayList<ZoneDto>();
                 var frames = new ArrayList<Message>();
                 zones.add(originalZone);
                 for (int step = 1; step <= operationCount(); step++) {
-                    zones.add(encounter ? EncounterFixture.expectedZone(originalZone, step)
+                    zones.add(chase ? ChaseFixture.expectedZone(originalZone, step)
+                            : encounter ? EncounterFixture.expectedZone(originalZone, step)
                             : GameplayFixture.expectedZone(originalZone, step));
-                    frames.add(encounter ? EncounterFixture.envelope(originalZone, step)
+                    frames.add(chase ? ChaseFixture.envelope(originalZone, step)
+                            : encounter ? EncounterFixture.envelope(originalZone, step)
                             : GameplayFixture.envelope(originalZone, step));
                 }
                 expectedZones = List.copyOf(zones);
@@ -232,7 +241,7 @@ public final class IsolatedHost {
             event.addProperty("address", "127.0.0.1");
             event.addProperty("port", port);
             event.addProperty("hostName", HOST);
-            if (gameplay || datastore) writeCounts(event);
+            if (gameplay || datastore || chase) writeCounts(event);
             write(event);
         } catch (Throwable error) {
             abort("synthetic startup failed", error);
@@ -335,7 +344,7 @@ public final class IsolatedHost {
             var event = named("clientDeparted");
             event.addProperty("rosterCount", 1);
             event.addProperty("getZoneCount", reads.get());
-            if (gameplay || datastore) {
+            if (gameplay || datastore || chase) {
                 event.addProperty("writesComplete", completeWrites());
                 writeCounts(event);
             }
@@ -356,7 +365,7 @@ public final class IsolatedHost {
     public static void requireObserverMessage(String id, byte[] bytes, Message message) {
         if (!matchesConnection(id) || !admitted || departed || stopping) abort("unexpected remote protocol message");
         if (matchesHeartbeat(sessionName, bytes, message)) return;
-        if (matches(readFrame, bytes, message) && reads.incrementAndGet() <= (sessionNumber == 0 ? (encounter ? 512 : 128) : 8)) return;
+        if (matches(readFrame, bytes, message) && reads.incrementAndGet() <= (sessionNumber == 0 ? (encounter || chase ? 512 : 128) : 8)) return;
         int count = acceptedWrites.get();
         if (permittedArmedWrite(sessionNumber, verifiedOperations, armedOperation, count, expectedFrames, bytes, message)
                 && acceptedWrites.compareAndSet(count, count + 1)) return;
@@ -473,7 +482,7 @@ public final class IsolatedHost {
         require(armedOperation == 0 && verifiedOperations == before, "Unexpected operation stage");
         armedOperation = lastFrame;
         var armedEvent = named(name + "Armed");
-        if (encounter || gameplay || datastore) armedEvent.addProperty("step", step);
+        if (encounter || chase || gameplay || datastore) armedEvent.addProperty("step", step);
         write(armedEvent);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
         while (System.nanoTime() < deadline && (acceptedWrites.get() < lastFrame || desktopWrites.get() < lastFrame
@@ -492,8 +501,8 @@ public final class IsolatedHost {
         armedOperation = 0;
         verifiedOperations = lastFrame;
         var verifiedEvent = evidence(name + "Verified", settled);
-        if (encounter || gameplay || datastore) verifiedEvent.addProperty("step", step);
-        if (gameplay || datastore) writeCounts(verifiedEvent);
+        if (encounter || chase || gameplay || datastore) verifiedEvent.addProperty("step", step);
+        if (gameplay || datastore || chase) writeCounts(verifiedEvent);
         write(verifiedEvent);
     }
 
@@ -536,13 +545,15 @@ public final class IsolatedHost {
     }
 
     private static void assertBaseline(ZoneDto zone) {
-        if (encounter) EncounterFixture.assertBaseline(zone);
+        if (chase) ChaseFixture.assertBaseline(zone);
+        else if (encounter) EncounterFixture.assertBaseline(zone);
         else VanillaFixture.assertBaseline(zone);
     }
 
     private static int operationCount() {
         if (gameplay) return 5;
         if (datastore) return 1;
+        if (chase) return ChaseFixture.OPERATION_COUNT;
         return encounter ? EncounterFixture.OPERATION_COUNT : 2;
     }
 
@@ -567,15 +578,20 @@ public final class IsolatedHost {
             event.addProperty("desktopWrites", desktopWrites.get());
             event.addProperty("verifiedWrites", verifiedOperations);
         } else {
-            event.addProperty("nextCount", encounter ? accepted / 2 : Math.min(accepted, 1));
-            event.addProperty("moveCount", encounter ? (accepted + 1) / 2 : Math.max(accepted - 1, 0));
+            event.addProperty("nextCount", encounter || chase ? accepted / 2 : Math.min(accepted, 1));
+            event.addProperty("moveCount", encounter || chase ? (accepted + 1) / 2 : Math.max(accepted - 1, 0));
+            if (chase) {
+                event.addProperty("wireWrites", accepted);
+                event.addProperty("desktopWrites", desktopWrites.get());
+                event.addProperty("verifiedWrites", verifiedOperations);
+            }
         }
     }
 
     private static ZoneDto settle(ZoneDto expected, boolean withRemote, int writes) throws Exception {
         ZoneDto last = null;
         // Repeated bounded EDT observations also detect delayed local work and unrelated changes.
-        for (int i = 0; i < (encounter || gameplay ? 2 : 6); i++) {
+        for (int i = 0; i < (encounter || chase || gameplay ? 2 : 6); i++) {
             Thread.sleep(250);
             var data = new DataStoreManager().toDto().get(5, TimeUnit.SECONDS);
             if (datastore) DatastoreFixture.assertData(data, writes == 1);
@@ -795,6 +811,7 @@ public final class IsolatedHost {
             require(matches(read, read.toByteArray(), read), "Canonical zone read rejected");
             require(!matches(read, readWrongMap.toByteArray(), readWrongMap), "Wrong read target accepted");
             encounterPolicyTests();
+            chasePolicyTests();
             gameplayPolicyTests();
             datastorePolicyTests();
             desktopBaselineTests();
@@ -934,6 +951,50 @@ public final class IsolatedHost {
                             .setLastPath(oldMove.getToken().getLastPath()))).build();
             require(!permittedWrite(0, 11, 10, frames, staleHistory.toByteArray(), staleHistory),
                     "Second-round move with stale history accepted");
+        }
+
+        private static void chasePolicyTests() {
+            var baseline = ChaseFixture.initialZone();
+            var frames = new ArrayList<Message>();
+            for (int step = 1; step <= ChaseFixture.OPERATION_COUNT; step++) {
+                frames.add(ChaseFixture.envelope(baseline, step));
+            }
+            for (int sent = 0; sent < frames.size(); sent++) {
+                var frame = frames.get(sent);
+                int armed = sent + 1;
+                require(permittedArmedWrite(0, sent, armed, sent, frames, frame.toByteArray(), frame),
+                        "Authorized chase operation rejected");
+                require(!permittedArmedWrite(1, sent, armed, sent, frames, frame.toByteArray(), frame),
+                        "Chase observer write accepted");
+                require(!permittedArmedWrite(0, sent, 0, sent, frames, frame.toByteArray(), frame),
+                        "Unarmed chase write accepted");
+                require(!permittedArmedWrite(0, armed, armed, sent, frames, frame.toByteArray(), frame),
+                        "Previously verified chase write accepted");
+                for (int other = 0; other < frames.size(); other++) {
+                    if (other == sent) continue;
+                    var wrong = frames.get(other);
+                    require(!permittedArmedWrite(0, sent, armed, sent, frames, wrong.toByteArray(), wrong),
+                            "Out-of-order chase write accepted");
+                    require(!permittedArmedWrite(0, sent, armed, sent, frames, wrong.toByteArray(), frame),
+                            "Wrong chase frame bytes accepted");
+                }
+            }
+            var frame = frames.get(10);
+            var move = frame.getPutTokenMsg();
+            var token = move.getToken();
+            var path = token.getLastPath();
+            List<TokenDto> changed = List.of(
+                    token.toBuilder().setX(token.getX() + 50).build(),
+                    token.toBuilder().setLastY(token.getLastY() - 50).build(),
+                    token.toBuilder().clearLastPath().build(),
+                    token.toBuilder().setLastPath(path.toBuilder().setCells(1, path.getCells(0))).build(),
+                    token.toBuilder().setLastPath(frames.getFirst().getPutTokenMsg().getToken().getLastPath()).build(),
+                    token.toBuilder().setName("Unexpected actor data").build());
+            for (var alteredToken : changed) {
+                var wrong = frame.toBuilder().setPutTokenMsg(move.toBuilder().setToken(alteredToken)).build();
+                require(!permittedArmedWrite(0, 10, 11, 10, frames, wrong.toByteArray(), wrong),
+                        "Changed chase movement frame accepted");
+            }
         }
     }
 }

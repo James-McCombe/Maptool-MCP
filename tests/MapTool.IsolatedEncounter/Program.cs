@@ -16,7 +16,7 @@ using ModelContextProtocol.Protocol;
 
 namespace MapTool.IsolatedEncounter;
 
-internal static class Program
+internal static partial class Program
 {
     private const string CampaignId = "A0000000000000000000000000000001";
     private const string MapId = "A0000000000000000000000000000002";
@@ -67,8 +67,9 @@ internal static class Program
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(11));
         try
         {
-            Require(OperatingSystem.IsWindows() && args is [] or ["gameplay"] && Environment.GetEnvironmentVariable("MAPTOOL_GM_PASSWORD") is null);
-            bool gameplay = args.Length == 1;
+            Require(OperatingSystem.IsWindows() && args is [] or ["gameplay"] or ["chase"] && Environment.GetEnvironmentVariable("MAPTOOL_GM_PASSWORD") is null);
+            bool gameplay = args is ["gameplay"];
+            bool chase = args is ["chase"];
             string root = Directory.GetCurrentDirectory();
             Require(IsIsolatedRoot(root));
             string reportPath = Path.Combine(root, "driver.jsonl");
@@ -78,7 +79,7 @@ internal static class Program
             try
             {
                 stage = "launch_contract";
-                var launch = await ReadLaunchAsync(root, gameplay, deadline.Token);
+                var launch = await ReadLaunchAsync(root, gameplay, chase, deadline.Token);
                 using var host = Process.GetProcessById(launch.HostPid);
                 Require(HostAlive(host, launch.Java));
                 var approval = new FixtureApproval(host, launch.Java, launch.HostRoot);
@@ -89,8 +90,16 @@ internal static class Program
                     Require(events.Length != 0 && String(events[^1], "type") == GameplayFixture.Phase(number) + "Armed" &&
                         Int(events[^1], "step") == number);
                 }) : null;
-                await RunSessionAsync(launch.Start, approval, fixture, root, deadline.Token);
-                WriteRecord(new { type = "stopped", approvals = fixture?.Approvals ?? approval.Approvals });
+                var pursuit = chase ? new PursuitFixture(number =>
+                {
+                    Require(HostAlive(host, launch.Java));
+                    var events = ReadEvents(Path.Combine(launch.HostRoot, "host.jsonl"));
+                    Require(events.Length != 0 &&
+                        String(events[^1], "type") == (number % 2 == 1 ? "moveArmed" : "nextArmed") &&
+                        Int(events[^1], "step") == number);
+                }) : null;
+                await RunSessionAsync(launch.Start, approval, fixture, pursuit, root, deadline.Token);
+                WriteRecord(new { type = "stopped", approvals = pursuit?.Approvals ?? fixture?.Approvals ?? approval.Approvals });
                 return 0;
             }
             catch (Exception failure)
@@ -136,7 +145,7 @@ internal static class Program
         return line!;
     }
 
-    private static async Task<Launch> ReadLaunchAsync(string root, bool gameplay, CancellationToken cancellationToken)
+    private static async Task<Launch> ReadLaunchAsync(string root, bool gameplay, bool chase, CancellationToken cancellationToken)
     {
         var line = await ReadLineAsync(cancellationToken);
         Require(line.Length <= 32_768);
@@ -166,7 +175,7 @@ internal static class Program
             "-Djava.net.preferIPv4Stack=true", "--add-opens=java.desktop/java.awt=ALL-UNNAMED",
             "--add-opens=java.desktop/java.awt.geom=ALL-UNNAMED", "--add-opens=java.desktop/sun.awt.geom=ALL-UNNAMED",
             "--add-opens=java.base/java.util=ALL-UNNAMED", "--add-opens=java.base/java.lang=ALL-UNNAMED", "-cp"];
-        var clientClass = gameplay ? "IsolatedGameplayClient" : "IsolatedEncounterClient";
+        var clientClass = gameplay ? "IsolatedGameplayClient" : chase ? "IsolatedChaseClient" : "IsolatedEncounterClient";
         Require(arguments.Length == prefix.Length + 4 && arguments.Take(prefix.Length).SequenceEqual(prefix) &&
             arguments[^3] == "net.rptools.maptool.headless." + clientClass &&
             arguments[^2] == Path.Combine(root, "writer.jsonl") && arguments[^1] == "writer");
@@ -349,10 +358,11 @@ internal static class Program
     }
 
     private static async Task RunSessionAsync(ProcessStartInfo start, FixtureApproval approval, GameplayFixture? fixture,
+        PursuitFixture? pursuit,
         string root, CancellationToken token)
     {
         int steps = fixture is null ? Steps : GameplayFixture.Steps;
-        int Approvals() => fixture?.Approvals ?? approval.Approvals;
+        int Approvals() => pursuit?.Approvals ?? fixture?.Approvals ?? approval.Approvals;
         var requests = new Pipe();
         var responses = new Pipe();
         var input = requests.Reader.AsStream();
@@ -382,7 +392,7 @@ internal static class Program
                 adapter.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 throw;
             }
-        }, fixture?.Options ?? new(CampaignId, MapId, approval.RequestAsync), token);
+        }, pursuit?.Options ?? fixture?.Options ?? new(CampaignId, MapId, approval.RequestAsync), token);
 
         ExceptionDispatchInfo? firstFailure = null;
         string? firstFailureStage = null;
@@ -407,7 +417,7 @@ internal static class Program
         {
             stage = "mcp_client_start";
             client = await McpClient.CreateAsync(new StreamClientTransport(clientInput, clientOutput), cancellationToken: token);
-            await PrechecksAsync(client, approval, fixture, root, token);
+            await PrechecksAsync(client, approval, fixture, pursuit, root, token);
             WriteRecord(new { type = "ready", approvals = Approvals() });
             for (step = 1; step <= steps; step++)
             {
@@ -415,7 +425,8 @@ internal static class Program
                 outcome = "unsent";
                 Require(await ReadLineAsync(token) == $"STEP {step.ToString(CultureInfo.InvariantCulture)}");
                 var stopwatch = Stopwatch.StartNew();
-                if (fixture is null) await ExecuteStepAsync(client, approval, token);
+                if (pursuit is not null) await pursuit.ExecuteStepAsync(client, step, token);
+                else if (fixture is null) await ExecuteStepAsync(client, approval, token);
                 else
                 {
                     stage = "gameplay_" + GameplayFixture.Phase(step);
@@ -424,7 +435,10 @@ internal static class Program
                 }
                 stopwatch.Stop();
                 Require(Approvals() == step && starts == 1);
-                if (fixture is null)
+                if (pursuit is not null)
+                    WriteRecord(new { type = "verified", step, elapsedMs = (int)stopwatch.ElapsedMilliseconds,
+                        approvals = pursuit.Approvals, disposition = outcome, movement = pursuit.LastMovement });
+                else if (fixture is null)
                     WriteRecord(new { type = "verified", step, elapsedMs = (int)stopwatch.ElapsedMilliseconds, approvals = approval.Approvals });
                 else
                     WriteRecord(new { type = "verified", step, elapsedMs = (int)stopwatch.ElapsedMilliseconds,
@@ -433,7 +447,8 @@ internal static class Program
             step = steps;
             stage = "wait_stop";
             Require(await ReadLineAsync(token) == "stop");
-            if (fixture is null) await VerifyFinalAsync(client, token);
+            if (pursuit is not null) await pursuit.VerifyStateAsync(client, steps, token);
+            else if (fixture is null) await VerifyFinalAsync(client, token);
             else await fixture.VerifyStateAsync(client, steps, token);
             Require(Approvals() == steps && outcome == "verified");
         }
@@ -523,6 +538,7 @@ internal static class Program
     }
 
     private static async Task PrechecksAsync(McpClient client, FixtureApproval approval, GameplayFixture? fixture,
+        PursuitFixture? pursuit,
         string root, CancellationToken token)
     {
         stage = "discovery";
@@ -544,6 +560,14 @@ internal static class Program
                 Require(String(status, "state") != "Disconnected");
                 await Task.Delay(50, ready.Token);
             }
+        }
+        if (pursuit is not null)
+        {
+            stage = "before_step";
+            await pursuit.PrechecksAsync(client, token);
+            var evidence = ReadEvents(Path.Combine(root, "writer.jsonl"));
+            Require(evidence.Any(item => String(item, "type") == "ready") && evidence.All(item => Int(item, "wireWrites") == 0));
+            return;
         }
         if (fixture is not null)
         {

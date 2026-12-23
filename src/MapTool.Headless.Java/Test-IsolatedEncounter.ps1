@@ -2,11 +2,13 @@ param(
     [string] $JavaHome,
     [string] $MapToolApp,
     [string] $UpstreamSource,
-    [switch] $HostValidation
+    [switch] $HostValidation,
+    [switch] $Chase
 )
 $ErrorActionPreference = 'Stop'
 $encounterBuildPaths = @{ JavaHome = $JavaHome; MapToolApp = $MapToolApp; UpstreamSource = $UpstreamSource }
 $encounterHostValidation = $HostValidation
+$encounterChase = $Chase
 . (Join-Path $PSScriptRoot 'Test-IsolatedMutation.ps1')
 
 function Assert-EncounterStep($Record, [int] $Step) {
@@ -111,6 +113,166 @@ function Get-EncounterWriterSequence([int] $Steps) {
     'ready'
     for ($step = 1; $step -le $Steps; $step++) { 'verified' }
     'stopped'
+}
+
+function Get-EncounterProfile([bool] $Gameplay, [bool] $Chase) {
+    if ($Gameplay -and $Chase) { throw 'Conflicting isolated encounter profiles' }
+    if ($Gameplay) {
+        return [pscustomobject]@{ Name = 'gameplay'; ClientClass = 'net.rptools.maptool.headless.IsolatedGameplayClient'; Operations = @('move', 'reset', 'prefix', 'next') }
+    }
+    if ($Chase) {
+        return [pscustomobject]@{ Name = 'chase'; ClientClass = 'net.rptools.maptool.headless.IsolatedChaseClient'; Operations = @('move', 'next') * 10 }
+    }
+    [pscustomobject]@{ Name = 'encounter'; ClientClass = 'net.rptools.maptool.headless.IsolatedEncounterClient'; Operations = @('move', 'next') * 10 }
+}
+
+function Assert-ChaseHostStep($Record, [int] $Step) {
+    Assert-MutationCount $Record.nextCount ([int][Math]::Floor($Step / 2)) 'pursuit host initiative advances'
+    Assert-MutationCount $Record.moveCount ([int][Math]::Ceiling($Step / 2)) 'pursuit host movements'
+    foreach ($field in @('wireWrites', 'desktopWrites', 'verifiedWrites')) {
+        Assert-MutationCount $Record.$field $Step "pursuit host $field"
+    }
+    if ($Record.type -ceq 'clientDeparted' -and ($Record.writesComplete -isnot [bool] -or !$Record.writesComplete)) {
+        throw 'Pursuit host did not reconcile complete writes at departure'
+    }
+}
+
+function Format-ChaseInitialTcpEvidence($Rows, [int] $HostId, [int] $Port) {
+    # Classify only the already selected rows. Never include endpoint or process values.
+    $counts = [ordered]@{ rows = 0; loopbackOnly = 0; nonLoopback = 0; pidZeroTimeWait = 0
+        hostProcess = 0; unrelatedNonlistener = 0; otherOwner = 0; localPortMatch = 0; remotePortMatch = 0 }
+    foreach ($row in $Rows) {
+        $counts.rows++
+        if ($row.LocalAddress -ceq '127.0.0.1' -and
+            ($row.State -ceq 'LISTENING' -or $row.RemoteAddress -ceq '127.0.0.1')) { $counts.loopbackOnly++ }
+        else { $counts.nonLoopback++ }
+        if ($row.ProcessId -eq 0 -and $row.State -ceq 'TIME_WAIT') { $counts.pidZeroTimeWait++ }
+        elseif ($row.ProcessId -eq $HostId) { $counts.hostProcess++ }
+        elseif ($row.State -cne 'LISTENING' -and $row.ProcessId -gt 0) { $counts.unrelatedNonlistener++ }
+        else { $counts.otherOwner++ }
+        if ($row.LocalPort -eq $Port) { $counts.localPortMatch++ }
+        if ($row.RemotePort -eq $Port) { $counts.remotePortMatch++ }
+    }
+    $fields = foreach ($key in $counts.Keys) { "$key=$([Math]::Min($counts[$key], 1000))" }
+    'Chase initial TCP evidence (counts capped at 1000): ' + ($fields -join ', ')
+}
+
+function Assert-ChaseDriverEvidence($Record, [int] $Step) {
+    if ($Record.disposition -cne 'verified' -or !$Record.PSObject.Properties['movement']) { throw 'Missing verified pursuit movement disposition' }
+    if ($Step % 2 -eq 0) {
+        if ($null -ne $Record.movement) { throw 'Unexpected movement evidence on pursuit initiative advance' }
+        return
+    }
+    $movement = $Record.movement
+    if (!$movement -or $movement.actor -isnot [string] -or !$movement.actor -or $null -eq $movement.target) {
+        throw 'Missing pursuit actor or selected target'
+    }
+    $turn = [int][Math]::Floor(($Step - 1) / 2)
+    $actorSuffix = @('3', '4', '7', '8', '9')[$turn % 5]
+    if ($movement.actor -cne ('A000000000000000000000000000000' + $actorSuffix)) { throw 'Unexpected pursuit actor' }
+    $budget = if ($turn % 5 -eq 0) { 40 } else { 25 }
+    Assert-MutationCount $movement.budget $budget 'pursuit movement budget'
+    foreach ($number in @($movement.spent, $movement.targetCost)) {
+        if (($number -isnot [int] -and $number -isnot [long]) -or $number -le 0) { throw 'Invalid pursuit movement cost' }
+    }
+    if ($movement.spent -gt $budget -or $movement.spent -gt $movement.targetCost -or @($movement.cells).Count -lt 2) {
+        throw 'Pursuit movement exceeded budget or lacked a traveled path'
+    }
+    foreach ($cell in @($movement.cells) + @($movement.target) + @($movement.candidateCosts)) {
+        foreach ($coordinate in @($cell.cellX, $cell.cellY)) {
+            if (($coordinate -isnot [int] -and $coordinate -isnot [long]) -or $coordinate -lt -2 -or $coordinate -gt 32) {
+                throw 'Invalid pursuit cell coordinate'
+            }
+        }
+    }
+    $candidates = @($movement.candidateCosts)
+    if ($turn % 5 -eq 1) {
+        if ($candidates.Count -ne 0) { throw 'Unexpected lead hero intercept candidates' }
+    } else {
+        if ($candidates.Count -lt 1 -or $candidates.Count -gt 8) { throw 'Missing or excessive pursuit candidates' }
+        $seen = @{}
+        foreach ($candidate in $candidates) {
+            $key = "$($candidate.cellX),$($candidate.cellY)"
+            if ($seen.ContainsKey($key)) { throw 'Duplicate pursuit candidate' }
+            $seen[$key] = $true
+            if ($candidate.status -ceq 'exhausted') {
+                if ($null -ne $candidate.distance) { throw 'Exhausted pursuit candidate reported a distance' }
+            } elseif ($candidate.status -cne 'success' -or ($candidate.distance -isnot [long] -and $candidate.distance -isnot [int]) -or $candidate.distance -le 0) {
+                throw 'Invalid pursuit candidate status or cost'
+            }
+        }
+        $selected = $candidates | Where-Object status -ceq 'success' | Sort-Object distance, cellY, cellX | Select-Object -First 1
+        if (!$selected -or $selected.cellX -ne $movement.target.cellX -or $selected.cellY -ne $movement.target.cellY -or
+            $selected.distance -ne $movement.targetCost) { throw 'Pursuit candidate selection does not match the reported costs and tie-break' }
+    }
+    $cost = 0; $diagonals = 0
+    for ($index = 1; $index -lt $movement.cells.Count; $index++) {
+        $dx = [Math]::Abs($movement.cells[$index].cellX - $movement.cells[$index - 1].cellX)
+        $dy = [Math]::Abs($movement.cells[$index].cellY - $movement.cells[$index - 1].cellY)
+        if ([Math]::Max($dx, $dy) -ne 1) { throw 'Nonadjacent pursuit path cells' }
+        $cost += 5
+        if ($dx -eq 1 -and $dy -eq 1) {
+            $diagonals++
+            if ($diagonals % 2 -eq 0) { $cost += 5 }
+        }
+    }
+    if ($cost -ne $movement.spent) { throw 'Reported pursuit path cost differs from movement spent' }
+}
+
+function Write-ChaseDriverEvidence($Movement) {
+    if ($null -eq $Movement) { return }
+    $candidates = foreach ($candidate in $Movement.candidateCosts) {
+        $distance = if ($candidate.status -ceq 'success') { $candidate.distance } else { 'exhausted' }
+        "($($candidate.cellX),$($candidate.cellY))=$distance"
+    }
+    $cells = foreach ($cell in $Movement.cells) { "($($cell.cellX),$($cell.cellY))" }
+    Write-Host "  Actor $($Movement.actor), budget $($Movement.budget), spent $($Movement.spent), selected ($($Movement.target.cellX),$($Movement.target.cellY)) at cost $($Movement.targetCost)."
+    if ($candidates) { Write-Host "  Candidate costs: $($candidates -join ', ')" }
+    Write-Host "  Verified path: $($cells -join ' -> ')"
+}
+
+function Test-ChaseSupervisor {
+    $profile = Get-EncounterProfile $false $true
+    if ($profile.Name -cne 'chase' -or $profile.ClientClass -cne 'net.rptools.maptool.headless.IsolatedChaseClient' -or
+        ($profile.Operations -join ',') -cne ((@('move', 'next') * 10) -join ',')) { throw 'Incorrect pursuit launch profile' }
+    Assert-MutationTestReject { Get-EncounterProfile $true $true }
+    if ((Get-EncounterProfile $false $false).Name -cne 'encounter' -or (Get-EncounterProfile $true $false).Name -cne 'gameplay') {
+        throw 'Previous encounter launch profiles changed'
+    }
+    $record = [pscustomobject]@{ nextCount = 0; moveCount = 1; wireWrites = 1; desktopWrites = 1; verifiedWrites = 1; disposition = 'verified'; movement = [pscustomobject]@{
+        actor = 'A0000000000000000000000000000003'; budget = 40; target = @{ cellX = 14; cellY = 15 }; spent = 40; targetCost = 50
+        cells = @(5..13 | ForEach-Object { @{ cellX = 14; cellY = $_ } })
+        candidateCosts = @([pscustomobject]@{ cellX = 14; cellY = 15; status = 'success'; distance = 50 },
+            [pscustomobject]@{ cellX = 15; cellY = 15; status = 'success'; distance = 50 })
+    } }
+    Assert-ChaseHostStep $record 1
+    Assert-ChaseDriverEvidence $record 1
+    Assert-MutationTestReject { Assert-ChaseHostStep $record 2 }
+    $record.desktopWrites = 0
+    Assert-MutationTestReject { Assert-ChaseHostStep $record 1 }
+    $record.desktopWrites = 1
+    Assert-MutationTestReject { Assert-ChaseDriverEvidence $record 2 }
+    $record.movement.spent = 45
+    Assert-MutationTestReject { Assert-ChaseDriverEvidence $record 1 }
+    $record.movement.spent = 40
+    $record.movement.target.cellX = 15
+    Assert-MutationTestReject { Assert-ChaseDriverEvidence $record 1 }
+    $record.movement = $null
+    Assert-ChaseDriverEvidence $record 2
+    Assert-MutationTestReject { Assert-ChaseDriverEvidence $record 1 }
+    $listener = [pscustomobject]@{ LocalAddress = '127.0.0.1'; RemoteAddress = '0.0.0.0'; LocalPort = 65432
+        RemotePort = 0; State = 'LISTENING'; ProcessId = 98765 }
+    $timeWait = [pscustomobject]@{ LocalAddress = '127.0.0.1'; RemoteAddress = '127.0.0.1'; LocalPort = 65431
+        RemotePort = 65432; State = 'TIME_WAIT'; ProcessId = 0 }
+    $foreign = [pscustomobject]@{ LocalAddress = '192.0.2.1'; RemoteAddress = '198.51.100.2'; LocalPort = 65430
+        RemotePort = 65432; State = 'ESTABLISHED'; ProcessId = 98764 }
+    Assert-MutationTestReject { Assert-IsolatedPairTcpState @($listener, $timeWait) 98765 0 65432 'Unconnected' }
+    Assert-MutationTestReject { Assert-IsolatedPairTcpState @($listener, $foreign) 98765 0 65432 'Unconnected' }
+    $diagnostic = Format-ChaseInitialTcpEvidence @($listener, $timeWait, $foreign) 98765 65432
+    if ($diagnostic -cne 'Chase initial TCP evidence (counts capped at 1000): rows=3, loopbackOnly=2, nonLoopback=1, pidZeroTimeWait=1, hostProcess=1, unrelatedNonlistener=1, otherOwner=0, localPortMatch=1, remotePortMatch=2') {
+        throw 'Unexpected pursuit TCP diagnostic classification or output'
+    }
+    Write-Host 'PASS offline pursuit supervisor fixed launch profile, movement evidence and count rejection assertions.'
 }
 
 function Format-EncounterFailure($Failure, [string] $Source, [string] $Phase) {
@@ -306,6 +468,8 @@ function Send-EncounterDriverLaunch($Run, $ClientBuild, $WriterStage, [string] $
     $launch.Start.FileName = $Dotnet
     $launch.Start.Arguments = ConvertTo-WindowsArgument $DriverDll
     if ($Run.Profile -ceq 'gameplay') { $launch.Start.Arguments += ' gameplay' }
+    elseif ($Run.Profile -ceq 'chase') { $launch.Start.Arguments += ' chase' }
+    elseif ($Run.Profile -cne 'encounter') { throw 'Unknown isolated encounter launch profile' }
     $Run.DriverChild = Start-IsolatedProcess $WriterStage $launch.Start
     $Run.DriverStartTime = $Run.DriverChild.Process.StartTime
     Send-MutationControl $Run.DriverChild (ConvertTo-Json -InputObject $launchData -Compress -Depth 4)
@@ -352,13 +516,14 @@ function Write-EncounterTimings([string] $Operation, [double[]] $Timings) {
     Write-Host ('  {0}: min {1:F0} ms, avg {2:F0} ms, max {3:F0} ms' -f $Operation, $stats.Minimum, $stats.Average, $stats.Maximum)
 }
 
-function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $WriterStage, $ObserverStage, [string] $Dotnet, [string] $DriverDll, [switch] $Gameplay) {
-    $operations = if ($Gameplay) { @('move', 'reset', 'prefix', 'next') } else { @('move', 'next') * 10 }
+function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $WriterStage, $ObserverStage, [string] $Dotnet, [string] $DriverDll, [switch] $Gameplay, [switch] $Chase) {
+    $profile = Get-EncounterProfile $Gameplay $Chase
+    $operations = $profile.Operations
     $steps = $operations.Count
     $run = [pscustomobject]@{
-        Profile = if ($Gameplay) { 'gameplay' } else { 'encounter' }
+        Profile = $profile.Name
         Operations = $operations
-        ClientClass = if ($Gameplay) { 'net.rptools.maptool.headless.IsolatedGameplayClient' } else { 'net.rptools.maptool.headless.IsolatedEncounterClient' }
+        ClientClass = $profile.ClientClass
         HostRoot = $HostStage.Root; HostReport = Join-Path $HostStage.Root 'host.jsonl'
         WriterReport = Join-Path $WriterStage.Root 'writer.jsonl'; DriverReport = Join-Path $WriterStage.Root 'driver.jsonl'
         ObserverReport = Join-Path $ObserverStage.Root 'observer.jsonl'; HostChild = $null; DriverChild = $null
@@ -382,7 +547,17 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
         }
         $run.Port = [int]$ready.port
         Assert-MutationDigest $ready
-        Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows $hostId 0 $run.Port) $hostId 0 $run.Port 'Unconnected'
+        if ($Chase) { Assert-ChaseHostStep $ready 0 }
+        $initialRows = @(Get-IsolatedPairTcpRows $hostId 0 $run.Port)
+        try {
+            Assert-IsolatedPairTcpState $initialRows $hostId 0 $run.Port 'Unconnected'
+        } catch {
+            if ($Chase) {
+                try { Write-Host (Format-ChaseInitialTcpEvidence $initialRows $hostId $run.Port) }
+                catch { Write-Host 'Chase initial TCP evidence could not be classified.' }
+            }
+            throw
+        }
         Write-Host 'Synthetic in-memory encounter ready; owned loopback listener verified.'
 
         Send-MutationControl $run.HostChild 'ADMIT_WRITER'
@@ -419,6 +594,10 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
             Assert-EncounterClient $phase.Writer[$step] $step $false $Gameplay
             Assert-EncounterDriverStep $phase.Driver[$step + 1] $step $Gameplay
             if ($Gameplay) { Assert-GameplayHostFrames $verified $step }
+            if ($Chase) {
+                Assert-ChaseHostStep $verified $step
+                Assert-ChaseDriverEvidence $phase.Driver[$step + 1] $step
+            }
             Assert-MutationDigestMatch $verified $phase.Writer[$step]
             if ($verified.zoneSha256 -ceq $previous.zoneSha256) { throw 'Encounter step did not change the canonical zone digest' }
             $previous = $verified
@@ -426,6 +605,7 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
             else { $moveTimings += $phase.Driver[$step + 1].elapsedMs }
             $outcome = if ($Gameplay) { $phase.Driver[$step + 1].disposition } else { 'verified' }
             Write-Host "PASS step $step ($operation, $outcome) in $($phase.Driver[$step + 1].elapsedMs) ms. MCP approval and host digest agree."
+            if ($Chase) { Write-ChaseDriverEvidence $phase.Driver[$step + 1].movement }
         }
         $total.Stop()
         Write-Host ('{0} operations verified in {1:F2} seconds (including host arm and verification).' -f $steps, $total.Elapsed.TotalSeconds)
@@ -446,6 +626,7 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
         Assert-MutationCount $phase.Driver[-1].approvals $steps 'final MCP approvals'
         Assert-MutationDigestMatch $previous $phase.Writer[-1]
         if ($Gameplay) { Assert-GameplayHostFrames $phase.Host[-1] $steps }
+        if ($Chase) { Assert-ChaseHostStep $phase.Host[-1] $steps }
         Wait-MutationDeparture $run.HostChild ([pscustomobject]@{ Process = $run.WriterProcess }) $run.Port 0
         $run.RetiredPort = $writerPort
         Write-Host 'MCP driver and native writer exited; roster and TCP departure verified.'
@@ -470,6 +651,7 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
         Assert-EncounterClient $phase.Observer[1] $steps $true $Gameplay
         Assert-MutationReadCount $phase.Host[-1] 1 1
         if ($Gameplay) { Assert-GameplayHostFrames $phase.Host[-1] $steps }
+        if ($Chase) { Assert-ChaseHostStep $phase.Host[-1] $steps }
         Assert-MutationDigestMatch $previous $phase.Observer[1]
         Wait-MutationDeparture $run.HostChild $run.ObserverChild $run.Port $run.RetiredPort
 
@@ -479,6 +661,7 @@ function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $Wri
         Assert-MutationDigestMatch $previous $shutdown
         Assert-MutationCount $shutdown.admissionCount 2 'host admissions'
         Assert-MutationCount $shutdown.departureCount 2 'host departures'
+        if ($Chase) { Assert-ChaseHostStep $shutdown $steps }
         if ($Gameplay) {
             Assert-GameplayHostFrames $shutdown $steps
             Write-Host 'PASS host confirmed the veto, effect, reset, prefix and Next across five frames and two departures.'
@@ -545,6 +728,7 @@ if (@($encounterBuildPaths.Values | Where-Object { ![string]::IsNullOrWhiteSpace
 $builder = Join-Path $PSScriptRoot 'Build-IsolatedHost.ps1'
 Test-MutationSupervisor
 Test-EncounterSupervisor
+if ($encounterChase) { Test-ChaseSupervisor }
 $hostBuild = & $builder @encounterBuildPaths -Mutation
 $clientBuild = & $builder @encounterBuildPaths -Mutation -Rehearsal
 $temporaryDirectory = [IO.Path]::GetTempPath()
@@ -552,6 +736,10 @@ Invoke-IsolatedMutationOfflineTest $hostBuild 'offline' 'net.rptools.maptool.iso
 Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.VanillaFixtureTests' 'PASS synthetic vanilla fixture assertions' $temporaryDirectory
 Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.VanillaRoundTripTests' 'PASS native vanilla fixture roundtrip' $temporaryDirectory
 Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.EncounterFixtureTests' 'PASS synthetic encounter fixture assertions' $temporaryDirectory
+if ($encounterChase) {
+    Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.ChaseFixtureTests' 'PASS synthetic pursuit fixture assertions' $temporaryDirectory
+    Invoke-IsolatedMutationOfflineTest $clientBuild 'client' 'net.rptools.maptool.headless.IsolatedChaseTransportTests' 'PASS synthetic pursuit transport restrictions' $temporaryDirectory
+}
 $dotnet = (Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source
 $driverProject = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../tests/MapTool.IsolatedEncounter/MapTool.IsolatedEncounter.csproj')).Path
 & $dotnet build $driverProject --no-restore
@@ -564,7 +752,7 @@ if ($encounterHostValidation) {
         $writerStage = New-IsolatedEmptyStage $temporaryDirectory
         $writerStage | Add-Member -NotePropertyName RetainForCleanup -NotePropertyValue $false
         $observerStage = New-IsolatedEmptyStage $temporaryDirectory
-        Invoke-IsolatedEncounterHost $hostBuild $clientBuild $hostStage $writerStage $observerStage $dotnet $driverDll
+        Invoke-IsolatedEncounterHost $hostBuild $clientBuild $hostStage $writerStage $observerStage $dotnet $driverDll -Chase:$encounterChase
     } finally {
         try { Remove-MutationStage $observerStage }
         finally {

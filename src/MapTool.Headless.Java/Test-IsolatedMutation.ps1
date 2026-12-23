@@ -243,12 +243,13 @@ function Invoke-IsolatedMutationOfflineTest($Build, [string] $Mode, [string] $Ma
     $stage = New-IsolatedEmptyStage $TemporaryDirectory
     $child = $null
     try {
-        # These two socket-free transport tests require the native client guard. Their
+        # These socket-free transport tests require the native client guard. Their
         # first action permanently disables the one connection before using fake delegates.
         $port = 0
         if ($Mode -ceq 'client') {
             if ($MainClass -cnotin @('net.rptools.maptool.headless.IsolatedGameplayTransportTests',
-                    'net.rptools.maptool.headless.IsolatedDatastoreTransportTests')) {
+                    'net.rptools.maptool.headless.IsolatedDatastoreTransportTests',
+                    'net.rptools.maptool.headless.IsolatedChaseTransportTests')) {
                 throw 'Unknown offline transport test'
             }
             $port = 1

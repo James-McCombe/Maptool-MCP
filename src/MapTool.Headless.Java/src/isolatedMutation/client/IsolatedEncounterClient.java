@@ -41,6 +41,14 @@ public final class IsolatedEncounterClient {
     }
 
     static void run(String[] args, boolean gameplay) {
+        run(args, gameplay, false);
+    }
+
+    static void runChase(String[] args) {
+        run(args, false, true);
+    }
+
+    private static void run(String[] args, boolean gameplay, boolean chase) {
         int port;
         boolean writer;
         Report report;
@@ -84,13 +92,13 @@ public final class IsolatedEncounterClient {
             if (writer) {
                 // Only the isolated supervisor supplies this distinct synthetic child secret.
                 var player = player(username, System.getenv("MAPTOOL_ISOLATED_WRITER_SECRET"));
-                createTransport(username, port, report, gameplay);
+                createTransport(username, port, report, gameplay, chase);
                 System.setOut(protocolOut); // NativeAdapter.launch takes ownership of this stream.
                 runWriter(port, player, report, gameplay);
             } else {
                 try (var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
                     var player = player(username, input.readLine());
-                    createTransport(username, port, report, gameplay);
+                    createTransport(username, port, report, gameplay, chase);
                     runObserver(new MapToolClient(player, transport), report, input);
                 }
             }
@@ -108,10 +116,12 @@ public final class IsolatedEncounterClient {
         return new LocalPlayer(username, password);
     }
 
-    private static void createTransport(String username, int port, Report report, boolean gameplay) throws Exception {
+    private static void createTransport(String username, int port, Report report, boolean gameplay,
+                                        boolean chase) throws Exception {
         var connection = ConnectionFactory.getInstance().createConnection(username,
                 new RemoteServerConfig.Socket("127.0.0.1", port));
         transport = gameplay ? new IsolatedGameplayTransport(connection, username, report)
+                : chase ? new IsolatedChaseTransport(connection, username, report)
                 : new IsolatedEncounterTransport(connection, username, report);
     }
 

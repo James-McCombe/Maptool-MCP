@@ -9,7 +9,8 @@ import net.rptools.maptool.server.proto.*;
 
 /** Independent client-side restriction for the isolated encounter and callback fixtures.
  * The supervisor separately grants the exact host-side writes before each MCP call. */
-sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport permits IsolatedGameplayTransport {
+sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
+        permits IsolatedGameplayTransport, IsolatedChaseTransport {
     private final IsolatedEncounterClient.Report report;
     private final int operationCount;
     private final ZoneDto[] expected;
@@ -97,7 +98,11 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport permits
     }
 
     @Override protected boolean validServerPolicy(ServerPolicyDto policy) {
-        return super.validServerPolicy(policy) && policy.getMovementMetric() == WalkerMetricDto.NO_DIAGONALS;
+        return super.validServerPolicy(policy) && policy.getMovementMetric() == fixtureMovementMetric();
+    }
+
+    protected WalkerMetricDto fixtureMovementMetric() {
+        return WalkerMetricDto.NO_DIAGONALS;
     }
 
     @Override protected void acceptCampaign(CampaignDto campaign) throws IOException {
