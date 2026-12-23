@@ -152,9 +152,10 @@ public static partial class NativeMcpServer
             // disposition after possible dispatch even when this MCP call is cancelled.
             result = await coordinator.ExecuteAsync(request!, cancellation.Token);
             var outcome = ReadString(result.GetProperty("outcome"));
-            if (outcome is not ("preview" or "verified" or "unsent" or "uncertain"))
+            if (outcome is not ("preview" or "verified" or "unsent" or "uncertain") &&
+                !(outcome == "veto_held" && options.FixturePreview is not null))
                 throw new JsonException("Unexpected native mutation outcome.");
-            isError = outcome is "unsent" or "uncertain";
+            isError = outcome is "unsent" or "uncertain" or "veto_held";
         }
         catch (Exception)
         {

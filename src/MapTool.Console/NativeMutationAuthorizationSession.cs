@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+using System.Text.Json;
 using Google.Protobuf;
 
 namespace MapTool.ConsoleApp;
@@ -16,6 +17,7 @@ internal sealed record NativeMutationGrid(int Size, int OffsetX, int OffsetY);
 internal sealed record NativeMutationProposal(Guid Id, Guid SessionId, NativeMutationScope Scope, string Operation,
     string Target, ByteString Expected, ByteString Proposed, long ExpiresAtEpochMillis, NativeMutationGrid? Grid = null)
 {
+    internal JsonElement? Gameplay { get; init; }
     public override string ToString() => nameof(NativeMutationProposal);
 }
 

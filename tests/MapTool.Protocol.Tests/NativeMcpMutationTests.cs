@@ -13,8 +13,12 @@ public partial class NativeMcpServerTests
     private const string MutationMapId = "00000000000000000000000000000002";
     private const string MutationTokenId = "00000000000000000000000000000003";
 
-    private static async Task RunMutationSessionAsync(Func<NativeAdapterProcess> start,
+    private static Task RunMutationSessionAsync(Func<NativeAdapterProcess> start,
         Func<NativeMutationProposal, CancellationToken, Task<bool>> ownerApproval,
+        Func<McpClient, CancellationToken, Task> test) =>
+        RunMutationSessionAsync(start, new NativeMutationOptions(MutationCampaignId, MutationMapId, ownerApproval), test);
+
+    private static async Task RunMutationSessionAsync(Func<NativeAdapterProcess> start, NativeMutationOptions options,
         Func<McpClient, CancellationToken, Task> test)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -24,18 +28,22 @@ public partial class NativeMcpServerTests
         using var output = responses.Writer.AsStream();
         using var clientInput = requests.Writer.AsStream();
         using var clientOutput = responses.Reader.AsStream();
-        var server = NativeMcpServer.RunWithMutationsAsync(input, output, start,
-            new(MutationCampaignId, MutationMapId, ownerApproval), deadline.Token);
+        var server = NativeMcpServer.RunWithMutationsAsync(input, output, start, options, deadline.Token);
+        bool passed = false;
         try
         {
             await using var client = await McpClient.CreateAsync(
                 new StreamClientTransport(clientInput, clientOutput), cancellationToken: deadline.Token);
             await test(client, deadline.Token);
+            passed = true;
         }
         finally
         {
             await clientInput.DisposeAsync();
-            await server.WaitAsync(deadline.Token);
+            // The test can exhaust its own deadline. Allow the Java process its independent
+            // disposal interval and keep a second cancellation from hiding the first failure.
+            try { await server.WaitAsync(TimeSpan.FromSeconds(25)); }
+            catch (OperationCanceledException) when (!passed && deadline.IsCancellationRequested) { }
         }
     }
 

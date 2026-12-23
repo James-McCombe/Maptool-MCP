@@ -48,6 +48,18 @@ public final class NativeAdapter {
         return run(config, player, connection);
     }
 
+    // Only a compiled isolated launcher can supply both the restricted client and its fixture.
+    // There is deliberately no Configuration, environment or request switch for this profile.
+    static int launch(Configuration config, Connection connection, NativeMutationIpc.Fixture fixture) throws Exception {
+        if (config.mutationScope() != null || !"127.0.0.1".equals(config.host())
+                || !Boolean.getBoolean("maptool.mcpObserver") || !(fixture instanceof MapToolClient client)
+                || !config.username().equals(client.getPlayer().getName()))
+            throw new IllegalArgumentException("Invalid isolated fixture");
+        requireIsolatedLauncher();
+        initializeProtocol();
+        return runClient(config, connection, client, fixture);
+    }
+
     private static synchronized void send(Object message) {
         protocol.println(gson.toJson(message));
     }
@@ -123,7 +135,11 @@ public final class NativeAdapter {
         config.requireMutationMode();
         if (!config.username().equals(player.getName()))
             throw new IllegalArgumentException("Invalid native player");
-        var client = new MapToolClient(player, connection);
+        return runClient(config, connection, new MapToolClient(player, connection), null);
+    }
+
+    private static int runClient(Configuration config, Connection connection, MapToolClient client,
+                                 NativeMutationIpc.Fixture fixture) throws Exception {
         MapTool.initializeStageOne(client);
         var hook = new Thread(client::close, "adapter-shutdown");
         Runtime.getRuntime().addShutdownHook(hook);
@@ -140,13 +156,14 @@ public final class NativeAdapter {
                             || client.getState() != MapToolClient.State.Connected
                             || Window.getWindows().length != 0
                             || client.getPlayerList().stream().noneMatch(p ->
-                                p.getName().equals(player.getName()) && p.isGM())) {
+                                p.getName().equals(config.username()) && p.isGM())) {
                         StageOne.fail("Native GM readiness verification failed");
                         return;
                     }
                     NativeChat.clear();
                     ready = true;
-                    mutation = NativeMutationIpc.activate(client, config);
+                    mutation = fixture == null ? NativeMutationIpc.activate(client, config)
+                            : NativeMutationIpc.activateFixture(client, fixture);
                     event("connection_established", status(client));
                     event("campaign_initialized", campaign(client));
                     event("ready", status(client));

@@ -37,6 +37,10 @@ public final class IsolatedEncounterClient {
     private IsolatedEncounterClient() {}
 
     public static void main(String[] args) {
+        run(args, false);
+    }
+
+    static void run(String[] args, boolean gameplay) {
         int port;
         boolean writer;
         Report report;
@@ -80,13 +84,13 @@ public final class IsolatedEncounterClient {
             if (writer) {
                 // Only the isolated supervisor supplies this distinct synthetic child secret.
                 var player = player(username, System.getenv("MAPTOOL_ISOLATED_WRITER_SECRET"));
-                createTransport(username, port, report);
+                createTransport(username, port, report, gameplay);
                 System.setOut(protocolOut); // NativeAdapter.launch takes ownership of this stream.
-                runWriter(port, player, report);
+                runWriter(port, player, report, gameplay);
             } else {
                 try (var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
                     var player = player(username, input.readLine());
-                    createTransport(username, port, report);
+                    createTransport(username, port, report, gameplay);
                     runObserver(new MapToolClient(player, transport), report, input);
                 }
             }
@@ -104,20 +108,22 @@ public final class IsolatedEncounterClient {
         return new LocalPlayer(username, password);
     }
 
-    private static void createTransport(String username, int port, Report report) throws Exception {
+    private static void createTransport(String username, int port, Report report, boolean gameplay) throws Exception {
         var connection = ConnectionFactory.getInstance().createConnection(username,
                 new RemoteServerConfig.Socket("127.0.0.1", port));
-        transport = new IsolatedEncounterTransport(connection, username, report);
+        transport = gameplay ? new IsolatedGameplayTransport(connection, username, report)
+                : new IsolatedEncounterTransport(connection, username, report);
     }
 
-    private static void runWriter(int port, LocalPlayer player, Report report) throws Exception {
+    private static void runWriter(int port, LocalPlayer player, Report report, boolean gameplay) throws Exception {
         System.setProperty("maptool.mcpObserver", "true");
         var config = new Configuration("127.0.0.1", port, IsolatedEncounterTransport.WRITER, 45, 30,
-                VanillaFixture.CAMPAIGN_ID + ":" + VanillaFixture.MAP_ID);
+                gameplay ? null : VanillaFixture.CAMPAIGN_ID + ":" + VanillaFixture.MAP_ID);
         stage = "adapter";
         int exit;
         try {
-            exit = NativeAdapter.launch(config, player, transport);
+            exit = gameplay ? IsolatedGameplayIpc.launch(config, player, transport)
+                    : NativeAdapter.launch(config, player, transport);
         } finally {
             // NativeAdapter performs the real session cleanup. Independently wait for its
             // socket reader to exit before publishing successful disconnection evidence.
@@ -128,7 +134,7 @@ public final class IsolatedEncounterClient {
         require(exit == 0 && transport.complete() && client != null
                 && client.getState() == MapToolClient.State.Closed && !client.getConnection().isAlive());
         stage = "closed";
-        report.state("stopped", transport.finalZone(), EncounterFixture.OPERATION_COUNT);
+        report.state("stopped", transport.finalZone(), transport.operationCount());
     }
 
     private static void runObserver(MapToolClient client, Report report, BufferedReader input) throws Exception {
@@ -150,9 +156,9 @@ public final class IsolatedEncounterClient {
             var expected = transport.finalZone();
             // Check late-join wire data and the native model before an authoritative read
             // could replace the model and hide an import defect.
-            EncounterFixture.assertCampaign(imported, expected);
+            VanillaFixture.assertCampaign(imported, expected);
             onEdt(() -> {
-                EncounterFixture.assertCampaign(client.getCampaign().toDto(), expected);
+                VanillaFixture.assertCampaign(client.getCampaign().toDto(), expected);
                 require(client.getCampaign().getZone(mapId) != null);
                 requireReady(client);
                 return null;
@@ -162,21 +168,21 @@ public final class IsolatedEncounterClient {
             var snapshot = onEdt(() -> NativeMutationRefresh.request(client, mapId, 5_000,
                     () -> observerHealthy(client))).get(8, TimeUnit.SECONDS);
             require(snapshot.activityCursorReset());
-            EncounterFixture.assertCampaign(imported.toBuilder().setZones(0, snapshot.zone()).build(), expected);
+            VanillaFixture.assertCampaign(imported.toBuilder().setZones(0, snapshot.zone()).build(), expected);
             onEdt(() -> {
                 requireReady(client);
-                EncounterFixture.assertCampaign(client.getCampaign().toDto(), expected);
+                VanillaFixture.assertCampaign(client.getCampaign().toDto(), expected);
                 return null;
             });
             settled = snapshot.zone();
-            report.state("ready", settled, EncounterFixture.OPERATION_COUNT);
+            report.state("ready", settled, transport.operationCount());
 
             stage = "await-stop";
             awaitStop(input, client);
             stage = "final-cache-comparison";
             onEdt(() -> {
                 requireReady(client);
-                EncounterFixture.assertCampaign(client.getCampaign().toDto(), expected);
+                VanillaFixture.assertCampaign(client.getCampaign().toDto(), expected);
                 return null;
             });
             cleanStop = true;
@@ -204,7 +210,7 @@ public final class IsolatedEncounterClient {
         require(cleanStop && transport.complete() && client.getState() == MapToolClient.State.Closed
                 && !client.getConnection().isAlive());
         stage = "closed";
-        report.state("stopped", settled, EncounterFixture.OPERATION_COUNT);
+        report.state("stopped", settled, transport.operationCount());
     }
 
     private static boolean observerHealthy(MapToolClient client) {
@@ -265,6 +271,7 @@ public final class IsolatedEncounterClient {
     static final class Report {
         private final Path path;
         private final boolean writer;
+        private volatile IsolatedEncounterTransport transport;
         private boolean failed;
 
         Report(Path path, boolean writer) throws IOException {
@@ -273,11 +280,16 @@ public final class IsolatedEncounterClient {
             Files.createFile(path);
         }
 
+        void bind(IsolatedEncounterTransport transport) {
+            require(this.transport == null);
+            this.transport = transport;
+        }
+
         synchronized void state(String type, ZoneDto zone, int step) throws IOException {
             require(!failed);
             var result = status(type);
             result.addProperty("step", step);
-            result.addProperty("zoneSha256", EncounterFixture.zoneSha256(zone));
+            result.addProperty("zoneSha256", VanillaFixture.zoneSha256(zone));
             if (type.equals("ready")) {
                 result.addProperty("role", "GM");
                 result.addProperty("campaignId", VanillaFixture.CAMPAIGN_ID);

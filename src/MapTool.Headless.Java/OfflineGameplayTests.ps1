@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)] [string] $JavaExe,
     [Parameter(Mandatory)] [string] $ClassPath,
-    [switch] $WithMcp
+    [switch] $WithMcp,
+    [switch] $IsolatedBoundaryOnly
 )
 $ErrorActionPreference = 'Stop'
 # Import the established empty-stage, process, JVM guard and cleanup helpers only.
@@ -53,13 +54,19 @@ function Test-GameplayMcpBoundary {
         $env:MAPTOOL_TEST_GAMEPLAY_CLASSPATH = $launch.JavaArguments[[array]::IndexOf($launch.JavaArguments, '-cp') + 1]
         $env:MAPTOOL_TEST_GAMEPLAY_DATA = $stage.Root
         $project = Join-Path $PSScriptRoot '../../tests/MapTool.Protocol.Tests/MapTool.Protocol.Tests.csproj'
-        & dotnet test $project -c Release --no-restore -m:1 --filter 'FullyQualifiedName~CallbackHooksStayOutsideVanillaMcpAuthority' `
+        $filter = 'FullyQualifiedName~CallbackHooksStayOutsideVanillaMcpAuthority'
+        $expected = 4
+        if ($IsolatedBoundaryOnly) {
+            $filter += '|FullyQualifiedName~CallbackGameplayThroughIsolatedMcp'
+            $expected += 3
+        }
+        & dotnet test $project -c Release --no-restore -m:1 --filter $filter `
             --results-directory $stage.Root --logger 'trx;LogFileName=gameplay.trx'
         if ($LASTEXITCODE -ne 0) { throw 'Offline MCP callback boundary checks failed' }
         $report = [xml](Get-Content -LiteralPath (Join-Path $stage.Root 'gameplay.trx') -Raw)
         $counts = $report.TestRun.ResultSummary.Counters
-        if ($counts.total -ne '4' -or $counts.passed -ne '4') {
-            throw 'Both preview and execution checks must run and pass for both MCP operations'
+        if ($counts.total -ne "$expected" -or $counts.passed -ne "$expected") {
+            throw "All $expected selected callback checks must run and pass"
         }
     } finally {
         $env:MAPTOOL_TEST_GAMEPLAY_JAVA = $priorJava
@@ -69,6 +76,7 @@ function Test-GameplayMcpBoundary {
     }
 }
 
+if ($IsolatedBoundaryOnly) { Test-GameplayMcpBoundary; return }
 Test-GameplayScenario 'NativeGameplayAuthorityTests' '' 'PASS offline gameplay callback approval and effect verification'
 foreach ($case in @('empty', 'no-handler', 'allow', 'veto', 'multiple-allow', 'multiple-veto',
         'request-error', 'request-assert', 'request-abort', 'veto-abort', 'commit-error', 'commit-abort',

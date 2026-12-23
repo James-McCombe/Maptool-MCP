@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Diagnostics;
 using System.Text;
 using Google.Protobuf;
 using Maptool;
 using MapTool.ConsoleApp;
+using MapTool.IsolatedEncounter;
 using MapTool.Protocol;
 
 namespace MapTool.Protocol.Tests;
@@ -80,6 +82,90 @@ public sealed class NativeMutationBridgeTests
             activityCursorReset = reset });
 
     private static string Outcome(JsonElement result) => result.GetProperty("outcome").GetString()!;
+
+    private static JsonElement WithGameplay(JsonElement message, JsonElement metadata)
+    {
+        var copy = JsonNode.Parse(message.GetRawText())!;
+        copy["result"]!["gameplay"] = JsonNode.Parse(metadata.GetRawText());
+        return JsonSerializer.SerializeToElement(copy);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task VanillaRejectsGameplayOnProposalOrTerminal(bool terminal)
+    {
+        var proposal = Initiative();
+        int prompts = 0;
+        var preparation = terminal ? Preparation(proposal) : WithGameplay(Preparation(proposal), GameplayFixture.Metadata(4));
+        var verified = WithGameplay(Terminal(proposal, "VERIFIED", "VERIFIED"), GameplayFixture.Metadata(4));
+        using var bridge = new NativeMutationBridge(new(Campaign, Map, (_, _) =>
+        {
+            prompts++;
+            return Task.FromResult(true);
+        }), (operation, _, _, _) => Task.FromResult(operation switch
+        {
+            "prepare_mutation" => preparation,
+            "cancel_mutation" => Terminal(proposal, "UNSENT", "CANCELLED"),
+            _ => verified
+        }));
+        Assert.AreEqual(terminal ? "uncertain" : "unsent", Outcome(await bridge.ExecuteAsync(Next, CancellationToken.None)));
+        Assert.AreEqual(terminal ? 1 : 0, prompts);
+        var again = await bridge.ExecuteAsync(Next, CancellationToken.None);
+        Assert.AreEqual("authorization_unavailable", again.GetProperty("reason").GetString());
+    }
+
+    [TestMethod]
+    [DataRow("missing")]
+    [DataRow("extra_effect")]
+    [DataRow("unrelated_change")]
+    [DataRow("wrong_terminal")]
+    [DataRow("missing_terminal")]
+    [DataRow("hidden_veto")]
+    public async Task GameplayRequiresExactOrderedEvidenceAndDisposition(string fault)
+    {
+        var before = new TokenDto { Id = Token, Layer = "TOKEN", SnapToGrid = true, SnapToScale = true,
+            IsVisible = true, Width = 50, Height = 50 };
+        before.Properties.Add("fixturemarker", "preserve Synthetic first");
+        var after = before.Clone();
+        after.X = 200;
+        after.LastPath = new PathDto();
+        for (int i = 0; i <= 4; i++) after.LastPath.Cells.Add(new IntPointDto { X = i });
+        after.LastPath.Waypoints.Add(after.LastPath.Cells[0]);
+        after.LastPath.Waypoints.Add(after.LastPath.Cells[^1]);
+        after.Properties.Add("FixtureEffect", "veto-retained");
+        if (fault == "unrelated_change") after.Name = "not approved";
+        var proposal = Movement() with { Scope = Scope with { PlayerName = "mvp2e-writer" },
+            Expected = before.ToByteString(), Proposed = after.ToByteString() };
+        var metadata = GameplayFixture.Metadata(1);
+        var preparation = Preparation(proposal);
+        if (fault != "missing")
+            preparation = WithGameplay(preparation, fault == "extra_effect" ? JsonSerializer.SerializeToElement(new
+            {
+                phase = "move", handler = "onTokenMove", effects = new[] { "putToken", "putToken:FixtureEffect=veto-retained", "putToken" },
+                expectedVeto = true
+            }) : metadata);
+        int prompts = 0;
+        var options = new GameplayFixture().Options with { RequestOwnerApproval = (_, _) =>
+        {
+            prompts++;
+            return Task.FromResult(true);
+        }};
+        using var bridge = new NativeMutationBridge(options, (operation, _, _, _) => Task.FromResult(operation switch
+        {
+            "prepare_mutation" => preparation,
+            "cancel_mutation" => Terminal(proposal, "UNSENT", "CANCELLED"),
+            _ when fault == "missing_terminal" => Terminal(proposal, "VERIFIED", "VETO_HELD"),
+            _ => WithGameplay(Terminal(proposal, "VERIFIED", fault == "hidden_veto" ? "VERIFIED" : "VETO_HELD"),
+                fault == "wrong_terminal" ? GameplayFixture.Metadata(2) : metadata)
+        }));
+        bool submitted = fault is "wrong_terminal" or "missing_terminal" or "hidden_veto";
+        var result = await bridge.ExecuteAsync(Move with { Y = 0 }, CancellationToken.None);
+        Assert.AreEqual(submitted ? "uncertain" : "unsent", Outcome(result));
+        Assert.AreEqual(submitted ? 1 : 0, prompts);
+        var again = await bridge.ExecuteAsync(Next, CancellationToken.None);
+        Assert.AreEqual("authorization_unavailable", again.GetProperty("reason").GetString());
+    }
 
     [TestMethod]
     public async Task ApprovalSeesExactProposalAndOnlyPrivateCorrelationIsSent()

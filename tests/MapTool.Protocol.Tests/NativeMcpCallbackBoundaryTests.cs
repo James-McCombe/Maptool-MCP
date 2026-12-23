@@ -2,32 +2,22 @@
 using System.Diagnostics;
 using System.Text.Json;
 using MapTool.ConsoleApp;
+using MapTool.IsolatedEncounter;
 using ModelContextProtocol;
 
 namespace MapTool.Protocol.Tests;
 
 public partial class NativeMcpServerTests
 {
-    [TestMethod]
-    [DataRow("advance_initiative", true)]
-    [DataRow("advance_initiative", false)]
-    [DataRow("move_token", true)]
-    [DataRow("move_token", false)]
-    public async Task CallbackHooksStayOutsideVanillaMcpAuthority(string operation, bool previewOnly)
+    private static ProcessStartInfo CallbackLaunch(bool gameplay)
     {
         string? java = Environment.GetEnvironmentVariable("MAPTOOL_TEST_GAMEPLAY_JAVA");
         string? classpath = Environment.GetEnvironmentVariable("MAPTOOL_TEST_GAMEPLAY_CLASSPATH");
         string? dataRoot = Environment.GetEnvironmentVariable("MAPTOOL_TEST_GAMEPLAY_DATA");
         if (string.IsNullOrWhiteSpace(java) && string.IsNullOrWhiteSpace(classpath) && string.IsNullOrWhiteSpace(dataRoot))
-        {
             Assert.Inconclusive("Offline Java callback boundary fixture has not been enabled.");
-            return;
-        }
         if (string.IsNullOrWhiteSpace(java) || string.IsNullOrWhiteSpace(classpath) || string.IsNullOrWhiteSpace(dataRoot))
-        {
             Assert.Fail("All three offline Java callback fixture parameters are required.");
-            return;
-        }
 
         Assert.IsTrue(Path.IsPathFullyQualified(java) && File.Exists(java), "Explicit fixture Java executable required.");
         Assert.IsTrue(Path.IsPathFullyQualified(dataRoot) && Directory.Exists(dataRoot), "Explicit isolated data root required.");
@@ -40,36 +30,100 @@ public partial class NativeMcpServerTests
         string temp = Directory.CreateDirectory(Path.Combine(data, "temp")).FullName;
         string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         Assert.IsTrue(Path.IsPathFullyQualified(windows) && Directory.Exists(windows), "Windows directory required.");
+        var start = new ProcessStartInfo(java) { WorkingDirectory = dataRoot };
+        if (gameplay)
+        {
+            // Keep the Java child's stdout exclusively for the private JSON protocol.
+            string logConfig = Path.Combine(dataRoot, "rehearsal", "log4j2.xml");
+            Assert.IsTrue(File.Exists(logConfig), "The isolated launcher must provide the silent Log4j configuration.");
+            start.ArgumentList.Add($"-Dlog4j.configurationFile={logConfig}");
+            start.ArgumentList.Add("-Dfile.encoding=UTF-8");
+            start.ArgumentList.Add("--add-opens=java.desktop/java.awt.geom=ALL-UNNAMED");
+            start.ArgumentList.Add("--add-opens=java.desktop/sun.awt.geom=ALL-UNNAMED");
+            start.ArgumentList.Add("--add-opens=java.base/java.lang=ALL-UNNAMED");
+        }
+        foreach (string argument in new[]
+        {
+            "-Djava.awt.headless=true", "-Dmaptool.stageOne=true", "-Dmaptool.mcpObserver=true",
+            "--add-opens=java.desktop/java.awt=ALL-UNNAMED", "--add-opens=java.base/java.util=ALL-UNNAMED",
+            "-Djava.util.prefs.PreferencesFactory=net.rptools.maptool.headless.IsolatedPreferencesFactory",
+            "-Djava.security.manager=net.rptools.maptool.headless.IsolatedNetworkGuard",
+            $"-Disolated.root={dataRoot}", "-Disolated.mode=offline", $"-Duser.home={profile}", $"-Djava.io.tmpdir={temp}",
+            $"-DMAPTOOL_DATADIR={data}", $"-DMAPTOOL_LOGDIR={Path.Combine(data, "logs")}",
+            "-cp", classpath
+        })
+            start.ArgumentList.Add(argument);
+        if (gameplay) start.ArgumentList.Add("net.rptools.maptool.headless.IsolatedGameplayIpc");
+        else
+        {
+            start.ArgumentList.Add("net.rptools.maptool.headless.NativeMutationIpcTests");
+            start.ArgumentList.Add("callback-boundary-stdio");
+        }
+        // Use the same closed environment as the isolated campaign launcher.
+        start.Environment.Clear();
+        start.Environment["SystemRoot"] = windows;
+        start.Environment["WINDIR"] = windows;
+        start.Environment["SystemDrive"] = Path.GetPathRoot(windows)!.TrimEnd(Path.DirectorySeparatorChar);
+        start.Environment["PATH"] = string.Join(Path.PathSeparator,
+            Path.GetDirectoryName(java), Path.Combine(windows, "System32"), windows);
+        start.Environment["USERPROFILE"] = profile;
+        start.Environment["APPDATA"] = roaming;
+        start.Environment["LOCALAPPDATA"] = local;
+        start.Environment["TEMP"] = temp;
+        start.Environment["TMP"] = temp;
+        return start;
+    }
+
+    [TestMethod]
+    [DataRow("none")]
+    [DataRow("mismatch")]
+    [DataRow("partial")]
+    public async Task CallbackGameplayThroughIsolatedMcp(string fault)
+    {
+        var start = CallbackLaunch(gameplay: true);
+        if (fault != "none") start.ArgumentList.Add(fault);
+        var fixture = new GameplayFixture();
+        NativeAdapterProcess? child = null;
+        await RunMutationSessionAsync(() => child = new NativeAdapterProcess(start), fixture.Options, async (client, token) =>
+        {
+            JsonElement status;
+            do
+            {
+                status = Success(await client.CallToolAsync("get_status", cancellationToken: token));
+                Assert.AreNotEqual("Disconnected", status.GetProperty("state").GetString(), "Gameplay fixture disconnected during startup.");
+                if (status.GetProperty("connected").GetBoolean()) break;
+                await Task.Delay(25, token);
+            } while (true);
+            Assert.IsTrue(status.GetProperty("passiveRuntimeReady").GetBoolean());
+            Assert.IsFalse(status.GetProperty("executionReady").GetBoolean());
+            await fixture.PrechecksAsync(client, token);
+            if (fault != "none") await fixture.CheckMismatchAsync(client, token);
+            else
+            {
+                for (int step = 1; step <= GameplayFixture.Steps; step++)
+                    Assert.AreEqual(step == 1 ? "veto_held" : "verified", await fixture.ExecuteStepAsync(client, step, token));
+                await fixture.VerifyStateAsync(client, GameplayFixture.Steps, token);
+                Assert.AreEqual(4, fixture.Approvals);
+            }
+            Assert.IsNotNull(child);
+            await child.ShutdownAsync(token);
+        });
+    }
+
+    [TestMethod]
+    [DataRow("advance_initiative", true)]
+    [DataRow("advance_initiative", false)]
+    [DataRow("move_token", true)]
+    [DataRow("move_token", false)]
+    public async Task CallbackHooksStayOutsideVanillaMcpAuthority(string operation, bool previewOnly)
+    {
+        var start = CallbackLaunch(gameplay: false);
         int ownerPrompts = 0;
         NativeAdapterProcess? fixtureAdapter = null;
         var checkedFixture = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await RunMutationSessionAsync(() =>
         {
-            var start = new ProcessStartInfo(java) { WorkingDirectory = dataRoot };
-            foreach (string argument in new[]
-            {
-                "-Djava.awt.headless=true", "-Dmaptool.stageOne=true", "-Dmaptool.mcpObserver=true",
-                "--add-opens=java.desktop/java.awt=ALL-UNNAMED", "--add-opens=java.base/java.util=ALL-UNNAMED",
-                "-Djava.util.prefs.PreferencesFactory=net.rptools.maptool.headless.IsolatedPreferencesFactory",
-                "-Djava.security.manager=net.rptools.maptool.headless.IsolatedNetworkGuard",
-                $"-Disolated.root={dataRoot}", "-Disolated.mode=offline", $"-Duser.home={profile}", $"-Djava.io.tmpdir={temp}",
-                $"-DMAPTOOL_DATADIR={data}", $"-DMAPTOOL_LOGDIR={Path.Combine(data, "logs")}",
-                "-cp", classpath, "net.rptools.maptool.headless.NativeMutationIpcTests", "callback-boundary-stdio"
-            })
-                start.ArgumentList.Add(argument);
-            // Use the same closed environment as the isolated campaign launcher.
-            start.Environment.Clear();
-            start.Environment["SystemRoot"] = windows;
-            start.Environment["WINDIR"] = windows;
-            start.Environment["SystemDrive"] = Path.GetPathRoot(windows)!.TrimEnd(Path.DirectorySeparatorChar);
-            start.Environment["PATH"] = string.Join(Path.PathSeparator,
-                Path.GetDirectoryName(java), Path.Combine(windows, "System32"), windows);
-            start.Environment["USERPROFILE"] = profile;
-            start.Environment["APPDATA"] = roaming;
-            start.Environment["LOCALAPPDATA"] = local;
-            start.Environment["TEMP"] = temp;
-            start.Environment["TMP"] = temp;
             fixtureAdapter = new NativeAdapterProcess(start, message =>
             {
                 if (message.GetProperty("event").GetString() == "callback_boundary_checked")

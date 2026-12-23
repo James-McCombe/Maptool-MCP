@@ -8,7 +8,12 @@ using MapTool.Protocol;
 namespace MapTool.ConsoleApp;
 
 internal sealed record NativeMutationOptions(string CampaignId, string MapId,
-    Func<NativeMutationProposal, CancellationToken, Task<bool>> RequestOwnerApproval);
+    Func<NativeMutationProposal, CancellationToken, Task<bool>> RequestOwnerApproval)
+{
+    // Only the isolated test assemblies provide this validator. No launch flag or MCP
+    // argument selects a different evidence contract in the console.
+    internal Func<NativeMutationProposal, JsonElement>? FixturePreview { get; init; }
+}
 
 internal sealed record NativeMutationRequest(string Operation, string MapId, string? TokenId, int? X, int? Y, bool PreviewOnly);
 
@@ -151,7 +156,12 @@ internal sealed class NativeMutationBridge : IDisposable
                 proposal.Scope.MapId != request.MapId || proposal.Scope.CampaignId != options.CampaignId ||
                 proposal.Scope.CampaignGeneration <= 0 || proposal.Scope.PolicyEpoch <= 0)
                 throw InvalidEvidence();
-            summary = CreatePreview(proposal);
+            if (options.FixturePreview is { } validate)
+            {
+                if (proposal.Gameplay is null) throw InvalidEvidence();
+                summary = validate(proposal);
+            }
+            else summary = CreatePreview(proposal);
             if (request.Operation == "move_token")
             {
                 var destination = summary.Value.GetProperty("after");
@@ -194,7 +204,8 @@ internal sealed class NativeMutationBridge : IDisposable
                 return Project(request, "uncertain", decision.Reason, true, summary);
             }
             if (decision.Disposition == NativeMutationDisposition.Verified)
-                return Project(request, "verified", decision.Reason, cursorReset, summary);
+                return Project(request, decision.Reason == "veto_held" ? "veto_held" : "verified",
+                    decision.Reason, cursorReset, summary);
 
             cursorReset |= await CancelAsync(requestKey, proposal);
             return Project(request, "unsent", decision.Reason, cursorReset, summary);
@@ -295,13 +306,23 @@ internal sealed class NativeMutationBridge : IDisposable
             "UNCERTAIN" => NativeMutationDisposition.Uncertain,
             _ => throw InvalidEvidence()
         };
+        bool veto = false;
+        var gameplay = ReadGameplay(result);
+        if (outcome == NativeMutationDisposition.Verified && proposal?.Gameplay is { } approved)
+        {
+            if (options.FixturePreview is null || gameplay is null ||
+                !JsonElement.DeepEquals(approved, gameplay.Value)) throw InvalidEvidence();
+            veto = approved.GetProperty("expectedVeto").GetBoolean();
+        }
+        else if (gameplay is not null) throw InvalidEvidence();
         var reason = result.GetProperty("reason").GetString() switch
         {
             "DENIED" => "denied", "REJECTED_APPROVAL" => "rejected_approval", "CANCELLED" => "cancelled",
             "EXPIRED" => "expired", "STALE" => "stale", "NO_CHANGE" => "no_change", "REFRESH_FAILED" => "refresh_failed",
             "PROPOSAL_TIMEOUT" => "proposal_timeout", "DISPATCH_FAILED" => "dispatch_failed",
             "VERIFICATION_TIMEOUT" => "verification_timeout", "VERIFICATION_MISMATCH" => "verification_mismatch",
-            "CLOSED" => "closed", "VERIFIED" => "verified", _ => throw InvalidEvidence()
+            "CLOSED" => "closed", "VERIFIED" => "verified", "VETO_HELD" when veto => "veto_held",
+            _ => throw InvalidEvidence()
         };
         // Only the coordinator's actual outcome/reason pairs can establish whether the
         // operation was unsent. In particular, a post-dispatch failure must remain uncertain.
@@ -309,7 +330,7 @@ internal sealed class NativeMutationBridge : IDisposable
         {
             NativeMutationDisposition.Unsent => reason is "denied" or "rejected_approval" or "cancelled" or "expired" or
                 "stale" or "no_change" or "refresh_failed" or "proposal_timeout" or "closed",
-            NativeMutationDisposition.Verified => reason == "verified",
+            NativeMutationDisposition.Verified => reason == (veto ? "veto_held" : "verified"),
             NativeMutationDisposition.Uncertain => reason is "stale" or "refresh_failed" or "dispatch_failed" or
                 "verification_timeout" or "verification_mismatch" or "closed",
             _ => false
@@ -346,6 +367,14 @@ internal sealed class NativeMutationBridge : IDisposable
         return ByteString.CopyFrom(bytes);
     }
 
+    private static JsonElement? ReadGameplay(JsonElement data)
+    {
+        if (!data.TryGetProperty("gameplay", out var gameplay)) return null;
+        if (gameplay.ValueKind != JsonValueKind.Object ||
+            data.EnumerateObject().Count(field => field.NameEquals("gameplay")) != 1) throw InvalidEvidence();
+        return gameplay.Clone();
+    }
+
     private static NativeMutationProposal ReadProposal(JsonElement data)
     {
         var scope = data.GetProperty("scope");
@@ -358,13 +387,13 @@ internal sealed class NativeMutationBridge : IDisposable
                 gridData.GetProperty("offsetY").GetInt32()) : null;
         return new(ReadGuid(data, "id"), ReadGuid(data, "sessionId"), nativeScope, ReadIdentifier(data, "operation"),
             ReadIdentifier(data, "target"), ReadBytes(data, "expected", PayloadLimit), ReadBytes(data, "proposed", PayloadLimit),
-            data.GetProperty("expiresAtEpochMillis").GetInt64(), grid);
+            data.GetProperty("expiresAtEpochMillis").GetInt64(), grid) { Gameplay = ReadGameplay(data) };
     }
 
     /// <summary>Validate the actual native DTOs and project only bounded human-readable evidence.</summary>
     internal static JsonElement CreatePreview(NativeMutationProposal proposal)
     {
-        if (proposal.Expected.Equals(proposal.Proposed)) throw InvalidEvidence();
+        if (proposal.Gameplay is not null || proposal.Expected.Equals(proposal.Proposed)) throw InvalidEvidence();
         var policy = ServerPolicyDto.Parser.ParseFrom(proposal.Scope.ServerPolicy);
         return proposal.Operation switch
         {

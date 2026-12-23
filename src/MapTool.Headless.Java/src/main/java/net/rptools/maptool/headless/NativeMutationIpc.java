@@ -14,11 +14,22 @@ import java.util.function.Consumer;
 import net.rptools.maptool.client.MapToolClient;
 import net.rptools.maptool.model.Campaign;
 import net.rptools.maptool.model.GUID;
+import net.rptools.maptool.model.Zone;
 import net.rptools.maptool.server.proto.Message;
 import net.rptools.maptool.server.proto.ZoneDto;
 
 /** Private control-channel adapter for an explicitly attested vanilla GM session. */
 final class NativeMutationIpc {
+    // The sole implementation lives with the isolated tests, outside the application classpath.
+    interface Fixture {
+        GUID fixtureMap();
+        boolean localLibrary(Zone zone);
+        NativeMutation.Operation operation(String name, GUID token, int x, int y);
+        Map<String, Object> evidence();
+        void verified();
+        void cleanup();
+    }
+
     private static final Set<String> OPERATIONS = Set.of(
             "prepare_mutation", "approve_mutation", "cancel_mutation");
     private static final int MAX_CAMPAIGN_MAPS = 128;
@@ -34,6 +45,7 @@ final class NativeMutationIpc {
     private final String playerName;
     private final List<String> roster;
     private final NativeMutation coordinator;
+    private final Fixture fixture;
     private boolean retired;
     private Work active;
     private Work last;
@@ -43,18 +55,20 @@ final class NativeMutationIpc {
         NativeMutation.Preparation preparation;
         NativeMutation.Proposal proposal;
         NativeMutation.Result result;
+        Map<String, Object> evidence;
         boolean grantConsumed;
 
         Work(UUID key) { this.key = key; }
     }
 
-    private NativeMutationIpc(MapToolClient client, Campaign campaign, GUID mapId) {
+    private NativeMutationIpc(MapToolClient client, Campaign campaign, GUID mapId, Fixture fixture) {
         this.client = client;
         this.campaign = campaign;
         this.generation = StageOne.campaignGeneration();
         this.mapId = mapId;
         this.playerName = client.getPlayer().getName();
         this.roster = roster(client);
+        this.fixture = fixture;
         this.coordinator = NativeMutation.forClient(client);
     }
 
@@ -68,13 +82,24 @@ final class NativeMutationIpc {
         try {
             var campaign = client.getCampaign();
             if (!guid(scope[0]).equals(campaign.getId())) return null;
-            var ipc = new NativeMutationIpc(client, campaign, guid(scope[1]));
+            var ipc = new NativeMutationIpc(client, campaign, guid(scope[1]), null);
             if (ipc.scopeValid()) return ipc;
             ipc.close();
         } catch (RuntimeException | LinkageError ignored) {
             // The observer remains usable with invalid or unavailable mutation scope.
         }
         return null;
+    }
+
+    static NativeMutationIpc activateFixture(MapToolClient client, Fixture fixture) {
+        requireEdt();
+        if (client != fixture) throw new IllegalArgumentException("Unexpected isolated client");
+        var ipc = new NativeMutationIpc(client, client.getCampaign(), fixture.fixtureMap(), fixture);
+        if (!ipc.scopeValid()) {
+            ipc.close();
+            throw new IllegalStateException("Isolated fixture scope unavailable");
+        }
+        return ipc;
     }
 
     private static void requireEdt() {
@@ -131,6 +156,10 @@ final class NativeMutationIpc {
         for (var zone : campaign.getZones()) {
             tokens += zone.getAllTokens().size();
             if (tokens > MAX_CAMPAIGN_TOKENS) return false;
+            if (fixture != null && zone != target) {
+                if (!fixture.localLibrary(zone)) return false;
+                continue;
+            }
             for (var token : zone.getAllTokens()) {
                 if (token.getName() == null || token.getName().regionMatches(true, 0, "Lib:", 0, 4)
                         || !token.getMacroPropertiesMap(false).isEmpty()) return false;
@@ -157,8 +186,10 @@ final class NativeMutationIpc {
 
     void close() {
         requireEdt();
+        if (retired) return;
         retired = true;
         coordinator.close();
+        if (fixture != null) fixture.cleanup();
     }
 
     private boolean eligible(NativeMutationRefresh.Scope scope) {
@@ -185,15 +216,19 @@ final class NativeMutationIpc {
         switch (name) {
             case "advance_initiative" -> {
                 keys(parameters, "requestKey", "operation", "mapId");
-                nativeOperation = NativeInitiativeAdvance.operation(mapId, true, this::dispatch);
+                nativeOperation = fixture == null ? NativeInitiativeAdvance.operation(mapId, true, this::dispatch)
+                        : fixture.operation(name, null, 0, 0);
             }
             case "move_token" -> {
                 keys(parameters, "requestKey", "operation", "mapId", "tokenId", "to");
                 var token = guid(NativeAdapter.requireString(parameters, "tokenId"));
                 var to = parameters.getAsJsonObject("to");
                 keys(to, "x", "y");
-                nativeOperation = NativeTokenMovement.operation(client, mapId, token,
-                        coordinate(to, "x"), coordinate(to, "y"), true, this::dispatch);
+                int x = coordinate(to, "x");
+                int y = coordinate(to, "y");
+                nativeOperation = fixture == null
+                        ? NativeTokenMovement.operation(client, mapId, token, x, y, true, this::dispatch)
+                        : fixture.operation(name, token, x, y);
             }
             default -> throw new IllegalArgumentException("Unknown mutation operation");
         }
@@ -244,6 +279,7 @@ final class NativeMutationIpc {
         work.preparation.proposal().whenComplete((proposal, failure) -> {
             if (failure == null) {
                 work.proposal = proposal;
+                if (fixture != null) work.evidence = Map.copyOf(fixture.evidence());
                 reply.accept(proposal(proposal));
             } else {
                 work.preparation.completion().thenAccept(result -> reply.accept(result(result)));
@@ -251,6 +287,7 @@ final class NativeMutationIpc {
         });
         work.preparation.completion().thenAccept(result -> {
             work.result = result;
+            if (fixture != null && result.outcome() == NativeMutation.Outcome.VERIFIED) fixture.verified();
             if (active == work) {
                 active = null;
                 last = work;
@@ -313,6 +350,7 @@ final class NativeMutationIpc {
         projected.put("proposed", Base64.getEncoder().encodeToString(proposal.proposed().toByteArray()));
         projected.put("expiresAtEpochMillis", proposal.expiresAtEpochMillis());
         projected.put("activityCursorReset", coordinator.activityCursorReset(proposal));
+        if (fixture != null) projected.put("gameplay", active.evidence);
         if (proposal.operation().equals("move_token")) {
             var grid = campaign.getZone(mapId).getGrid();
             projected.put("grid", Map.of("size", grid.getSize(), "offsetX", grid.getOffsetX(), "offsetY", grid.getOffsetY()));
@@ -327,6 +365,13 @@ final class NativeMutationIpc {
         projected.put("sessionId", coordinator.sessionId().toString());
         projected.put("outcome", result.outcome().name());
         projected.put("reason", result.reason().name());
+        if (fixture != null && result.outcome() == NativeMutation.Outcome.VERIFIED) {
+            var work = active != null && result.proposal().equals(active.proposal) ? active : last;
+            if (work == null || !result.proposal().equals(work.proposal) || !work.grantConsumed)
+                throw new IllegalStateException("Uncorrelated isolated result");
+            projected.put("gameplay", work.evidence);
+            if (Boolean.TRUE.equals(work.evidence.get("expectedVeto"))) projected.put("reason", "VETO_HELD");
+        }
         projected.put("activityCursorReset", result.activityCursorReset());
         return projected;
     }
