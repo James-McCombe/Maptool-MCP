@@ -51,6 +51,10 @@ public final class NativeDispatch {
                                 boolean deferred, Collection<String> targets, Runnable send) {
         var initialization = NativeExecution.activeCallbackInitialization();
         if (initialization == null) {
+            // Ordinary initialization has its own reviewed withholding contract. The
+            // offline gameplay callbacks may neither execute nor enqueue peer work.
+            if (net.rptools.maptool.client.MapTool.getClient() instanceof NativeFixtureClient.Pursuit fixture)
+                fixture.rejectDispatch();
             // Preserve ordinary native execution and its EDT scheduling.
             if (deferred) EventQueue.invokeLater(send);
             else send.run();

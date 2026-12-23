@@ -10,12 +10,16 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import net.rptools.clientserver.simple.connection.Connection;
 import net.rptools.maptool.client.MapToolClient;
+import net.rptools.maptool.client.ServerCommandClientImpl;
+import net.rptools.maptool.model.InitiativeList;
+import net.rptools.maptool.model.TextMessage;
 import net.rptools.maptool.model.gamedata.proto.GameDataValueDto;
 import net.rptools.maptool.model.player.LocalPlayer;
 import net.rptools.maptool.server.ServerCommand;
 
-/** Synthetic session with no socket or transmitting server-command delegate. */
-final class NativeFixtureClient extends MapToolClient implements NativeRehearsalClient {
+/** Rehearsal session with no socket or transmitting server-command delegate. */
+sealed class NativeFixtureClient extends MapToolClient implements NativeRehearsalClient
+        permits NativeFixtureClient.Pursuit {
     record Attempt(String operation, List<Object> arguments) {}
 
     /** Opt-in effect contract for a socket-free, disposable ordinary initialization. */
@@ -24,6 +28,37 @@ final class NativeFixtureClient extends MapToolClient implements NativeRehearsal
         void acceptWrite(String type, String namespace, GameDataValueDto value);
         void afterWrite();
         void withholdFunction(String name, List<Object> args, boolean deferred, Collection<String> targets);
+    }
+
+    // Only this socket-free profile can enter a bounded token delta scope after ordinary
+    // initialization. Retain the default-deny command proxy even then. The stock sender
+    // can perform local peer execution before checking whether the connection is alive.
+    static final class Pursuit extends NativeFixtureClient implements NativeTokenDeltas.Fixture {
+        private volatile ServerCommandClientImpl sink;
+
+        Pursuit(Rehearsal rehearsal) throws java.security.GeneralSecurityException {
+            super(java.util.Objects.requireNonNull(rehearsal));
+            requireOffline();
+        }
+
+        private void requireOffline() {
+            if (!"offline".equals(System.getProperty("isolated.mode"))
+                    || !"pf2e-pursuit".equals(System.getProperty("isolated.fixture.profile"))
+                    || getState() != State.New || getConnection().isAlive() || !attempts().isEmpty())
+                throw new IllegalStateException("Offline fixture is not available");
+        }
+
+        void bind(ServerCommandClientImpl sender) {
+            requireOffline();
+            if (!EventQueue.isDispatchThread() || sink != null || sender == null)
+                throw new IllegalStateException("Invalid offline command sink");
+            sink = sender;
+        }
+
+        ServerCommandClientImpl deltaSender() {
+            requireOffline();
+            return sink;
+        }
     }
 
     private final List<Attempt> attempts;
@@ -49,6 +84,26 @@ final class NativeFixtureClient extends MapToolClient implements NativeRehearsal
         commands = (ServerCommand) Proxy.newProxyInstance(
                 ServerCommand.class.getClassLoader(), new Class<?>[]{ServerCommand.class},
                 (proxy, method, args) -> {
+                    if (this instanceof Pursuit pursuit && pursuit.sink != null) {
+                        try {
+                            var sink = pursuit.deltaSender();
+                            if (method.getName().equals("message") && args.length == 1
+                                    && args[0] instanceof TextMessage message) {
+                                sink.message(message);
+                                return null;
+                            }
+                            if (method.getName().equals("updateInitiative") && args.length == 2
+                                    && args[0] instanceof InitiativeList list && args[1] == null) {
+                                sink.updateInitiative(list, null);
+                                return null;
+                            }
+                        } catch (RuntimeException | Error rejected) {
+                            record(attempts, method.getName(), null);
+                            throw rejected;
+                        }
+                        record(attempts, method.getName(), null);
+                        throw new IllegalStateException("Unexpected offline callback command");
+                    }
                     if (rehearsal != null && method.getName().equals("updateData")
                             && args != null && args.length == 3 && args[0] instanceof String type
                             && args[1] instanceof String namespace && args[2] instanceof GameDataValueDto value) {
@@ -73,6 +128,11 @@ final class NativeFixtureClient extends MapToolClient implements NativeRehearsal
 
     List<Attempt> attempts() {
         return List.copyOf(attempts);
+    }
+
+    void rejectDispatch() {
+        record(attempts, "dispatch", null);
+        throw new IllegalStateException("Peer or deferred execution outside initialization");
     }
 
     @Override public Rehearsal rehearsal() { return rehearsal; }

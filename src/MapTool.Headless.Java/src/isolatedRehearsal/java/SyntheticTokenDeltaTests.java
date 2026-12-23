@@ -7,6 +7,7 @@ import java.awt.GraphicsEnvironment;
 import java.awt.Window;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 import net.rptools.clientserver.ActivityListener;
 import net.rptools.clientserver.simple.DisconnectHandler;
@@ -114,6 +115,7 @@ public final class SyntheticTokenDeltaTests {
                         "Active campaign preserved");
 
                 guardedDeltas(active, encoder, activeSink, token);
+                orderedDeltas(active, encoder, activeSink);
                 check(active.getState() == MapToolClient.State.New && encoder.getState() == MapToolClient.State.New
                         && !active.getConnection().isAlive() && !encoder.getConnection().isAlive()
                         && MapTool.getServer() == null && MapTool.getFrame() == null && Window.getWindows().length == 0,
@@ -314,6 +316,232 @@ public final class SyntheticTokenDeltaTests {
 
     private static void scope(MapToolClient client, Zone zone, Token token, String value, Runnable callback) {
         NativeTokenDeltas.run(client, zone, token, Token.Update.setProperty, PROPERTY, value, callback);
+    }
+
+    private static void orderedDeltas(DisposableClient active, DisposableClient encoder, CaptureConnection sink) {
+        var campaign = new Campaign();
+        var current = zone("Synthetic encounter");
+        var otherMap = zone("Synthetic master map");
+        var thirdMap = zone("Synthetic copy map");
+        var actor = token("Synthetic actor");
+        var master = token("Synthetic master");
+        var copy = token("Synthetic copy");
+        var decoy = token("Synthetic unaffected actor");
+        actor.setProperty(PROPERTY, "0");
+        copy.setState(STATE, true);
+        current.putToken(actor);
+        otherMap.putToken(master);
+        thirdMap.putToken(copy);
+        thirdMap.putToken(decoy);
+        campaign.putZone(current);
+        campaign.putZone(otherMap);
+        campaign.putZone(thirdMap);
+        active.setCampaign(campaign);
+        StageOne.campaignReceived();
+        NativeAdapter.selection.reconcile(active);
+        NativeContext.switchMap(current);
+        var actorChanges = new ChangeCapture(current, actor);
+        var masterChanges = new ChangeCapture(otherMap, master);
+        var copyChanges = new ChangeCapture(thirdMap, copy);
+        var decoyChanges = new ChangeCapture(thirdMap, decoy);
+        var bus = new MapToolEventBus().getMainEventBus();
+        bus.register(actorChanges);
+        bus.register(masterChanges);
+        bus.register(copyChanges);
+        bus.register(decoyChanges);
+        active.captureConnected = true;
+        try {
+            var api = new JSAPIToken(actor);
+            var masterApi = new JSAPIToken(master);
+            var copyApi = new JSAPIToken(copy);
+            var before = List.of(current.toDto(), otherMap.toDto(), thirdMap.toDto());
+            var actorBefore = actor.toDto();
+            var masterBefore = master.toDto();
+            var copyBefore = copy.toDto();
+            var decoyBefore = decoy.toDto();
+            var steps = List.of(
+                    effect(current, actor, Token.Update.setProperty, PROPERTY, "3"),
+                    effect(current, actor, Token.Update.setState, STATE, true),
+                    effect(otherMap, master, Token.Update.setProperty, PROPERTY, "3"),
+                    effect(thirdMap, copy, Token.Update.setState, STATE, false));
+            int previous = sink.attempts;
+
+            // Reject a bad future target/value before the first effect, even if the
+            // first effect itself was valid. Property aliases are native duplicates.
+            denied(() -> NativeTokenDeltas.run(active, List.of(steps.getFirst(),
+                    new NativeTokenDeltas.Effect(otherMap, master, Token.Update.setProperty, PROPERTY,
+                            "stale", "3")), () -> api.setProperty(PROPERTY, "3")));
+            denied(() -> NativeTokenDeltas.run(active, List.of(steps.getFirst(),
+                    effect(thirdMap, Token.fromDto(copyBefore), Token.Update.setState, STATE, false)),
+                    () -> api.setProperty(PROPERTY, "3")));
+            denied(() -> NativeTokenDeltas.run(active, List.of(steps.getFirst(), steps.getFirst()),
+                    () -> api.setProperty(PROPERTY, "3")));
+            denied(() -> NativeTokenDeltas.run(active, List.of(steps.getFirst(),
+                    effect(current, actor, Token.Update.setProperty, PROPERTY.toUpperCase(Locale.ROOT), "3")),
+                    () -> api.setProperty(PROPERTY, "3")));
+            denied(() -> NativeTokenDeltas.run(encoder, steps, () -> api.setProperty(PROPERTY, "3")));
+            denied(() -> NativeTokenDeltas.run(active, steps, () -> {
+                denied(() -> masterApi.setProperty(PROPERTY, "3"));
+                denied(() -> api.setProperty(PROPERTY, "3"));
+            }));
+            denied(() -> NativeTokenDeltas.run(active, steps, () -> {
+                denied(() -> api.setProperty(PROPERTY, "unexpected"));
+                denied(() -> api.setProperty(PROPERTY, "3"));
+            }));
+            denied(() -> NativeTokenDeltas.run(active, steps, () -> {}));
+            var cancelled = new NativeTokenDeltas.Evidence();
+            cancelled.cancel();
+            denied(() -> NativeTokenDeltas.run(active, steps, cancelled, () -> api.setProperty(PROPERTY, "3")));
+            check(cancelled.progress().equals(new NativeTokenDeltas.Progress(4, 0, 0, 0, 0, 0, true, true)),
+                    "Pre-dispatch cancellation captured");
+            check(sink.attempts == previous && before.equals(List.of(current.toDto(), otherMap.toDto(), thirdMap.toDto())),
+                    "Invalid ordered approvals preserve complete map DTOs");
+            check(actorChanges.count == 0 && masterChanges.count == 0
+                            && copyChanges.count == 0 && decoyChanges.count == 0,
+                    "No native model effect when an ordered approval is rejected before dispatch");
+
+            // One bounded series spans two fields on one token and two other maps.
+            // Capture and compare all exact native frames in order.
+            var evidence = new NativeTokenDeltas.Evidence();
+            NativeTokenDeltas.run(active, steps, evidence, () -> {
+                captureStep(sink, steps.get(0), false, () -> api.setProperty(PROPERTY, 3),
+                        () -> check(evidence.progress().equals(new NativeTokenDeltas.Progress(4, 1, 1, 1, 0, 0, false, false)),
+                                "Local typed effect verified before transport returns"));
+                captureStep(sink, steps.get(1), false, () -> api.setState(STATE, true), null);
+                captureStep(sink, steps.get(2), false, () -> masterApi.setProperty(PROPERTY, "3"), null);
+                captureStep(sink, steps.get(3), false, () -> copyApi.setState(STATE, false), null);
+                NativeTokenDeltas.requireCompleted();
+            });
+            check(evidence.progress().equals(new NativeTokenDeltas.Progress(4, 4, 4, 4, 4, 4, false, false))
+                            && sink.attempts == previous + 4
+                            && actorChanges.count == 2 && masterChanges.count == 1
+                            && copyChanges.count == 1 && decoyChanges.count == 0,
+                    "All exact deltas completed locally in order");
+            denied(() -> NativeTokenDeltas.run(active, steps, evidence, () -> {}));
+            check(actor.toDto().equals(actorBefore.toBuilder().putProperties(PROPERTY, "3")
+                            .putState(STATE, TokenDto.State.newBuilder().setBoolValue(true).build()).build())
+                            && master.toDto().equals(masterBefore.toBuilder().putProperties(PROPERTY, "3").build())
+                            && copy.toDto().equals(copyBefore.toBuilder().removeState(STATE).build())
+                            && decoy.toDto().equals(decoyBefore) && NativeContext.currentZone() == current,
+                    "Native typed effects preserve unrelated fields, decoy and selection");
+
+            // A changed spelling of an existing property retains native
+            // case-insensitive lookup and follows native map serialization.
+            var upper = PROPERTY.toUpperCase(Locale.ROOT);
+            var alias = effect(otherMap, master, Token.Update.setProperty, upper, "alias");
+            NativeTokenDeltas.run(active, List.of(alias),
+                    () -> captureStep(sink, alias, false, () -> masterApi.setProperty(upper, "alias"), null));
+            check("alias".equals(master.getProperty(PROPERTY)), "Native property alias applied");
+
+            // A caught failure after the second send's entry retires the entire
+            // series. The first local completion and second attempted send are
+            // distinguishable. The third write can never be retried in this scope.
+            var partial = List.of(
+                    effect(current, actor, Token.Update.setProperty, PROPERTY, "4"),
+                    effect(otherMap, master, Token.Update.setProperty, PROPERTY, "4"),
+                    effect(thirdMap, copy, Token.Update.setState, STATE, true));
+            var partialEvidence = new NativeTokenDeltas.Evidence();
+            previous = sink.attempts;
+            denied(() -> NativeTokenDeltas.run(active, partial, partialEvidence, () -> {
+                captureStep(sink, partial.get(0), false, () -> api.setProperty(PROPERTY, "4"), null);
+                captureStep(sink, partial.get(1), true, () -> denied(() -> masterApi.setProperty(PROPERTY, "4")), null);
+                denied(() -> masterApi.setProperty(PROPERTY, "4"));
+                denied(() -> copyApi.setState(STATE, true));
+                denied(NativeTokenDeltas::requireCompleted);
+            }));
+            check(partialEvidence.progress().equals(new NativeTokenDeltas.Progress(3, 2, 2, 2, 1, 1, true, false))
+                            && sink.attempts == previous + 2
+                            && "4".equals(actor.getProperty(PROPERTY)) && "4".equals(master.getProperty(PROPERTY))
+                            && copy.getState(STATE) == null,
+                    "Partial send preserves first and uncertain local effects without sending any later effect");
+
+            // Cancellation before completion does not imply the attempted send was
+            // reversed. The remaining scope cannot run when cancellation is caught.
+            var cancelSteps = List.of(
+                    effect(current, actor, Token.Update.setProperty, PROPERTY, "5"),
+                    effect(thirdMap, copy, Token.Update.setState, STATE, true));
+            var cancelDuringSend = new NativeTokenDeltas.Evidence();
+            previous = sink.attempts;
+            denied(() -> NativeTokenDeltas.run(active, cancelSteps, cancelDuringSend, () -> {
+                captureStep(sink, cancelSteps.getFirst(), false, () -> denied(() -> api.setProperty(PROPERTY, "5")),
+                        cancelDuringSend::cancel);
+                denied(() -> copyApi.setState(STATE, true));
+            }));
+            check(cancelDuringSend.progress().equals(new NativeTokenDeltas.Progress(2, 1, 1, 1, 1, 0, true, true))
+                            && sink.attempts == previous + 1
+                            && "5".equals(actor.getProperty(PROPERTY)) && copy.getState(STATE) == null,
+                    "Cancellation after send entry leaves its outcome uncertain and blocks later targets");
+
+            // Check a future target's complete state after the first local send.
+            // An unrelated change on that target must stop the series, even though
+            // neither of its planned fields changed.
+            var changedSteps = List.of(
+                    effect(current, actor, Token.Update.setProperty, PROPERTY, "6"),
+                    effect(otherMap, master, Token.Update.setProperty, PROPERTY, "6"));
+            var changedEvidence = new NativeTokenDeltas.Evidence();
+            previous = sink.attempts;
+            denied(() -> NativeTokenDeltas.run(active, changedSteps, changedEvidence, () -> {
+                captureStep(sink, changedSteps.getFirst(), false, () -> denied(() -> api.setProperty(PROPERTY, "6")),
+                        () -> master.setProperty("unchanged", "concurrent"));
+                denied(() -> masterApi.setProperty(PROPERTY, "6"));
+            }));
+            check(changedEvidence.progress().equals(new NativeTokenDeltas.Progress(2, 1, 1, 1, 1, 0, true, false))
+                            && sink.attempts == previous + 1
+                            && "concurrent".equals(master.getProperty("unchanged"))
+                            && "4".equals(master.getProperty(PROPERTY)) && decoy.toDto().equals(decoyBefore),
+                    "Changed future-target DTO prevents continuation and preserves observed state");
+
+            var missingSteps = List.of(
+                    effect(current, actor, Token.Update.setProperty, PROPERTY, "7"),
+                    effect(thirdMap, copy, Token.Update.setState, STATE, true));
+            var missing = new NativeTokenDeltas.Evidence();
+            previous = sink.attempts;
+            denied(() -> NativeTokenDeltas.run(active, missingSteps, missing,
+                    () -> captureStep(sink, missingSteps.getFirst(), false, () -> api.setProperty(PROPERTY, "7"), null)));
+            check(missing.progress().equals(new NativeTokenDeltas.Progress(2, 1, 1, 1, 1, 1, true, false))
+                            && sink.attempts == previous + 1 && copy.getState(STATE) == null,
+                    "Normal callback return with missing suffix cannot complete its approval");
+
+            // The future token's original object attachment is required, even if
+            // a replacement has the same GUID and planned state value.
+            var replacedSteps = List.of(
+                    effect(current, actor, Token.Update.setProperty, PROPERTY, "8"),
+                    effect(thirdMap, copy, Token.Update.setState, STATE, true));
+            var replacedEvidence = new NativeTokenDeltas.Evidence();
+            var replacement = Token.fromDto(copy.toDto());
+            check(replacement.getId().equals(copy.getId()) && replacement.getState(STATE) == null,
+                    "Replacement has the approved target's GUID and prior state");
+            previous = sink.attempts;
+            denied(() -> NativeTokenDeltas.run(active, replacedSteps, replacedEvidence, () -> {
+                captureStep(sink, replacedSteps.getFirst(), false, () -> denied(() -> api.setProperty(PROPERTY, "8")),
+                        () -> {
+                            thirdMap.removeToken(copy.getId());
+                            thirdMap.putToken(replacement);
+                        });
+                denied(() -> new JSAPIToken(replacement).setState(STATE, true));
+            }));
+            check(replacedEvidence.progress().equals(new NativeTokenDeltas.Progress(2, 1, 1, 1, 1, 0, true, false))
+                            && sink.attempts == previous + 1 && replacement.getState(STATE) == null,
+                    "Stale future object attachment prevents continuation after partial delivery");
+        } finally {
+            active.captureConnected = false;
+            bus.unregister(actorChanges);
+            bus.unregister(masterChanges);
+            bus.unregister(copyChanges);
+            bus.unregister(decoyChanges);
+        }
+    }
+
+    private static NativeTokenDeltas.Effect effect(Zone zone, Token token, Token.Update update,
+                                                   String name, Object expected) {
+        Object prior = update == Token.Update.setProperty ? token.getProperty(name) : token.getState(name);
+        return new NativeTokenDeltas.Effect(zone, token, update, name, prior, expected);
+    }
+
+    private static void captureStep(CaptureConnection sink, NativeTokenDeltas.Effect effect, boolean fail,
+                                    Runnable operation, Runnable onSend) {
+        var value = effect.expected() instanceof String text ? string(text) : bool((Boolean) effect.expected());
+        capture(sink, effect.zone(), effect.token(), effect.update(), effect.name(), value, fail, operation, onSend);
     }
 
     private static void offThread(Runnable operation) {
