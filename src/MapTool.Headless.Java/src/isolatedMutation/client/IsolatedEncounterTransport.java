@@ -10,14 +10,14 @@ import net.rptools.maptool.server.proto.*;
 /** Independent client-side restriction for the isolated encounter and callback fixtures.
  * The supervisor separately grants the exact host-side writes before each MCP call. */
 sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
-        permits IsolatedGameplayTransport, IsolatedChaseTransport {
+        permits IsolatedGameplayTransport, IsolatedChaseTransport, IsolatedFrameworkPursuitTransport {
     private final IsolatedEncounterClient.Report report;
     private final int operationCount;
     private final ZoneDto[] expected;
     private final Message[] envelopes;
     private int initiativeBroadcasts;
     private int observedFrame;
-    private volatile int reads, completedOperations, initiativeWrites, movementWrites;
+    private volatile int reads, completedOperations, initiativeWrites, movementWrites, deltaWrites;
 
     IsolatedEncounterTransport(Connection delegate, String username, IsolatedEncounterClient.Report report) {
         this(delegate, username, report, EncounterFixture.OPERATION_COUNT, EncounterFixture.OPERATION_COUNT);
@@ -36,8 +36,9 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
     int operationCount() { return operationCount; }
     int initiativeWrites() { return initiativeWrites; }
     int movementWrites() { return movementWrites; }
+    int deltaWrites() { return deltaWrites; }
     int reads() { return reads; }
-    int wireWrites() { return initiativeWrites + movementWrites; }
+    int wireWrites() { return initiativeWrites + movementWrites + deltaWrites; }
     int verified() { return framesAfterStep(completedOperations); }
 
     synchronized ZoneDto finalZone() {
@@ -87,6 +88,7 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
             // Count possible dispatch even if the transport subsequently throws.
             if (message.hasUpdateInitiativeMsg()) initiativeWrites++;
             else if (message.hasPutTokenMsg()) movementWrites++;
+            else if (message.hasUpdateTokenPropertyMsg()) deltaWrites++;
             else throw reject("outbound-write");
         }
     }

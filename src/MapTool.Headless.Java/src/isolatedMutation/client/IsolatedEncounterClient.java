@@ -41,14 +41,18 @@ public final class IsolatedEncounterClient {
     }
 
     static void run(String[] args, boolean gameplay) {
-        run(args, gameplay, false);
+        run(args, gameplay, false, false);
     }
 
     static void runChase(String[] args) {
-        run(args, false, true);
+        run(args, false, true, false);
     }
 
-    private static void run(String[] args, boolean gameplay, boolean chase) {
+    static void runFrameworkPursuit(String[] args) {
+        run(args, false, false, true);
+    }
+
+    private static void run(String[] args, boolean gameplay, boolean chase, boolean framework) {
         int port;
         boolean writer;
         Report report;
@@ -92,13 +96,13 @@ public final class IsolatedEncounterClient {
             if (writer) {
                 // Only the isolated supervisor supplies this distinct synthetic child secret.
                 var player = player(username, System.getenv("MAPTOOL_ISOLATED_WRITER_SECRET"));
-                createTransport(username, port, report, gameplay, chase);
+                createTransport(username, port, report, gameplay, chase, framework);
                 System.setOut(protocolOut); // NativeAdapter.launch takes ownership of this stream.
-                runWriter(port, player, report, gameplay);
+                runWriter(port, player, report, gameplay, framework);
             } else {
                 try (var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
                     var player = player(username, input.readLine());
-                    createTransport(username, port, report, gameplay, chase);
+                    createTransport(username, port, report, gameplay, chase, framework);
                     runObserver(new MapToolClient(player, transport), report, input);
                 }
             }
@@ -117,22 +121,25 @@ public final class IsolatedEncounterClient {
     }
 
     private static void createTransport(String username, int port, Report report, boolean gameplay,
-                                        boolean chase) throws Exception {
+                                        boolean chase, boolean framework) throws Exception {
         var connection = ConnectionFactory.getInstance().createConnection(username,
                 new RemoteServerConfig.Socket("127.0.0.1", port));
-        transport = gameplay ? new IsolatedGameplayTransport(connection, username, report)
+        transport = framework ? new IsolatedFrameworkPursuitTransport(connection, username, report)
+                : gameplay ? new IsolatedGameplayTransport(connection, username, report)
                 : chase ? new IsolatedChaseTransport(connection, username, report)
                 : new IsolatedEncounterTransport(connection, username, report);
     }
 
-    private static void runWriter(int port, LocalPlayer player, Report report, boolean gameplay) throws Exception {
+    private static void runWriter(int port, LocalPlayer player, Report report, boolean gameplay,
+                                  boolean framework) throws Exception {
         System.setProperty("maptool.mcpObserver", "true");
         var config = new Configuration("127.0.0.1", port, IsolatedEncounterTransport.WRITER, 45, 30,
-                gameplay ? null : VanillaFixture.CAMPAIGN_ID + ":" + VanillaFixture.MAP_ID);
+                gameplay || framework ? null : VanillaFixture.CAMPAIGN_ID + ":" + VanillaFixture.MAP_ID);
         stage = "adapter";
         int exit;
         try {
-            exit = gameplay ? IsolatedGameplayIpc.launch(config, player, transport)
+            exit = framework ? IsolatedFrameworkPursuitIpc.launch(config, player, transport)
+                    : gameplay ? IsolatedGameplayIpc.launch(config, player, transport)
                     : NativeAdapter.launch(config, player, transport);
         } finally {
             // NativeAdapter performs the real session cleanup. Independently wait for its
@@ -339,6 +346,8 @@ public final class IsolatedEncounterClient {
             result.addProperty("username", writer ? IsolatedEncounterTransport.WRITER : IsolatedEncounterTransport.OBSERVER);
             result.addProperty("initiativeWrites", transport == null ? 0 : transport.initiativeWrites());
             result.addProperty("movementWrites", transport == null ? 0 : transport.movementWrites());
+            if (transport instanceof IsolatedFrameworkPursuitTransport)
+                result.addProperty("deltaWrites", transport.deltaWrites());
             result.addProperty("wireWrites", transport == null ? 0 : transport.wireWrites());
             result.addProperty("getZoneCount", transport == null ? 0 : transport.reads());
             return result;

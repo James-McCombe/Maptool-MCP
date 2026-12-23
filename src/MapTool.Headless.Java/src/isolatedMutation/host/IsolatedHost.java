@@ -30,6 +30,7 @@ import net.rptools.maptool.client.walker.WalkerMetric;
 import net.rptools.maptool.headless.ChaseFixture;
 import net.rptools.maptool.headless.DatastoreFixture;
 import net.rptools.maptool.headless.EncounterFixture;
+import net.rptools.maptool.headless.FrameworkPursuitFixture;
 import net.rptools.maptool.headless.GameplayFixture;
 import net.rptools.maptool.headless.IsolatedNetworkGuard;
 import net.rptools.maptool.headless.IsolatedPreferencesFactory;
@@ -88,7 +89,7 @@ public final class IsolatedHost {
     private static volatile String modelCheck;
     private static Path report;
     private static boolean reportCreated;
-    private static boolean encounter, chase, gameplay, datastore, ordinary;
+    private static boolean encounter, chase, gameplay, datastore, ordinary, framework;
     private static String gmPassword, playerPassword;
     private static CampaignDto campaignBaseline;
     private static ZoneDto originalZone, finalZone, desktopBaseline;
@@ -103,11 +104,12 @@ public final class IsolatedHost {
     public static void main(String[] args) {
         try {
             if (args.length != 1 && !(args.length == 2
-                    && List.of("encounter", "chase", "gameplay", "datastore", "ordinary").contains(args[1]))) {
+                    && List.of("encounter", "chase", "gameplay", "datastore", "ordinary", "framework").contains(args[1]))) {
                 throw new IllegalArgumentException("Invalid host arguments");
             }
             encounter = args.length == 2 && "encounter".equals(args[1]);
-            chase = args.length == 2 && "chase".equals(args[1]);
+            framework = args.length == 2 && "framework".equals(args[1]);
+            chase = framework || (args.length == 2 && "chase".equals(args[1]));
             gameplay = args.length == 2 && "gameplay".equals(args[1]);
             ordinary = args.length == 2 && "ordinary".equals(args[1]);
             datastore = ordinary || (args.length == 2 && "datastore".equals(args[1]));
@@ -188,10 +190,12 @@ public final class IsolatedHost {
                 var frames = new ArrayList<Message>();
                 zones.add(originalZone);
                 for (int step = 1; step <= operationCount(); step++) {
-                    zones.add(chase ? ChaseFixture.expectedZone(originalZone, step)
+                    zones.add(framework ? FrameworkPursuitFixture.expectedZone(originalZone, step)
+                            : chase ? ChaseFixture.expectedZone(originalZone, step)
                             : encounter ? EncounterFixture.expectedZone(originalZone, step)
                             : GameplayFixture.expectedZone(originalZone, step));
-                    frames.add(chase ? ChaseFixture.envelope(originalZone, step)
+                    frames.add(framework ? FrameworkPursuitFixture.envelope(originalZone, step)
+                            : chase ? ChaseFixture.envelope(originalZone, step)
                             : encounter ? EncounterFixture.envelope(originalZone, step)
                             : GameplayFixture.envelope(originalZone, step));
                 }
@@ -210,7 +214,7 @@ public final class IsolatedHost {
             readFrame = Message.newBuilder().setGetZoneMsg(GetZoneMsg.newBuilder()
                     .setZoneGuid(VanillaFixture.MAP_ID)).build();
             campaignBaseline = source;
-            if (gameplay || datastore) {
+            if (gameplay || datastore || framework) {
                 stage = "synthetic-desktop-baseline";
                 desktopBaseline = expectedDesktopBaseline();
                 VanillaFixture.assertZone(desktopBaseline, edt(() -> VanillaFixture.zone(MapTool.getCampaign())));
@@ -433,7 +437,7 @@ public final class IsolatedHost {
             require("ADMIT_WRITER".equals(input.readLine()) && ready && !armed, "Unexpected writer admission request");
             arm(originalZone);
             for (int step = 1; step <= approvalCount(); step++) {
-                int lastFrame = gameplay ? step + 1 : step;
+                int lastFrame = framesAfterStep(step);
                 String name = operationName(step);
                 require(name.toUpperCase(java.util.Locale.ROOT).equals(input.readLine()) && activeWriter(),
                         "Unexpected operation authorization");
@@ -486,7 +490,7 @@ public final class IsolatedHost {
 
     private static void verifyOperation(int step, int lastFrame, String name) throws Exception {
         stage = name;
-        int before = gameplay && step == 1 ? 0 : lastFrame - 1;
+        int before = framesAfterStep(step - 1);
         settle(expectedZones.get(before), true, before);
         require(armedOperation == 0 && verifiedOperations == before, "Unexpected operation stage");
         armedOperation = lastFrame;
@@ -562,23 +566,36 @@ public final class IsolatedHost {
     private static int operationCount() {
         if (gameplay) return 5;
         if (datastore) return 1;
+        if (framework) return FrameworkPursuitFixture.FRAME_COUNT;
         if (chase) return ChaseFixture.OPERATION_COUNT;
         return encounter ? EncounterFixture.OPERATION_COUNT : 2;
     }
 
     private static int approvalCount() {
-        return gameplay ? 4 : operationCount();
+        return framework ? FrameworkPursuitFixture.OPERATION_COUNT : gameplay ? 4 : operationCount();
+    }
+
+    private static int framesAfterStep(int step) {
+        if (framework) return FrameworkPursuitFixture.framesAfterStep(step);
+        return gameplay && step > 0 ? step + 1 : step;
     }
 
     private static String operationName(int step) {
         if (gameplay) return List.of("move", "reset", "prefix", "next").get(step - 1);
         if (datastore) return "data";
-        return expectedFrames.get(step - 1).hasPutTokenMsg() ? "move" : "next";
+        return expectedFrames.get(framesAfterStep(step - 1)).hasPutTokenMsg() ? "move" : "next";
     }
 
     private static void writeCounts(JsonObject event) {
         int accepted = acceptedWrites.get();
-        if (gameplay || datastore) {
+        if (framework) {
+            event.addProperty("nextCount", accepted / 3);
+            event.addProperty("moveCount", (accepted + 2) / 3);
+            event.addProperty("deltaCount", (accepted + 1) / 3);
+            event.addProperty("wireWrites", accepted);
+            event.addProperty("desktopWrites", desktopWrites.get());
+            event.addProperty("verifiedWrites", verifiedOperations);
+        } else if (gameplay || datastore) {
             event.addProperty("nextCount", gameplay && accepted == 5 ? 1 : 0);
             event.addProperty("moveCount", gameplay ? Math.min(accepted, 4) : 0);
             event.addProperty("dataCount", datastore ? accepted : 0);
@@ -612,7 +629,7 @@ public final class IsolatedHost {
                 var campaign = MapTool.getServer().getCampaign().toDto();
                 modelCheck = "server-campaign";
                 assertCampaign(campaign, expected);
-                if (gameplay || datastore) {
+                if (gameplay || datastore || framework) {
                     modelCheck = "desktop-campaign";
                     assertDesktop(expected, writes);
                 }
@@ -624,11 +641,13 @@ public final class IsolatedHost {
     }
 
     private static void assertDesktop(ZoneDto serverExpected, int writes) {
-        assertCampaign(MapTool.getCampaign().toDto(), expectedDesktopZone(serverExpected, desktopBaseline, writes, datastore));
+        var expected = framework ? expectedFrameworkDesktopZone(serverExpected, desktopBaseline, writes)
+                : expectedDesktopZone(serverExpected, desktopBaseline, writes, datastore);
+        assertCampaign(MapTool.getCampaign().toDto(), expected);
     }
 
     private static ZoneDto expectedDesktopBaseline() {
-        var source = VanillaFixture.initialZone();
+        var source = framework ? ChaseFixture.initialZone() : VanillaFixture.initialZone();
         var baseline = source.toBuilder();
         // Pinned Zone(Zone, true) calls getExposedAreaMetaData on the original
         // for each token before copying it. The getter creates empty history in
@@ -652,6 +671,23 @@ public final class IsolatedHost {
             var token = expected.getTokens(i);
             if (datastore || writes == 0 || !VanillaFixture.FIRST_ID.equals(token.getId())) {
                 expected.setTokens(i, token.toBuilder().setExposedAreaGuid(
+                        VanillaFixture.token(desktopBaseline, token.getId()).getExposedAreaGuid()));
+            }
+        }
+        return expected.build();
+    }
+
+    private static ZoneDto expectedFrameworkDesktopZone(ZoneDto serverExpected, ZoneDto desktopBaseline, int writes) {
+        // Each complete PutToken adopts the wire's exposure GUID, while a narrow delta
+        // leaves exposure metadata intact. The desktop's separate exposure-history map
+        // retains its original keys, including actors that have since moved.
+        var expected = serverExpected.toBuilder().clearExposedAreaMeta()
+                .putAllExposedAreaMeta(desktopBaseline.getExposedAreaMetaMap());
+        int moved = Math.min(ChaseFixture.ACTOR_IDS.size(), (writes + 2) / 3);
+        for (int index = 0; index < expected.getTokensCount(); index++) {
+            var token = expected.getTokens(index);
+            if (ChaseFixture.ACTOR_IDS.indexOf(token.getId()) >= moved) {
+                expected.setTokens(index, token.toBuilder().setExposedAreaGuid(
                         VanillaFixture.token(desktopBaseline, token.getId()).getExposedAreaGuid()));
             }
         }
@@ -821,6 +857,7 @@ public final class IsolatedHost {
             require(!matches(read, readWrongMap.toByteArray(), readWrongMap), "Wrong read target accepted");
             encounterPolicyTests();
             chasePolicyTests();
+            frameworkPolicyTests();
             gameplayPolicyTests();
             datastorePolicyTests();
             desktopBaselineTests();
@@ -1003,6 +1040,68 @@ public final class IsolatedHost {
                 var wrong = frame.toBuilder().setPutTokenMsg(move.toBuilder().setToken(alteredToken)).build();
                 require(!permittedArmedWrite(0, 10, 11, 10, frames, wrong.toByteArray(), wrong),
                         "Changed chase movement frame accepted");
+            }
+        }
+
+        private static void frameworkPolicyTests() {
+            var baseline = ChaseFixture.initialZone();
+            var frames = new ArrayList<Message>();
+            for (int frame = 1; frame <= FrameworkPursuitFixture.FRAME_COUNT; frame++) {
+                frames.add(FrameworkPursuitFixture.envelope(baseline, frame));
+            }
+            int before = 0;
+            for (int step = 1; step <= FrameworkPursuitFixture.OPERATION_COUNT; step++) {
+                int last = FrameworkPursuitFixture.framesAfterStep(step);
+                require(last - before == (step % 2 == 1 ? 1 : 2), "Unexpected framework group size");
+                for (int sent = before; sent < last; sent++) {
+                    var correct = frames.get(sent);
+                    require(permittedArmedWrite(0, before, last, sent, frames, correct.toByteArray(), correct),
+                            "Authorized framework pursuit frame rejected");
+                    require(!permittedArmedWrite(1, before, last, sent, frames, correct.toByteArray(), correct),
+                            "Framework pursuit observer write accepted");
+                    require(!permittedArmedWrite(0, before, 0, sent, frames, correct.toByteArray(), correct),
+                            "Unarmed framework pursuit write accepted");
+                    for (int other = 0; other < frames.size(); other++) {
+                        if (other == sent) continue;
+                        var wrong = frames.get(other);
+                        require(!permittedArmedWrite(0, before, last, sent, frames, wrong.toByteArray(), wrong),
+                                "Out-of-order framework pursuit write accepted");
+                        require(!permittedArmedWrite(0, before, last, sent, frames, wrong.toByteArray(), correct),
+                                "Wrong framework pursuit frame bytes accepted");
+                    }
+                }
+                if (last < frames.size()) {
+                    var next = frames.get(last);
+                    require(!permittedArmedWrite(0, before, last, last, frames, next.toByteArray(), next),
+                            "Framework pursuit frame beyond current approval accepted");
+                }
+                before = last;
+            }
+            // Construct a distinct hosted exposure GUID for each actor and compare
+            // the desktop oracle throughout both rounds, including delta-only prefixes.
+            var desktop = baseline.toBuilder();
+            var hosted = baseline.toBuilder();
+            for (int i = 0; i < baseline.getTokensCount(); i++) {
+                var token = baseline.getTokens(i);
+                desktop.putExposedAreaMeta(token.getExposedAreaGuid(), baseline.getExposedArea());
+                hosted.setTokens(i, token.toBuilder().setExposedAreaGuid(
+                        "B000000000000000000000000000000" + i));
+            }
+            for (int writes = 0; writes <= FrameworkPursuitFixture.FRAME_COUNT; writes++) {
+                var server = FrameworkPursuitFixture.expectedZone(hosted.build(), writes);
+                var expected = expectedFrameworkDesktopZone(server, desktop.build(), writes);
+                require(expected.getExposedAreaMetaMap().equals(desktop.getExposedAreaMetaMap()),
+                        "Unexpected framework desktop exposure history change");
+                var normalized = expected.toBuilder().clearExposedAreaMeta();
+                for (int actor = 0; actor < expected.getTokensCount(); actor++) {
+                    var token = expected.getTokens(actor);
+                    var hostToken = VanillaFixture.token(server, token.getId());
+                    require(token.getExposedAreaGuid().equals((writes + 2) / 3 > actor
+                                    ? hostToken.getExposedAreaGuid() : desktop.getTokens(actor).getExposedAreaGuid()),
+                            "Unexpected framework desktop exposure identity");
+                    normalized.setTokens(actor, token.toBuilder().setExposedAreaGuid(hostToken.getExposedAreaGuid()));
+                }
+                VanillaFixture.assertZone(server, normalized.build());
             }
         }
     }

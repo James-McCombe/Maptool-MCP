@@ -12,7 +12,7 @@ namespace MapTool.IsolatedEncounter;
 internal static partial class Program
 {
     /// <summary>Policy and approval for the disposable five-actor chase only.</summary>
-    private sealed class PursuitFixture(Action<int> verifyHost)
+    private sealed class PursuitFixture(Action<int> verifyHost, bool framework = false)
     {
         private const int Hero = 1;
         private const int Units = 5;
@@ -31,8 +31,37 @@ internal static partial class Program
         private MovementPlan? expectedMove;
 
         public int Approvals { get; private set; }
+        public bool IsFramework => framework;
         public object? LastMovement { get; private set; }
-        public NativeMutationOptions Options => new(CampaignId, MapId, RequestAsync);
+        public JsonElement? LastGameplay { get; private set; }
+        public NativeMutationOptions Options => framework
+            ? new(CampaignId, MapId, RequestAsync) { FixturePreview = Preview }
+            : new(CampaignId, MapId, RequestAsync);
+
+        private static JsonElement Metadata(int number)
+        {
+            bool move = number % 2 == 1;
+            int turns = number / 2;
+            string actor = Actors[turns % Actors.Length];
+            string[] effects = move ? ["putToken"] :
+                [turns <= Actors.Length ? $"setProperty:{actor}:FixtureCounter=ready" : $"setState:{actor}:FixtureAlert=true", "updateInitiative"];
+            return JsonSerializer.SerializeToElement(new
+            {
+                phase = move ? "move" : "next",
+                handler = move ? "onTokenMove" : "onInitiativeChangeRequest,onInitiativeChange",
+                effects, expectedVeto = false
+            });
+        }
+
+        private JsonElement Preview(NativeMutationProposal proposal)
+        {
+            Require(proposal.Gameplay is not null && JsonElement.DeepEquals(proposal.Gameplay.Value, Metadata(completed + 1)));
+            var gameplay = proposal.Gameplay.Value;
+            var summary = NativeMutationBridge.CreatePreview(proposal with { Gameplay = null });
+            var fields = summary.EnumerateObject().ToDictionary(field => field.Name, field => field.Value);
+            fields.Add("gameplay", gameplay);
+            return JsonSerializer.SerializeToElement(fields);
+        }
 
         private readonly record struct Cell(int X, int Y)
         {
@@ -274,10 +303,25 @@ internal static partial class Program
                 (await client.CallToolAsync("advance_initiative", wrongScope, cancellationToken: token)).IsError == true);
 
             stage = "denied_approval";
-            Expect(2, null, denied: true);
-            var denied = MapArgs();
-            denied["previewOnly"] = false;
-            await MutationAsync(client, "advance_initiative", denied, "unsent", MapId, token, execution: true);
+            if (framework)
+            {
+                var wrongPhase = MapArgs();
+                wrongPhase["previewOnly"] = false;
+                await MutationAsync(client, "advance_initiative", wrongPhase, "unsent", MapId, token, execution: true);
+                var plan = await PlanAsync(client, 0, token);
+                var destination = plan.Actual.Cells[^1];
+                var denied = MoveArgs(Actors[0], destination.X, destination.Y);
+                Expect(1, plan, denied: true);
+                denied["previewOnly"] = false;
+                await MutationAsync(client, "move_token", denied, "unsent", Actors[0], token, execution: true);
+            }
+            else
+            {
+                Expect(2, null, denied: true);
+                var denied = MapArgs();
+                denied["previewOnly"] = false;
+                await MutationAsync(client, "advance_initiative", denied, "unsent", MapId, token, execution: true);
+            }
             ConfirmFinished();
             Require(denials == 1 && Approvals == 0);
             await VerifyStateAsync(client, 0, token);
@@ -318,11 +362,17 @@ internal static partial class Program
                 Require(String(item, "name") == Names[actor] && String(item, "layer") == "TOKEN" &&
                     item.GetProperty("visible").GetBoolean() && ReadPosition(item) == new Cell(positions[actor].X * CellSize, positions[actor].Y * CellSize));
                 var args = TokenArgs(Actors[actor]);
-                args["properties"] = new[] { "fixturemarker" };
+                args["properties"] = framework ? new[] { "fixturemarker", "FixtureCounter" } : new[] { "fixturemarker" };
                 var details = await QueryAsync(client, "get_token", args, token);
                 Require(String(details, "campaignId") == CampaignId && String(details, "mapId") == MapId &&
                     String(details, "tokenId") == Actors[actor] && String(details, "name") == Names[actor] &&
                     ReadPosition(details) == ReadPosition(item) && String(details.GetProperty("properties"), "fixturemarker") == "preserve " + Names[actor]);
+                if (framework)
+                {
+                    bool hasCounter = turns >= (actor == 0 ? Actors.Length : actor);
+                    var properties = details.GetProperty("properties");
+                    Require(hasCounter ? String(properties, "FixtureCounter") == "ready" : !properties.TryGetProperty("FixtureCounter", out _));
+                }
                 var footprint = await QueryAsync(client, "get_token_footprint", TokenArgs(Actors[actor]), token);
                 var occupied = footprint.GetProperty("occupiedCells");
                 Require(String(footprint, "campaignId") == CampaignId && String(footprint, "mapId") == MapId &&
@@ -418,7 +468,9 @@ internal static partial class Program
             {
                 Require(expectedStep is >= 1 and <= Steps && !token.IsCancellationRequested &&
                     proposal.Id != Guid.Empty && proposal.SessionId != Guid.Empty && proposals.Add(proposal.Id) &&
-                    (session is null || session == proposal.SessionId) && proposal.Gameplay is null);
+                    (session is null || session == proposal.SessionId) && (framework
+                        ? proposal.Gameplay is { } gameplay && JsonElement.DeepEquals(gameplay, Metadata(expectedStep))
+                        : proposal.Gameplay is null));
                 session = proposal.SessionId;
                 var scope = proposal.Scope;
                 var policy = ServerPolicyDto.Parser.ParseFrom(scope.ServerPolicy);
@@ -438,6 +490,15 @@ internal static partial class Program
                     Require(expectedStep == completed + 1 && Approvals == completed);
                     verifyHost(expectedStep);
                     if (proposedToken is not null) priorTokens[turn % Actors.Length] = proposedToken;
+                    if (framework && proposedToken is null)
+                    {
+                        int incoming = (turn + 1) % Actors.Length;
+                        if (priorTokens[incoming] is { } prior)
+                        {
+                            if (turn < Actors.Length) prior.Properties.Add("FixtureCounter", "ready");
+                            else prior.State.Add("FixtureAlert", new TokenDto.Types.State { BoolValue = true });
+                        }
+                    }
                     Approvals++;
                 }
                 else
@@ -484,7 +545,13 @@ internal static partial class Program
                 before.X == start.X * CellSize && before.Y == start.Y * CellSize && before.IsVisible &&
                 before.Layer == "TOKEN" && before.SnapToGrid && before.SnapToScale &&
                 before.Width == CellSize && before.Height == CellSize && before.MacroProperties.Count == 0 &&
-                before.Properties.Count == 1 && before.Properties["fixturemarker"] == "preserve " + Names[actor]);
+                before.Properties["fixturemarker"] == "preserve " + Names[actor]);
+            bool counter = framework && turn >= (actor == 0 ? Actors.Length : actor);
+            bool alert = framework && turn >= Actors.Length + (actor == 0 ? Actors.Length : actor);
+            Require(before.Properties.Count == (counter ? 2 : 1) &&
+                (!counter || before.Properties["FixtureCounter"] == "ready"));
+            if (framework) Require(before.State.Count == (alert ? 1 : 0) &&
+                (!alert || before.State["FixtureAlert"].Equals(new TokenDto.Types.State { BoolValue = true })));
             if (priorTokens[actor] is { } previous)
                 Require(previous.Equals(before));
             else
@@ -514,6 +581,14 @@ internal static partial class Program
             expected.Current = (current + 1) % Actors.Length;
             if (expected.Current == 0) expected.Round++;
             Require(expected.Equals(after));
+        }
+
+        private void VerifyGameplaySummary(JsonElement data, int number)
+        {
+            if (!framework) return;
+            var gameplay = data.GetProperty("summary").GetProperty("gameplay");
+            Require(JsonElement.DeepEquals(gameplay, Metadata(number)));
+            LastGameplay = gameplay;
         }
 
         private static void VerifyMoveSummary(JsonElement data, MovementPlan plan)
@@ -552,6 +627,7 @@ internal static partial class Program
         {
             Require(number == completed + 1);
             LastMovement = null;
+            LastGameplay = null;
             int turn = (number - 1) / 2;
             stage = "before_step";
             await VerifyStateAsync(client, completed, token);
@@ -562,11 +638,15 @@ internal static partial class Program
                 var endpoint = plan.Actual.Cells[^1];
                 var args = MoveArgs(Actors[plan.Actor], endpoint.X, endpoint.Y);
                 stage = "move_preview";
-                VerifyMoveSummary(await MutationAsync(client, "move_token", args, "preview", Actors[plan.Actor], token), plan);
+                var preview = await MutationAsync(client, "move_token", args, "preview", Actors[plan.Actor], token);
+                VerifyMoveSummary(preview, plan);
+                VerifyGameplaySummary(preview, number);
                 stage = "move_approval";
                 Expect(number, plan);
                 args["previewOnly"] = false;
-                VerifyMoveSummary(await MutationAsync(client, "move_token", args, "verified", Actors[plan.Actor], token, execution: true), plan);
+                var verified = await MutationAsync(client, "move_token", args, "verified", Actors[plan.Actor], token, execution: true);
+                VerifyMoveSummary(verified, plan);
+                VerifyGameplaySummary(verified, number);
                 positions[plan.Actor] = endpoint;
                 LastMovement = new
                 {
@@ -583,12 +663,16 @@ internal static partial class Program
             else
             {
                 stage = "next_preview";
-                VerifyNextSummary(await MutationAsync(client, "advance_initiative", MapArgs(), "preview", MapId, token), turn);
+                var preview = await MutationAsync(client, "advance_initiative", MapArgs(), "preview", MapId, token);
+                VerifyNextSummary(preview, turn);
+                VerifyGameplaySummary(preview, number);
                 stage = "next_approval";
                 Expect(number, null);
                 var args = MapArgs();
                 args["previewOnly"] = false;
-                VerifyNextSummary(await MutationAsync(client, "advance_initiative", args, "verified", MapId, token, execution: true), turn);
+                var verified = await MutationAsync(client, "advance_initiative", args, "verified", MapId, token, execution: true);
+                VerifyNextSummary(verified, turn);
+                VerifyGameplaySummary(verified, number);
             }
             ConfirmFinished();
             completed = number;

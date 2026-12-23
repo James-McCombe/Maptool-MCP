@@ -249,6 +249,7 @@ function Invoke-IsolatedMutationOfflineTest($Build, [string] $Mode, [string] $Ma
         if ($Mode -ceq 'client') {
             if ($MainClass -cnotin @('net.rptools.maptool.headless.IsolatedGameplayTransportTests',
                     'net.rptools.maptool.headless.IsolatedDatastoreTransportTests',
+                    'net.rptools.maptool.headless.IsolatedFrameworkPursuitTransportTests',
                     'net.rptools.maptool.headless.IsolatedChaseTransportTests')) {
                 throw 'Unknown offline transport test'
             }

@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package net.rptools.maptool.headless;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import java.awt.EventQueue;
+import java.awt.Window;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.function.IntSupplier;
+import net.rptools.maptool.client.MapTool;
+import net.rptools.maptool.client.MapToolClient;
+import net.rptools.maptool.client.ServerCommandClientImpl;
+import net.rptools.maptool.client.functions.TokenMoveFunctions;
+import net.rptools.maptool.client.script.javascript.JSScriptEngine;
+import net.rptools.maptool.model.*;
+import net.rptools.maptool.model.drawing.DrawableColorPaint;
+import net.rptools.maptool.model.library.LibraryManager;
+import net.rptools.maptool.server.proto.*;
+import net.rptools.maptool.util.EventMacroUtil;
+
+import static net.rptools.maptool.headless.FrameworkPursuitFixture.*;
+import static net.rptools.maptool.headless.VanillaFixture.*;
+
+/** Local-only Lib: handlers and a narrow capture of their native command sequence. */
+final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
+    private static final GUID MAP = GUID.valueOf(MAP_ID);
+    private static final String NAMESPACE = "fixture-pursuit";
+    private static final String MOVE = "onTokenMove";
+    private static final String REQUEST = "onInitiativeChangeRequest";
+    private static final String COMMIT = "onInitiativeChange";
+    private static final List<String> EVENTS = List.of(MOVE, REQUEST, COMMIT);
+
+    private static String marker(String event, String stage) {
+        String vote = event.equals(MOVE) ? " + tokens.moveCount + '|' + tokens.denyMove + '|'"
+                : event.equals(REQUEST) ? " + init.denyChange + '|'" : "";
+        return "[h:broadcast('" + event + "|" + stage + "|' + getCurrentMapName() + '|' + currentToken() + '|'"
+                + vote + " + macro.args)]";
+    }
+
+    // Script source is fixed. The native event passes the incoming ID and old round
+    // as data to the anonymous JS context. No campaign value is evaluated as code.
+    private static final Map<String, String> HANDLERS = Map.of(
+            MOVE, marker(MOVE, "entry")
+                    + "[h:assert(isFrameVisible('SyntheticPursuit') == 0,'unexpected open frame',0)]"
+                    + marker(MOVE, "exit"),
+            REQUEST, marker(REQUEST, "entry") + marker(REQUEST, "exit"),
+            COMMIT, marker(COMMIT, "entry")
+                    + "[h:prior=json.get(macro.args,'old')][h:incoming=json.get(macro.args,'new')]"
+                    + "[h:assert(getInitiativeToken() == json.get(prior,'token'),'old token',0)]"
+                    + "[h:assert(getInitiativeRound() == json.get(prior,'round'),'old round',0)]"
+                    + "[h:assert(getInitiative(getInitiativeToken()) == json.get(prior,'initiative'),'old initiative',0)]"
+                    + "[h:done=js.eval('var t=MapTool.tokens.getTokenByID(args[0]);"
+                    + " if (args[1] == 2) t.setProperty(\"FixtureCounter\",\"ready\");"
+                    + " else t.setState(\"FixtureAlert\",true); return 1;',json.get(incoming,'token'),getInitiativeRound())]"
+                    + "[h:assert(done == 1,'incomplete pursuit effect',0)]" + marker(COMMIT, "exit"));
+
+    private final MapToolClient client;
+    private final IntSupplier writes;
+    private Campaign campaign;
+    private long generation;
+    private Zone library;
+    private ZoneDto libraryState;
+    private volatile Capture active;
+    private volatile boolean failed;
+
+    FrameworkPursuitCallbacks(MapToolClient client, IntSupplier writes) {
+        super(client);
+        this.client = client;
+        this.writes = writes;
+    }
+
+    boolean installed() { return library != null; }
+
+    void install() {
+        IsolatedNetworkGuard.requireMode(client instanceof IsolatedFrameworkPursuitIpc ? "client" : "offline");
+        require(!installed() && EventQueue.isDispatchThread() && MapTool.getClient() == client
+                && client.getPlayer().isGM() && NativeAddOns.isUnchangedEmptyHandshake(), "Invalid library scope");
+        campaign = client.getCampaign();
+        generation = StageOne.campaignGeneration();
+        var lib = new Token();
+        lib.setId(GUID.valueOf("A000000000000000000000000000000D"));
+        lib.setName("Lib:" + NAMESPACE);
+        lib.setOwnedByAll(false);
+        lib.addOwner(client.getPlayer().getName());
+        for (String event : EVENTS) {
+            var button = new MacroButtonProperties(EVENTS.indexOf(event) + 1);
+            button.setLabel(event);
+            button.setCommand(HANDLERS.get(event));
+            button.setAllowPlayerEdits(false);
+            button.setTokenId(lib);
+            lib.saveMacro(button);
+        }
+        library = new Zone();
+        library.setName("Synthetic local pursuit handlers");
+        library.setGrid(new SquareGrid());
+        library.setBackgroundPaint(new DrawableColorPaint(0));
+        library.setVisible(false);
+        library.setHasFog(false);
+        library.putToken(lib);
+        libraryState = library.toDto();
+        campaign.putZone(library);
+        LibraryManager.reconcilePassiveTokens();
+        context();
+    }
+
+    void uninstall() {
+        require(EventQueue.isDispatchThread() && active == null, "Callback still active");
+        if (library != null && client.getCampaign() == campaign && campaign.getZone(library.getId()) == library) {
+            campaign.removeZone(library.getId());
+            LibraryManager.reconcilePassiveTokens();
+            NativeAdapter.selection.reconcile(client);
+        }
+        library = null;
+    }
+
+    boolean localLibrary(Zone zone) {
+        if (zone == null || zone != library) return false;
+        context();
+        return true;
+    }
+
+    private Zone context() {
+        require(!failed && EventQueue.isDispatchThread() && MapTool.getClient() == client
+                && client.getCampaign() == campaign && StageOne.campaignGeneration() == generation
+                && client.getPlayer().isGM() && MapTool.getServer() == null && MapTool.getFrame() == null
+                && Window.getWindows().length == 0 && NativeExecution.activeCallbackInitialization() == null
+                && NativeAddOns.isUnchangedEmptyHandshake(), "Lost pursuit writer context");
+        var zone = campaign.getZone(MAP);
+        require(zone != null && zone == NativeContext.currentZone() && !zone.hasFog()
+                && NativeContext.selection(zone).getSelectedTokenIds().isEmpty()
+                && campaign.getZones().size() == 2 && campaign.getZone(library.getId()) == library
+                && libraryState.equals(library.toDto()), "Changed pursuit library or selection");
+        for (String event : EVENTS) {
+            var handlers = new LibraryManager().getLegacyEventTargets(event).join();
+            require(handlers.size() == 1 && NAMESPACE.equals(handlers.getFirst().getNamespace().join()),
+                    "Changed pursuit event registry");
+        }
+        return zone;
+    }
+
+    Map<String, Object> evidence(int step) {
+        if (step % 2 == 0) return Map.of("phase", "move", "handler", MOVE,
+                "expectedVeto", false, "effects", List.of("putToken"));
+        int turn = step / 2;
+        String incoming = ChaseFixture.ACTOR_IDS.get((turn + 1) % ChaseFixture.ACTOR_IDS.size());
+        String effect = turn < ChaseFixture.ACTOR_IDS.size()
+                ? "setProperty:" + incoming + ":" + PROPERTY + "=" + VALUE
+                : "setState:" + incoming + ":" + STATE + "=true";
+        return Map.of("phase", "next", "handler", REQUEST + "," + COMMIT,
+                "expectedVeto", false, "effects", List.of(effect, "updateInitiative"));
+    }
+
+    void execute(ZoneDto baseline, int step, ZoneDto before, ZoneDto after) {
+        require(active == null && writes.getAsInt() == framesAfterStep(step), "Unexpected pursuit callback phase");
+        var zone = context();
+        assertZone(before, zone.toDto());
+        var capture = new Capture(zone, baseline, step, before, after);
+        active = capture;
+        try (var scope = new NativePresentation.Scope(null, capture.presentations, "isolated synthetic pursuit")) {
+            if (capture.move) {
+                capture.move();
+            } else {
+                var delta = capture.first.getUpdateTokenPropertyMsg();
+                var incoming = zone.getToken(GUID.valueOf(delta.getTokenGuid()));
+                boolean property = delta.getProperty() == TokenUpdateDto.setProperty;
+                NativeTokenDeltas.run(client, zone, incoming, property ? Token.Update.setProperty : Token.Update.setState,
+                        property ? PROPERTY : STATE, property ? VALUE : Boolean.TRUE, zone.getInitiativeList()::nextInitiative);
+            }
+            capture.checkMarkers(capture.markers.size());
+            require(zone == context() && writes.getAsInt() == framesAfterStep(step + 1), "Incomplete pursuit operation");
+            assertZone(after, zone.toDto());
+        } catch (RuntimeException | Error failure) {
+            failed = true;
+            throw failure;
+        } finally {
+            active = null;
+        }
+    }
+
+    private Capture current() {
+        var capture = active;
+        if (capture == null || !EventQueue.isDispatchThread() || failed) {
+            failed = true;
+            throw new IllegalStateException("Command outside pursuit callback");
+        }
+        return capture;
+    }
+
+    // Native broadcast is useful as evidence only. Never delegate a chat command.
+    @Override public void message(TextMessage message) {
+        var c = current();
+        try {
+            require(message.getChannel() == TextMessage.Channel.SAY && message.getTarget() == null
+                    && client.getPlayer().getName().equals(message.getSource()) && c.seen < c.markers.size()
+                    && c.markers.get(c.seen).equals(message.getMessage()), "Unexpected pursuit marker");
+            boolean wrote = c.move || c.seen == 3;
+            require(writes.getAsInt() == c.start + (wrote ? 1 : 0), "Pursuit marker in wrong order");
+            assertZone(wrote ? c.intermediate : c.before, c.zone.toDto());
+            c.seen++;
+        } catch (RuntimeException | Error failure) {
+            failed = true;
+            throw failure;
+        }
+    }
+
+    @Override public void updateTokenProperty(GUID map, GUID id, Token.Update update, List<TokenPropertyValueDto> values) {
+        var c = current();
+        try {
+            var delta = c.first.getUpdateTokenPropertyMsg();
+            c.checkMarkers(3);
+            require(!c.move && writes.getAsInt() == c.start && JSScriptEngine.inTrustedContext()
+                    && MAP.equals(map) && delta.getTokenGuid().equals(id.toString())
+                    && delta.getProperty().name().equals(update.name()) && delta.getValuesList().equals(values),
+                    "Unexpected pursuit delta");
+            assertZone(c.intermediate, c.zone.toDto());
+            super.updateTokenProperty(map, id, update, values);
+        } catch (RuntimeException | Error failure) {
+            failed = true;
+            throw failure;
+        }
+    }
+
+    @Override public void updateInitiative(InitiativeList list, Boolean permission) {
+        var c = current();
+        c.checkMarkers(4);
+        require(!c.move && writes.getAsInt() == c.start + 1 && list == c.zone.getInitiativeList()
+                && permission == null && list.toDto().equals(c.after.getInitiative()), "Unexpected pursuit initiative");
+        assertZone(c.after, c.zone.toDto());
+        // The native event runner can absorb a script error. A local change or
+        // even a captured first frame cannot release the second on its own.
+        NativeTokenDeltas.requireCompleted();
+        super.updateInitiative(list, null);
+    }
+
+    private final class Capture {
+        final Zone zone;
+        final ZoneDto before, intermediate, after;
+        final boolean move;
+        final int start;
+        final Message first;
+        final String path;
+        final List<String> markers;
+        final List<NativePresentation.Observation> presentations = new ArrayList<>();
+        int seen;
+
+        Capture(Zone zone, ZoneDto baseline, int step, ZoneDto before, ZoneDto after) {
+            this.zone = zone;
+            this.before = before;
+            this.after = after;
+            start = framesAfterStep(step);
+            intermediate = expectedZone(baseline, start + 1);
+            first = envelope(baseline, start + 1);
+            move = first.hasPutTokenMsg();
+            if (move) {
+                var actor = first.getPutTokenMsg().getToken();
+                var pixels = new JsonArray();
+                for (var cell : actor.getLastPath().getCellsList()) {
+                    var point = zone.getGrid().convert(new CellPoint(cell.getX(), cell.getY()));
+                    var entry = new JsonObject();
+                    entry.addProperty("x", point.x);
+                    entry.addProperty("y", point.y);
+                    pixels.add(entry);
+                }
+                path = pixels.toString();
+                String suffix = "|" + before.getName() + "|" + actor.getId() + "|1|0|" + path;
+                markers = List.of(MOVE + "|entry" + suffix, MOVE + "|exit" + suffix);
+            } else {
+                path = null;
+                var args = new JsonObject();
+                args.add("old", slot(before.getInitiative()));
+                args.add("new", slot(after.getInitiative()));
+                args.addProperty("direction", "NEXT");
+                String suffix = "|" + before.getName() + "||";
+                markers = List.of(REQUEST + "|entry" + suffix + "0|" + args,
+                        REQUEST + "|exit" + suffix + "0|" + args,
+                        COMMIT + "|entry" + suffix + args, COMMIT + "|exit" + suffix + args);
+            }
+        }
+
+        void move() {
+            var approved = first.getPutTokenMsg().getToken();
+            var actor = zone.getToken(GUID.valueOf(approved.getId()));
+            var grid = zone.getGrid();
+            var route = Path.fromDto(approved.getLastPath()).derive(grid, actor, actor);
+            actor.setLastPath(route);
+            var destination = grid.convert((CellPoint) route.getWayPointList().getLast());
+            destination.x += (int) grid.getCenterOffset().x;
+            destination.y += (int) grid.getCenterOffset().y;
+            actor.moveDragAnchorTo(zone, destination);
+            zone.putToken(actor);
+            assertZone(after, zone.toDto());
+            var actual = NativeMoveToken.envelope(MAP_ID, actor.toDto());
+            require(first.equals(actual), "Unexpected pursuit move");
+            client.getConnection().sendMessage(actual);
+            boolean veto = EventMacroUtil.pollEventHandlerForVeto(MOVE, NAMESPACE, path, actor,
+                    TokenMoveFunctions.ON_TOKEN_MOVE_DENY_VARIABLE,
+                    Map.of(TokenMoveFunctions.ON_TOKEN_MOVE_COUNT_VARIABLE, 1));
+            require(!veto, "Unexpected pursuit movement veto after publication");
+        }
+
+        void checkMarkers(int count) {
+            require(!failed && seen == count && presentations.size() == count, "Missing or extra pursuit presentation");
+            for (int i = 0; i < count; i++) {
+                var entry = presentations.get(i);
+                require(entry.kind().equals("chat") && !entry.blocksReadiness()
+                        && markers.get(i).equals(entry.details().get("message"))
+                        && client.getPlayer().getName().equals(entry.details().get("source"))
+                        && "".equals(entry.details().get("target"))
+                        && Integer.valueOf(TextMessage.Channel.SAY).equals(entry.details().get("channel")),
+                        "Pursuit presentation differs");
+            }
+        }
+    }
+
+    private static JsonObject slot(InitiativeListDto list) {
+        var entry = list.getTokens(list.getCurrent());
+        var value = new JsonObject();
+        value.addProperty("round", list.getRound());
+        value.addProperty("offset", list.getCurrent());
+        value.addProperty("initiative", entry.getState().getValue());
+        value.addProperty("holding", entry.getHolding() ? 1 : 0);
+        value.addProperty("token", entry.getTokenId());
+        return value;
+    }
+}

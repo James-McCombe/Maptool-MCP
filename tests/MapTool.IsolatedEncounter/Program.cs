@@ -67,9 +67,10 @@ internal static partial class Program
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(11));
         try
         {
-            Require(OperatingSystem.IsWindows() && args is [] or ["gameplay"] or ["chase"] && Environment.GetEnvironmentVariable("MAPTOOL_GM_PASSWORD") is null);
+            Require(OperatingSystem.IsWindows() && args is [] or ["gameplay"] or ["chase"] or ["framework"] && Environment.GetEnvironmentVariable("MAPTOOL_GM_PASSWORD") is null);
             bool gameplay = args is ["gameplay"];
             bool chase = args is ["chase"];
+            bool framework = args is ["framework"];
             string root = Directory.GetCurrentDirectory();
             Require(IsIsolatedRoot(root));
             string reportPath = Path.Combine(root, "driver.jsonl");
@@ -79,7 +80,7 @@ internal static partial class Program
             try
             {
                 stage = "launch_contract";
-                var launch = await ReadLaunchAsync(root, gameplay, chase, deadline.Token);
+                var launch = await ReadLaunchAsync(root, gameplay, chase, framework, deadline.Token);
                 using var host = Process.GetProcessById(launch.HostPid);
                 Require(HostAlive(host, launch.Java));
                 var approval = new FixtureApproval(host, launch.Java, launch.HostRoot);
@@ -90,14 +91,14 @@ internal static partial class Program
                     Require(events.Length != 0 && String(events[^1], "type") == GameplayFixture.Phase(number) + "Armed" &&
                         Int(events[^1], "step") == number);
                 }) : null;
-                var pursuit = chase ? new PursuitFixture(number =>
+                var pursuit = chase || framework ? new PursuitFixture(number =>
                 {
                     Require(HostAlive(host, launch.Java));
                     var events = ReadEvents(Path.Combine(launch.HostRoot, "host.jsonl"));
                     Require(events.Length != 0 &&
                         String(events[^1], "type") == (number % 2 == 1 ? "moveArmed" : "nextArmed") &&
                         Int(events[^1], "step") == number);
-                }) : null;
+                }, framework) : null;
                 await RunSessionAsync(launch.Start, approval, fixture, pursuit, root, deadline.Token);
                 WriteRecord(new { type = "stopped", approvals = pursuit?.Approvals ?? fixture?.Approvals ?? approval.Approvals });
                 return 0;
@@ -145,7 +146,7 @@ internal static partial class Program
         return line!;
     }
 
-    private static async Task<Launch> ReadLaunchAsync(string root, bool gameplay, bool chase, CancellationToken cancellationToken)
+    private static async Task<Launch> ReadLaunchAsync(string root, bool gameplay, bool chase, bool framework, CancellationToken cancellationToken)
     {
         var line = await ReadLineAsync(cancellationToken);
         Require(line.Length <= 32_768);
@@ -175,7 +176,7 @@ internal static partial class Program
             "-Djava.net.preferIPv4Stack=true", "--add-opens=java.desktop/java.awt=ALL-UNNAMED",
             "--add-opens=java.desktop/java.awt.geom=ALL-UNNAMED", "--add-opens=java.desktop/sun.awt.geom=ALL-UNNAMED",
             "--add-opens=java.base/java.util=ALL-UNNAMED", "--add-opens=java.base/java.lang=ALL-UNNAMED", "-cp"];
-        var clientClass = gameplay ? "IsolatedGameplayClient" : chase ? "IsolatedChaseClient" : "IsolatedEncounterClient";
+        var clientClass = framework ? "IsolatedFrameworkPursuitClient" : gameplay ? "IsolatedGameplayClient" : chase ? "IsolatedChaseClient" : "IsolatedEncounterClient";
         Require(arguments.Length == prefix.Length + 4 && arguments.Take(prefix.Length).SequenceEqual(prefix) &&
             arguments[^3] == "net.rptools.maptool.headless." + clientClass &&
             arguments[^2] == Path.Combine(root, "writer.jsonl") && arguments[^1] == "writer");
@@ -435,7 +436,10 @@ internal static partial class Program
                 }
                 stopwatch.Stop();
                 Require(Approvals() == step && starts == 1);
-                if (pursuit is not null)
+                if (pursuit?.LastGameplay is { } gameplayEvidence)
+                    WriteRecord(new { type = "verified", step, elapsedMs = (int)stopwatch.ElapsedMilliseconds,
+                        approvals = pursuit.Approvals, disposition = outcome, movement = pursuit.LastMovement, gameplay = gameplayEvidence });
+                else if (pursuit is not null)
                     WriteRecord(new { type = "verified", step, elapsedMs = (int)stopwatch.ElapsedMilliseconds,
                         approvals = pursuit.Approvals, disposition = outcome, movement = pursuit.LastMovement });
                 else if (fixture is null)
@@ -498,9 +502,18 @@ internal static partial class Program
         var evidence = ReadEvents(Path.Combine(root, "writer.jsonl"));
         Require(evidence.Length != 0 && evidence.All(item => String(item, "type") != "failure"));
         var stopped = evidence[^1];
-        Require(String(stopped, "type") == "stopped" && Int(stopped, "step") == steps && stopped.GetProperty("clientClosed").GetBoolean() &&
-            Int(stopped, "wireWrites") == (fixture is null ? Steps : 5) && Int(stopped, "movementWrites") == (fixture is null ? Steps / 2 : 4) &&
-            Int(stopped, "initiativeWrites") == (fixture is null ? Steps / 2 : 1));
+        Require(String(stopped, "type") == "stopped" && Int(stopped, "step") == steps && stopped.GetProperty("clientClosed").GetBoolean());
+        if (pursuit?.IsFramework == true)
+        {
+            Require(Int(stopped, "wireWrites") == 30 && Int(stopped, "movementWrites") == 10 &&
+                Int(stopped, "initiativeWrites") == 10 && Int(stopped, "deltaWrites") == 10);
+        }
+        else
+        {
+            Require(Int(stopped, "wireWrites") == (fixture is null ? Steps : 5) &&
+                Int(stopped, "movementWrites") == (fixture is null ? Steps / 2 : 4) &&
+                Int(stopped, "initiativeWrites") == (fixture is null ? Steps / 2 : 1));
+        }
     }
 
     private static Dictionary<string, object?> MapArgs() => new() { ["mapId"] = MapId };
@@ -567,6 +580,7 @@ internal static partial class Program
             await pursuit.PrechecksAsync(client, token);
             var evidence = ReadEvents(Path.Combine(root, "writer.jsonl"));
             Require(evidence.Any(item => String(item, "type") == "ready") && evidence.All(item => Int(item, "wireWrites") == 0));
+            if (pursuit.IsFramework) Require(evidence.All(item => Int(item, "deltaWrites") == 0));
             return;
         }
         if (fixture is not null)
