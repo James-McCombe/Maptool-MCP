@@ -70,6 +70,10 @@ $previewSources = New-PathPreviewSources $repo $buildPath $upstream
 $sourceRoots = @($source, $previewSources) + @('src/main/java', 'src/test/java',
     'src/isolatedPathfinding/java', 'src/isolatedPathfinding/test' | ForEach-Object { Join-Path $PSScriptRoot $_ })
 $sources = @(Get-ChildItem -LiteralPath $sourceRoots -Recurse -File -Filter '*.java' | ForEach-Object FullName)
+# Compile just the existing test JVM tripwires used by the socket-free gameplay fixtures.
+$sources += @('IsolatedPreferencesFactory.java', 'IsolatedNetworkGuard.java') | ForEach-Object {
+    Join-Path $PSScriptRoot "src/isolatedHost/java/$_"
+}
 # Use a source argument file to keep all native and preview paths within Windows command limits.
 $sourceList = Join-Path $build ('sources-' + [Guid]::NewGuid().ToString('N') + '.args')
 [IO.File]::WriteAllLines($sourceList, [string[]]($sources | ForEach-Object { '"' + $_.Replace('\', '/') + '"' }), [Text.UTF8Encoding]::new($false))
