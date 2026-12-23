@@ -30,13 +30,14 @@ import net.rptools.maptool.client.RemoteServerConfig;
 import net.rptools.maptool.client.macro.MacroLocationFactory;
 import net.rptools.maptool.model.GUID;
 import net.rptools.maptool.model.gamedata.DataStoreManager;
+import net.rptools.maptool.model.gamedata.MTScriptDataConversion;
 import net.rptools.maptool.model.gamedata.proto.GameDataValueDto;
 import net.rptools.maptool.model.player.LocalPlayer;
 import net.rptools.maptool.model.player.Player;
 import net.rptools.maptool.server.ServerCommand;
 import net.rptools.maptool.server.proto.ZoneDto;
 
-/** One fixed synthetic MTScript datastore write or a fresh passive datastore observer. */
+/** One fixed synthetic datastore write or a fresh passive datastore observer. */
 public final class IsolatedDatastoreClient {
     private static final int PROCESS_SECONDS = 180;
     private static final String SCRIPT = "[h:data.setData('" + DatastoreFixture.TYPE + "','"
@@ -54,13 +55,13 @@ public final class IsolatedDatastoreClient {
             Path root = Path.of(System.getProperty("isolated.root")).toRealPath();
             Path data = Path.of(System.getProperty("MAPTOOL_DATADIR")).toRealPath();
             require(data.startsWith(root) && !root.equals(data));
-            require(args.length == 2 && (args[1].equals("writer") || args[1].equals("observer")));
+            require(args.length == 2 && (args[1].equals("writer") || args[1].equals("callback-writer") || args[1].equals("observer")));
             Path destination = Path.of(args[0]).toAbsolutePath().normalize();
             require(args[0].equals(destination.toString()) && destination.getParent().equals(root)
                     && destination.getFileName().toString().endsWith(".jsonl") && !Files.exists(destination));
             String port = System.getProperty("isolated.port");
             require(port != null && port.matches("[1-9][0-9]{0,4}") && Integer.parseInt(port) <= 65535);
-            session = new Session(args[1].equals("writer"), Integer.parseInt(port), destination);
+            session = new Session(args[1], Integer.parseInt(port), destination);
         } catch (Exception | LinkageError error) {
             System.exit(1);
             return;
@@ -91,6 +92,7 @@ public final class IsolatedDatastoreClient {
 
     private static final class Session {
         private final boolean writer;
+        private final boolean callbackWriter;
         private final int port;
         private final String username;
         private final Path report;
@@ -102,8 +104,9 @@ public final class IsolatedDatastoreClient {
         private volatile boolean dataChanged, nativeDataVerified;
         private boolean failed;
 
-        Session(boolean writer, int port, Path report) throws IOException {
-            this.writer = writer;
+        Session(String role, int port, Path report) throws IOException {
+            writer = !role.equals("observer");
+            callbackWriter = role.equals("callback-writer");
             this.port = port;
             this.report = report;
             username = writer ? IsolatedFixtureTransport.WRITER : IsolatedFixtureTransport.OBSERVER;
@@ -147,11 +150,21 @@ public final class IsolatedDatastoreClient {
 
                 if (writer) {
                     stage = "await-run";
-                    awaitControl(input, "RUN");
+                    byte[] callbackFrame = null;
+                    if (callbackWriter) {
+                        String control = awaitControl(input, DatastoreCallbackTransfer.CONTROL_LENGTH);
+                        stage = "callback-transfer-input";
+                        callbackFrame = DatastoreCallbackTransfer.decodeRun(control, callbackWriter);
+                    } else require("RUN".equals(awaitControl(input, 3)));
                     verifyData(false);
                     onEdt(() -> { verifyCampaign(); return null; });
-                    stage = "script";
-                    runFixedScript();
+                    if (callbackWriter) {
+                        stage = "callback-transfer";
+                        runCallbackTransfer(callbackFrame);
+                    } else {
+                        stage = "script";
+                        runFixedScript();
+                    }
                     stage = "notification-completion";
                     try { evidence.commandCompletion().get(5, TimeUnit.SECONDS); }
                     catch (TimeoutException expired) { throw evidence.fail("notification-timeout"); }
@@ -163,7 +176,7 @@ public final class IsolatedDatastoreClient {
                 }
 
                 stage = "await-stop";
-                awaitControl(input, "STOP");
+                require("STOP".equals(awaitControl(input, 4)));
                 stage = "final-local-comparison";
                 verifyData(true);
                 onEdt(() -> { verifyCampaign(); return null; });
@@ -195,6 +208,14 @@ public final class IsolatedDatastoreClient {
             onEdt(() -> {
                 require(healthy());
                 executeFixedScript(client, evidence);
+                return null;
+            });
+        }
+
+        private void runCallbackTransfer(byte[] capturedFrame) throws Exception {
+            onEdt(() -> {
+                require(healthy());
+                executeCallbackTransfer(client, evidence, capturedFrame);
                 return null;
             });
         }
@@ -259,17 +280,18 @@ public final class IsolatedDatastoreClient {
             }
         }
 
-        private void awaitControl(BufferedReader input, String expected) throws Exception {
+        private String awaitControl(BufferedReader input, int limit) throws Exception {
             var control = new CompletableFuture<String>();
             Thread.ofVirtual().start(() -> {
-                try { control.complete(input.readLine()); }
+                try { control.complete(callbackWriter ? DatastoreCallbackTransfer.readControl(input, limit) : input.readLine()); }
                 catch (Exception failure) { control.completeExceptionally(failure); }
             });
             while (!control.isDone()) {
                 require(!evidence.hasFailure() && onEdt(this::healthy));
                 Thread.sleep(50);
             }
-            require(expected.equals(control.get()) && !evidence.hasFailure() && onEdt(this::healthy));
+            require(!evidence.hasFailure() && onEdt(this::healthy));
+            return control.get();
         }
 
         private void verifyCampaign() {
@@ -327,11 +349,14 @@ public final class IsolatedDatastoreClient {
             var result = new JsonObject();
             result.addProperty("type", type);
             result.addProperty("username", username);
+            result.addProperty("callbackWriter", callbackWriter);
             result.addProperty("getZoneCount", transport == null ? 0 : transport.reads());
             result.addProperty("wireDataVerified", transport != null && transport.wireDataVerified());
             result.addProperty("nativeDataVerified", nativeDataVerified);
             result.addProperty("readVerified", transport != null && transport.readVerified());
             var progress = evidence.report();
+            // Retain evidence of local completion even if later verification or cleanup fails.
+            result.addProperty("callbackApplied", callbackWriter && progress.get("completed").getAsBoolean());
             result.addProperty("dataWrites", progress.get("delegateReturned").getAsBoolean() ? 1 : 0);
             result.add("writeEvidence", progress);
             return result;
@@ -363,6 +388,25 @@ public final class IsolatedDatastoreClient {
         require(presentation.isEmpty() && parser.getContext() == null
                 && NativeExecution.activeCallbackInitialization() == null);
         evidence.scriptReturned();
+    }
+
+    /** Apply the original offline notification through the native local store and guarded sender. */
+    static void executeCallbackTransfer(MapToolClient client, DatastoreWriteEvidence evidence, byte[] capturedFrame) throws Exception {
+        require(EventQueue.isDispatchThread() && client == MapTool.getClient() && client.getPlayer().isGM()
+                && client.getState() == MapToolClient.State.Connected && client.getConnection().isAlive()
+                && NativeExecution.activeCallbackInitialization() == null && MapTool.getParser().getContext() == null);
+        var update = DatastoreCallbackTransfer.message(capturedFrame).getUpdateDataMsg();
+        var value = update.getValue();
+        var nativeValue = new MTScriptDataConversion().parseMTScriptString(value.getName(), value.getJsonValue());
+        evidence.arm();
+        try {
+            new DataStoreManager().getDefaultDataStore().setProperty(update.getType(), update.getNamespace(), nativeValue)
+                    .get(5, TimeUnit.SECONDS);
+        } catch (Exception | LinkageError failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw evidence.fail("callback-transfer-error", failure);
+        }
+        evidence.callbackTransferReturned();
     }
 
     /** Native commands are independently confined before entering ServerCommandClientImpl. */

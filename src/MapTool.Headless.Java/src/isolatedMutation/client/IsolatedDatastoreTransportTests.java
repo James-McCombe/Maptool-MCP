@@ -4,7 +4,9 @@ package net.rptools.maptool.headless;
 import java.awt.EventQueue;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import net.rptools.clientserver.simple.connection.Connection;
@@ -45,7 +47,7 @@ public final class IsolatedDatastoreTransportTests {
     }
 
     private static void run(String scenario) throws Exception {
-        require(List.of("success", "script-success", "wrong-target", "reordered", "duplicate", "observer", "unarmed", "raw-frame",
+        require(List.of("success", "script-success", "callback-transfer-success", "wrong-target", "reordered", "duplicate", "observer", "unarmed", "raw-frame",
                 "mismatched-frame", "delegate-error").contains(scenario));
         boolean writer = !scenario.equals("observer");
         String username = writer ? IsolatedFixtureTransport.WRITER : IsolatedFixtureTransport.OBSERVER;
@@ -91,6 +93,23 @@ public final class IsolatedDatastoreTransportTests {
                     evidence.commandCompletion().get(5, TimeUnit.SECONDS);
                     evidence.complete();
                     require(evidence.completeLocally());
+                    EventQueue.invokeAndWait(() -> VanillaFixture.assertCampaign(client.getCampaign().toDto(), campaign.getZones(0)));
+                }
+                case "callback-transfer-success" -> {
+                    byte[] originalFrame = DatastoreFixture.update().toByteArray();
+                    byte[] admittedFrame = DatastoreCallbackTransfer.decodeRun("RUN " + DatastoreCallbackTransfer.encode(originalFrame), true);
+                    var transfer = new FutureTask<Void>(() -> {
+                        IsolatedDatastoreClient.executeCallbackTransfer(client, evidence, admittedFrame);
+                        return null;
+                    });
+                    EventQueue.invokeLater(transfer);
+                    try { transfer.get(8, TimeUnit.SECONDS); }
+                    finally { transfer.cancel(false); }
+                    evidence.commandCompletion().get(5, TimeUnit.SECONDS);
+                    evidence.complete();
+                    require(evidence.completeLocally() && Arrays.equals(originalFrame, fake.lastUpdate));
+                    require(evidence.report().get("exactNotification").getAsBoolean());
+                    require(!evidence.report().get("scriptReturned").getAsBoolean());
                     EventQueue.invokeAndWait(() -> VanillaFixture.assertCampaign(client.getCampaign().toDto(), campaign.getZones(0)));
                 }
                 case "success", "duplicate" -> {
@@ -145,8 +164,8 @@ public final class IsolatedDatastoreTransportTests {
 
             var report = evidence.report();
             require(report.get("failureStage").getAsString().equals(expectedFailure));
-            boolean delegateAttempted = List.of("success", "script-success", "duplicate", "delegate-error").contains(scenario);
-            boolean delegateReturned = List.of("success", "script-success", "duplicate").contains(scenario);
+            boolean delegateAttempted = List.of("success", "script-success", "callback-transfer-success", "duplicate", "delegate-error").contains(scenario);
+            boolean delegateReturned = List.of("success", "script-success", "callback-transfer-success", "duplicate").contains(scenario);
             require(fake.updateAttempts == (delegateAttempted ? 1 : 0));
             require(report.get("delegateEntered").getAsBoolean() == delegateAttempted
                     && report.get("delegateReturned").getAsBoolean() == delegateReturned);
@@ -157,10 +176,11 @@ public final class IsolatedDatastoreTransportTests {
                 require(report.get("exactNotification").getAsBoolean() == scenario.equals("reordered"));
             }
             require(report.get("uncertain").getAsBoolean() == List.of("duplicate", "delegate-error").contains(scenario));
-            // The fixed script changes the local native store. The direct command probes
+            require(report.get("callbackTransferReturned").getAsBoolean() == scenario.equals("callback-transfer-success"));
+            // The fixed script and callback transfer change the local native store. The direct command probes
             // exercise admission and encoding without inventing a store mutation.
             DatastoreFixture.assertData(new DataStoreManager().toDto().get(5, TimeUnit.SECONDS),
-                    !writer || scenario.equals("script-success"));
+                    !writer || List.of("script-success", "callback-transfer-success").contains(scenario));
         } finally {
             StageOne.stopping.countDown();
             transport.beginClose();
@@ -170,7 +190,7 @@ public final class IsolatedDatastoreTransportTests {
             NativeLibraryAssets.awaitVerificationCleanup();
         }
         require(client.getState() == MapToolClient.State.Closed && !client.getConnection().isAlive() && !fake.peer.isAlive());
-        require(transport.complete() == List.of("success", "script-success").contains(scenario));
+        require(transport.complete() == List.of("success", "script-success", "callback-transfer-success").contains(scenario));
     }
 
     private static Message roster(String name) {

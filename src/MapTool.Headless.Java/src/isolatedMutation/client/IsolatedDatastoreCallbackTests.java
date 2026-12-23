@@ -3,8 +3,14 @@ package net.rptools.maptool.headless;
 
 import com.google.gson.JsonObject;
 import java.awt.EventQueue;
+import java.io.BufferedReader;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.io.StringReader;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -38,21 +44,40 @@ public final class IsolatedDatastoreCallbackTests {
             Runtime.getRuntime().halt(2);
         });
         int exit = 1;
+        boolean export = args.length == 1 && args[0].equals("export");
+        PrintStream output = System.out;
+        PrintStream errors = System.err;
+        if (export) {
+            // Export only the bounded typed synthetic update after successful cleanup.
+            System.setErr(new PrintStream(OutputStream.nullOutputStream()));
+            System.setOut(System.err);
+        }
         try {
             IsolatedNetworkGuard.requireMode("offline");
             require(IsolatedPreferencesFactory.isActive() && Boolean.getBoolean("maptool.stageOne"));
             require(args.length == 1 && List.of("changed", "identical", "wrong-target", "reordered", "duplicate",
-                    "late", "delegate-error").contains(args[0]));
-            run(args[0]);
-            System.out.println("PASS isolated datastore callback " + args[0]);
+                    "late", "delegate-error", "export", "transfer-checks").contains(args[0]));
+            if (export) {
+                byte[] capturedFrame = run("changed");
+                output.println("SYNTHETIC_CALLBACK_FRAME " + DatastoreCallbackTransfer.encode(capturedFrame));
+                output.flush();
+                require(!output.checkError());
+            } else if (args[0].equals("transfer-checks")) {
+                transferChecks();
+                System.out.println("PASS isolated callback transfer checks");
+            } else {
+                run(args[0]);
+                System.out.println("PASS isolated datastore callback " + args[0]);
+            }
             exit = 0;
         } catch (Throwable failure) {
-            failure.printStackTrace(); // All inputs are fixed synthetic values.
+            if (export) errors.println("Synthetic callback export failed");
+            else failure.printStackTrace(); // All inputs are fixed synthetic values.
         }
         System.exit(exit);
     }
 
-    private static void run(String scenario) throws Exception {
+    private static byte[] run(String scenario) throws Exception {
         var effects = new Effects(scenario);
         var client = startFixture(DatastoreFixture.data(scenario.equals("identical")), new NativeFixtureClient(effects));
         var manager = new DataStoreManager();
@@ -117,6 +142,7 @@ public final class IsolatedDatastoreCallbackTests {
             assertFlag(report, "delegateReturned", returned);
             assertFlag(report, "commandReturned", returned);
             assertFlag(report, "scriptReturned", succeeds);
+            assertFlag(report, "callbackTransferReturned", false);
             assertFlag(report, "completed", succeeds);
             assertFlag(report, "uncertain", List.of("duplicate", "delegate-error").contains(scenario));
             String expectedFailure = switch (scenario) {
@@ -150,6 +176,59 @@ public final class IsolatedDatastoreCallbackTests {
             client.close();
             effects.encoder.close();
         }
+        return effects.capturedFrame == null ? null : effects.capturedFrame.clone();
+    }
+
+    private static void transferChecks() throws Exception {
+        byte[] frame = DatastoreFixture.update().toByteArray();
+        String encoded = DatastoreCallbackTransfer.encode(frame);
+        String control = "RUN " + encoded;
+        require(Arrays.equals(frame, DatastoreCallbackTransfer.decodeRun(control, true)));
+        require(DatastoreCallbackTransfer.message(frame).equals(DatastoreFixture.update()));
+        require(DatastoreCallbackTransfer.readControl(new BufferedReader(new StringReader(control + "\r\n")),
+                DatastoreCallbackTransfer.CONTROL_LENGTH).equals(control));
+        require(DatastoreCallbackTransfer.readControl(new BufferedReader(new StringReader(control + "\n")),
+                DatastoreCallbackTransfer.CONTROL_LENGTH).equals(control));
+        for (String malformed : List.of("RUN", control + "=", control + " ", control.substring(0, control.length() - 1),
+                "run " + encoded, "RUN " + "!" + encoded.substring(1))) {
+            denied(() -> DatastoreCallbackTransfer.decodeRun(malformed, true));
+        }
+        denied(() -> DatastoreCallbackTransfer.decodeRun(control, false));
+        var reordered = DatastoreFixture.update(DatastoreFixture.value(true).toBuilder().setJsonValue(REORDERED).build());
+        denied(() -> DatastoreCallbackTransfer.decodeRun("RUN " + Base64.getEncoder().encodeToString(reordered.toByteArray()), true));
+        var wrong = DatastoreFixture.update(DatastoreFixture.value(true).toBuilder().setName("other").build());
+        denied(() -> DatastoreCallbackTransfer.decodeRun("RUN " + Base64.getEncoder().encodeToString(wrong.toByteArray()), true));
+        denied(() -> DatastoreCallbackTransfer.decodeRun("RUN " + Base64.getEncoder().encodeToString(new byte[frame.length]), true));
+        for (String malformed : List.of(control, control + "x\n", control + "\rX")) {
+            try {
+                DatastoreCallbackTransfer.readControl(new BufferedReader(new StringReader(malformed)),
+                        DatastoreCallbackTransfer.CONTROL_LENGTH);
+                throw new AssertionError("Unexpected incomplete or oversized callback control");
+            } catch (IllegalStateException expected) { /* Rejected before any native operation. */ }
+        }
+
+        var unarmed = new DatastoreWriteEvidence();
+        denied(unarmed::callbackTransferReturned);
+        var premature = new DatastoreWriteEvidence();
+        premature.arm();
+        denied(premature::callbackTransferReturned);
+
+        var evidence = new DatastoreWriteEvidence();
+        evidence.arm();
+        var message = DatastoreCallbackTransfer.message(DatastoreCallbackTransfer.decodeRun(control, true));
+        var update = message.getUpdateDataMsg();
+        evidence.acceptNotification(update.getType(), update.getNamespace(), update.getValue());
+        evidence.encoded(frame);
+        evidence.beforeDelegate(message);
+        evidence.afterDelegate(message);
+        evidence.commandReturned();
+        evidence.callbackTransferReturned();
+        evidence.complete();
+        require(evidence.completeLocally());
+        assertFlag(evidence.report(), "callbackTransferReturned", true);
+        assertFlag(evidence.report(), "scriptReturned", false);
+        denied(evidence::callbackTransferReturned);
+        denied(evidence::scriptReturned);
     }
 
     private static void assertLocalData(DataStoreManager manager, String scenario) throws Exception {
@@ -173,6 +252,7 @@ public final class IsolatedDatastoreCallbackTests {
         private final String scenario;
         private final DatastoreWriteEvidence evidence = new DatastoreWriteEvidence();
         private final MapToolClient encoder;
+        private byte[] capturedFrame;
         private int captureAttempts, writeCompletions;
         private boolean withheld;
 
@@ -224,6 +304,7 @@ public final class IsolatedDatastoreCallbackTests {
             if (scenario.equals("delegate-error")) throw evidence.fail("delegate-error");
             // The exact frame merely enters and leaves the capture-only sink.
             evidence.afterDelegate(message);
+            capturedFrame = frame;
         }
 
         @Override public synchronized void afterWrite() {

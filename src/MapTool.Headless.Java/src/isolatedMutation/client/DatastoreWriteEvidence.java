@@ -13,7 +13,7 @@ final class DatastoreWriteEvidence {
     private Thread notificationThread;
     private byte[] armedFrame;
     private boolean armed, notification, encoded, exactNotification, exactBaseline, typedEquivalent;
-    private boolean delegateEntered, delegateReturned, commandReturned, scriptReturned, completed;
+    private boolean delegateEntered, delegateReturned, commandReturned, scriptReturned, callbackTransferReturned, completed;
     private String failureStage = "none";
     private String cleanupStage = "none";
 
@@ -63,13 +63,18 @@ final class DatastoreWriteEvidence {
     }
 
     synchronized void scriptReturned() {
-        if (!armed || scriptReturned) throw fail("script-return");
+        if (!armed || scriptReturned || callbackTransferReturned) throw fail("script-return");
         scriptReturned = true;
         check(true, "script-return");
     }
 
+    synchronized void callbackTransferReturned() {
+        check(armed && commandReturned && !callbackTransferReturned && !scriptReturned, "callback-transfer-return");
+        callbackTransferReturned = true;
+    }
+
     synchronized void complete() {
-        check(commandReturned && scriptReturned && !completed, "completion");
+        check(commandReturned && (scriptReturned || callbackTransferReturned) && !completed, "completion");
         completed = true;
     }
 
@@ -112,6 +117,7 @@ final class DatastoreWriteEvidence {
         result.addProperty("delegateReturned", delegateReturned);
         result.addProperty("commandReturned", commandReturned);
         result.addProperty("scriptReturned", scriptReturned);
+        result.addProperty("callbackTransferReturned", callbackTransferReturned);
         result.addProperty("completed", completed);
         result.addProperty("failureStage", failureStage);
         result.addProperty("cleanupStage", cleanupStage);

@@ -5,7 +5,7 @@ param(
     [string] $MapToolApp,
     [string] $UpstreamSource,
     [switch] $HostValidation,
-    [ValidateSet('Both', 'Gameplay', 'Datastore')] [string] $Trial = 'Both'
+    [ValidateSet('Both', 'Gameplay', 'Datastore', 'Callback')] [string] $Trial = 'Both'
 )
 $ErrorActionPreference = 'Stop'
 $gameplayPaths = @{ JavaHome = $JavaHome; MapToolApp = $MapToolApp; UpstreamSource = $UpstreamSource }
@@ -37,7 +37,8 @@ function Assert-DatastoreDigest($Record, [bool] $Changed) {
     }
 }
 
-function Assert-DatastoreClient($Server, $Record, [bool] $Observer, [bool] $Changed) {
+function Assert-DatastoreClient($Server, $Record, [bool] $Observer, [bool] $Changed, [bool] $CallbackWriter = $false) {
+    if ($Observer -and $CallbackWriter) { throw 'Observer cannot be a callback writer' }
     $name = if ($Observer) { 'mvp2e-observer' } else { 'mvp2e-writer' }
     if ($Record.username -cne $name -or $Record.role -cne 'GM' -or $Record.campaignId -cne 'A0000000000000000000000000000001') {
         throw 'Unexpected synthetic datastore identity'
@@ -51,15 +52,53 @@ function Assert-DatastoreClient($Server, $Record, [bool] $Observer, [bool] $Chan
         Assert-GameplayFlag $Record.$key $true $key
     }
     $wrote = !$Observer -and $Changed
+    Assert-GameplayFlag $Record.callbackWriter $CallbackWriter 'callback writer role'
+    Assert-GameplayFlag $Record.callbackApplied ($CallbackWriter -and $wrote) 'callback application'
     Assert-MutationCount $Record.dataWrites ([int]$wrote) 'native delegate returns'
     $progress = $Record.writeEvidence
     foreach ($key in @('armed', 'notification', 'encoded', 'exactNotification', 'exactBaseline', 'typedEquivalent',
-            'delegateEntered', 'delegateReturned', 'commandReturned', 'scriptReturned', 'completed')) {
+            'delegateEntered', 'delegateReturned', 'commandReturned', 'completed')) {
         Assert-GameplayFlag $progress.$key $wrote $key
     }
+    Assert-GameplayFlag $progress.scriptReturned ($wrote -and !$CallbackWriter) 'script return'
+    Assert-GameplayFlag $progress.callbackTransferReturned ($wrote -and $CallbackWriter) 'callback transfer return'
     foreach ($key in @('uncertain', 'localUncertain')) { Assert-GameplayFlag $progress.$key $false $key }
     if ($progress.failureStage -cne 'none' -or $progress.cleanupStage -cne 'none') { throw 'Datastore lifecycle failure' }
     if ($Record.type -ceq 'stopped') { Assert-GameplayFlag $Record.clientClosed $true 'native client closure' }
+}
+
+function Get-SyntheticCallbackFrame([string] $Output) {
+    # Pinned Message.update_data_msg (69), UpdateDataMsg and GameDataValueDto fields.
+    # Independently constrain the entire serialized synthetic fixture, including its exact JSON.
+    $expected = 'qgQ6CgZhZGRvbjoSEWZpeHR1cmUuZGF0YXN0b3JlGh0KBXZhbHVlEhR7ImFscGhhIjozLCJiZXRhIjoyfQ=='
+    $match = [regex]::Match($Output, '\ASYNTHETIC_CALLBACK_FRAME ([A-Za-z0-9+/]{82}==)\r?\n\z')
+    if (!$match.Success -or $match.Groups[1].Value -cne $expected) {
+        throw 'Unexpected synthetic callback export'
+    }
+    # Return only the bytes actually emitted by the producer, via their canonical Base64.
+    return $match.Groups[1].Value
+}
+
+function Invoke-SyntheticCallbackExport($ClientBuild, [string] $TemporaryDirectory) {
+    $stage = New-IsolatedEmptyStage $TemporaryDirectory
+    $child = $null; $childId = 0; $frame = $null
+    try {
+        $child = Start-IsolatedJava $ClientBuild $stage 'rehearsal' 'net.rptools.maptool.headless.IsolatedDatastoreCallbackTests' @('export')
+        $childId = $child.Process.Id
+        $child.Process.StandardInput.Close()
+        if (!$child.Process.WaitForExit(90000)) { throw 'Synthetic callback export timed out' }
+        if ($child.Process.ExitCode -ne 0) { throw 'Synthetic callback producer failed' }
+        $frame = Get-SyntheticCallbackFrame ($child.Output.GetAwaiter().GetResult())
+        # Do not echo producer output or diagnostics. Only the fixed synthetic frame crosses the boundary.
+    } finally {
+        try {
+            if (!$childId -and $stage.ActiveProcess) { $childId = $stage.ActiveProcess.Id }
+            Close-IsolatedPassiveChild $stage $child
+            if ($childId) { Wait-IsolatedPassiveTcpClosure 0 $childId 0 }
+        } finally { Remove-MutationStage $stage }
+    }
+    Write-Host 'PASS socket-free callback producer exited with no TCP sockets and its isolated files removed.'
+    return $frame
 }
 
 function Format-DatastoreFailure($Record, [string] $Phase) {
@@ -70,7 +109,8 @@ function Format-DatastoreFailure($Record, [string] $Phase) {
         'notification-completion', 'local-verification', 'await-stop', 'final-local-comparison', 'client-cleanup',
         'notification-order', 'notification-target', 'frame-order', 'frame-notification', 'frame-baseline',
         'delegate-entry', 'delegate-error', 'delegate-return', 'command-return-order', 'command-skipped',
-        'notification-timeout', 'script-error', 'script-return', 'completion', 'outbound', 'inbound', 'timeout',
+        'notification-timeout', 'script-error', 'script-return', 'callback-transfer-input', 'callback-transfer',
+        'callback-transfer-error', 'callback-transfer-return', 'completion', 'outbound', 'inbound', 'timeout',
         'receiver-close', 'receiver-close-timeout', 'unexpected-close', 'disconnect-before-close',
         'runtime-cleanup', 'client-close', 'asset-cleanup', 'none')
     $evidence = $Record.writeEvidence
@@ -79,8 +119,11 @@ function Format-DatastoreFailure($Record, [string] $Phase) {
         if ($evidence.$field -is [string] -and $evidence.$field -cin $known) { $details += "$field=$($evidence.$field)" }
     }
     foreach ($field in @('armed', 'notification', 'encoded', 'exactNotification', 'exactBaseline', 'typedEquivalent',
-            'delegateEntered', 'delegateReturned', 'commandReturned', 'scriptReturned', 'completed', 'uncertain', 'localUncertain')) {
+            'delegateEntered', 'delegateReturned', 'commandReturned', 'scriptReturned', 'callbackTransferReturned', 'completed', 'uncertain', 'localUncertain')) {
         if ($evidence.$field -is [bool]) { $details += "$field=$($evidence.$field)" }
+    }
+    foreach ($field in @('callbackWriter', 'callbackApplied')) {
+        if ($Record.$field -is [bool]) { $details += "$field=$($Record.$field)" }
     }
     $details -join '. '
 }
@@ -129,12 +172,22 @@ function Test-GameplaySupervisor {
         type = 'ready'; username = 'mvp2e-observer'; role = 'GM'; campaignId = 'A0000000000000000000000000000001'
         dataChanged = $true; dataSha256 = 'b' * 64; zoneSha256 = 'a' * 64; getZoneCount = 1; dataWrites = 0
         wireDataVerified = $true; nativeDataVerified = $true; readVerified = $true
+        callbackWriter = $false; callbackApplied = $false
         writeEvidence = @{ armed = $false; notification = $false; encoded = $false; exactNotification = $false
             exactBaseline = $false; typedEquivalent = $false; delegateEntered = $false; delegateReturned = $false
-            commandReturned = $false; scriptReturned = $false; completed = $false; failureStage = 'none'; cleanupStage = 'none'
+            commandReturned = $false; scriptReturned = $false; callbackTransferReturned = $false; completed = $false; failureStage = 'none'; cleanupStage = 'none'
             uncertain = $false; localUncertain = $false }
     }
     Assert-DatastoreClient $server $observer $true $true
+    $observer.callbackWriter = $true
+    Assert-MutationTestReject { Assert-DatastoreClient $server $observer $true $true }
+    $observer.callbackWriter = $false
+    $observer.callbackApplied = 'false'
+    Assert-MutationTestReject { Assert-DatastoreClient $server $observer $true $true }
+    $observer.callbackApplied = $false
+    $observer.writeEvidence.callbackTransferReturned = $true
+    Assert-MutationTestReject { Assert-DatastoreClient $server $observer $true $true }
+    $observer.writeEvidence.callbackTransferReturned = $false
     $observer.dataSha256 = 'c' * 64
     Assert-MutationTestReject { Assert-DatastoreClient $server $observer $true $true }
     $observer.dataSha256 = $server.dataSha256
@@ -143,15 +196,45 @@ function Test-GameplaySupervisor {
     $observer.writeEvidence.delegateEntered = $false
     $observer.nativeDataVerified = $false
     Assert-MutationTestReject { Assert-DatastoreClient $server $observer $true $true }
+    $writer = $observer.PSObject.Copy()
+    $writer.writeEvidence = $observer.writeEvidence.Clone()
+    $writer.username = 'mvp2e-writer'; $writer.type = 'applied'; $writer.dataWrites = 1; $writer.nativeDataVerified = $true
+    $writer.callbackWriter = $true; $writer.callbackApplied = $true
+    foreach ($key in @('armed', 'notification', 'encoded', 'exactNotification', 'exactBaseline', 'typedEquivalent',
+            'delegateEntered', 'delegateReturned', 'commandReturned', 'completed', 'callbackTransferReturned')) {
+        $writer.writeEvidence.$key = $true
+    }
+    Assert-DatastoreClient $server $writer $false $true $true
+    $writer.callbackApplied = $false
+    Assert-MutationTestReject { Assert-DatastoreClient $server $writer $false $true $true }
+    $writer.callbackApplied = $true
+    $writer.writeEvidence.scriptReturned = $true
+    Assert-MutationTestReject { Assert-DatastoreClient $server $writer $false $true $true }
+    $writer.writeEvidence.scriptReturned = $false
+    $writer.writeEvidence.callbackTransferReturned = $null
+    Assert-MutationTestReject { Assert-DatastoreClient $server $writer $false $true $true }
+    $writer.callbackWriter = $false; $writer.callbackApplied = $false
+    $writer.writeEvidence.callbackTransferReturned = $false; $writer.writeEvidence.scriptReturned = $true
+    Assert-DatastoreClient $server $writer $false $true
+    $writer.writeEvidence.scriptReturned = $false
+    Assert-MutationTestReject { Assert-DatastoreClient $server $writer $false $true }
+    $line = "SYNTHETIC_CALLBACK_FRAME qgQ6CgZhZGRvbjoSEWZpeHR1cmUuZGF0YXN0b3JlGh0KBXZhbHVlEhR7ImFscGhhIjozLCJiZXRhIjoyfQ==`n"
+    $null = Get-SyntheticCallbackFrame $line
+    $null = Get-SyntheticCallbackFrame ($line.Replace("`n", "`r`n"))
+    Assert-MutationTestReject { Get-SyntheticCallbackFrame ($line + $line) }
+    Assert-MutationTestReject { Get-SyntheticCallbackFrame ($line.TrimEnd()) }
+    Assert-MutationTestReject { Get-SyntheticCallbackFrame ($line.Replace('qgQ6', 'qgQ7')) }
+    Assert-MutationTestReject { Get-SyntheticCallbackFrame ($line.Replace('fQ==', 'fR==')) }
+    Assert-MutationTestReject { Get-SyntheticCallbackFrame ('unexpected' + $line) }
     $failure = [pscustomobject]@{ writeEvidence = @{ failureStage = 'frame-baseline'; cleanupStage = 'private'; uncertain = $true } }
     $diagnostic = Format-DatastoreFailure $failure 'fixture'
     if ($diagnostic.Contains('private') -or !$diagnostic.Contains('frame-baseline') -or !$diagnostic.Contains('uncertain=True')) {
         throw 'Datastore diagnostic redaction or failure attribution failed'
     }
-    Write-Host 'PASS gameplay supervisor checks for held veto, missing effects, imports, incomplete writes and redacted failure evidence.'
+    Write-Host 'PASS gameplay supervisor checks for held veto, missing effects, imports, incomplete writes, callback handoff and redacted failure evidence.'
 }
 
-function Invoke-IsolatedDatastoreHost($HostBuild, $ClientBuild, $HostStage, $WriterStage, $ObserverStage) {
+function Invoke-IsolatedDatastoreHost($HostBuild, $ClientBuild, $HostStage, $WriterStage, $ObserverStage, [switch] $Callback) {
     $hostReport = Join-Path $HostStage.Root 'host.jsonl'
     $writerReport = Join-Path $WriterStage.Root 'writer.jsonl'
     $observerReport = Join-Path $ObserverStage.Root 'observer.jsonl'
@@ -160,6 +243,8 @@ function Invoke-IsolatedDatastoreHost($HostBuild, $ClientBuild, $HostStage, $Wri
     $hostId = 0; $writerId = 0; $observerId = 0; $port = 0
     $complete = $false
     try {
+        $callbackFrame = $null
+        if ($Callback) { $callbackFrame = Invoke-SyntheticCallbackExport $ClientBuild $WriterStage.Parent }
         $hostChild = Start-IsolatedJava $HostBuild $HostStage 'host' 'net.rptools.maptool.isolatedhost.IsolatedHost' @($hostReport, 'datastore')
         $hostId = $hostChild.Process.Id
         $secret = New-IsolatedPassword
@@ -177,12 +262,13 @@ function Invoke-IsolatedDatastoreHost($HostBuild, $ClientBuild, $HostStage, $Wri
         Send-MutationControl $hostChild 'ADMIT_WRITER'
         $phase = Wait-MutationPhase $hostChild $hostReport 2 $null '' 0 $false $port 0 'Unconnected' 15 'writer arm' -Datastore
         if ($phase.Host[1].name -cne 'mvp2e-writer') { throw 'Unexpected datastore writer admission' }
-        $writerChild = Start-IsolatedJava $ClientBuild $WriterStage 'client' $clientClass @($writerReport, 'writer') $port
+        $writerRole = if ($Callback) { 'callback-writer' } else { 'writer' }
+        $writerChild = Start-IsolatedJava $ClientBuild $WriterStage 'client' $clientClass @($writerReport, $writerRole) $port
         $writerId = $writerChild.Process.Id
         Send-MutationControl $writerChild $secret
         $phase = Wait-MutationPhase $hostChild $hostReport 3 $writerChild $writerReport 1 $false $port 0 'Connecting' 120 'writer readiness' -Datastore
         Assert-MutationRoster $phase.Host[2] 'mvp2e-writer' 2
-        Assert-DatastoreClient $ready $phase.Client[0] $false $false
+        Assert-DatastoreClient $ready $phase.Client[0] $false $false $Callback.IsPresent
         $rows = @(Get-IsolatedPairTcpRows $hostId $writerId $port)
         Assert-IsolatedPairTcpState $rows $hostId $writerId $port 'Connected'
         $retired = ($rows | Where-Object ProcessId -eq $writerId).LocalPort
@@ -193,22 +279,27 @@ function Invoke-IsolatedDatastoreHost($HostBuild, $ClientBuild, $HostStage, $Wri
         Assert-EncounterStep $phase.Host[3] 1
         if ($phase.Host[3].name -cne 'mvp2e-writer') { throw 'Unexpected armed datastore writer' }
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        Send-MutationControl $writerChild 'RUN'
+        if ($Callback) {
+            try { Send-MutationControl $writerChild ('RUN ' + $callbackFrame) }
+            catch { throw 'Synthetic callback handoff failed' }
+            finally { $callbackFrame = $null }
+        } else { Send-MutationControl $writerChild 'RUN' }
         $phase = Wait-MutationPhase $hostChild $hostReport 5 $writerChild $writerReport 2 $false $port 0 'Connected' 50 'data verification' -Datastore
         $changed = $phase.Host[4]
         Assert-EncounterStep $changed 1
         Assert-GameplayHostFrames $changed 1 -Datastore
         Assert-MutationDigestMatch $ready $changed
-        Assert-DatastoreClient $changed $phase.Client[1] $false $true
+        Assert-DatastoreClient $changed $phase.Client[1] $false $true $Callback.IsPresent
         if ($ready.dataSha256 -ceq $changed.dataSha256) { throw 'Synthetic datastore change missing' }
         Write-Host "PASS exact notification and frame, native queue return, host receipt and import in $($clock.ElapsedMilliseconds) ms."
+        if ($Callback) { Write-Host 'PASS callback-produced frame applied by the separately started isolated writer.' }
 
         Send-MutationControl $writerChild 'STOP' -Close
         $phase = Wait-MutationPhase $hostChild $hostReport 6 $writerChild $writerReport 3 $false $port 0 'Departing' 30 'writer departure' -Datastore -ClientExit
         Assert-MutationRoster $phase.Host[5] 'mvp2e-writer' 1
         Assert-MutationReadCount $phase.Host[5] 1 1
         Assert-GameplayHostFrames $phase.Host[5] 1 -Datastore
-        Assert-DatastoreClient $changed $phase.Client[2] $false $true
+        Assert-DatastoreClient $changed $phase.Client[2] $false $true $Callback.IsPresent
         Wait-MutationDeparture $hostChild $writerChild $port 0
 
         Send-MutationControl $hostChild 'ADMIT_OBSERVER'
@@ -243,6 +334,7 @@ function Invoke-IsolatedDatastoreHost($HostBuild, $ClientBuild, $HostStage, $Wri
         $complete = $true
     } finally {
         $secret = $null
+        $callbackFrame = $null
         if (!$hostId -and $HostStage.ActiveProcess) { $hostId = $HostStage.ActiveProcess.Id }
         if (!$writerId -and $WriterStage.ActiveProcess) { $writerId = $WriterStage.ActiveProcess.Id }
         if (!$observerId -and $ObserverStage.ActiveProcess) { $observerId = $ObserverStage.ActiveProcess.Id }
@@ -280,17 +372,18 @@ function Test-IsolatedGameplayOffline($HostBuild, $ClientBuild, [string] $Tempor
     Invoke-IsolatedMutationOfflineTest $ClientBuild 'rehearsal' 'net.rptools.maptool.headless.GameplayFixtureTests' 'PASS synthetic gameplay frame and history assertions' $TemporaryDirectory
     Invoke-IsolatedMutationOfflineTest $ClientBuild 'rehearsal' 'net.rptools.maptool.headless.DatastoreWriteEvidenceTests' 'PASS isolated datastore evidence' $TemporaryDirectory
     Invoke-IsolatedMutationOfflineTest $ClientBuild 'client' 'net.rptools.maptool.headless.IsolatedGameplayTransportTests' 'PASS synthetic gameplay transport restrictions' $TemporaryDirectory
-    foreach ($case in @('success', 'script-success', 'wrong-target', 'reordered', 'duplicate', 'observer', 'unarmed', 'raw-frame', 'mismatched-frame', 'delegate-error')) {
+    foreach ($case in @('success', 'script-success', 'callback-transfer-success', 'wrong-target', 'reordered', 'duplicate', 'observer', 'unarmed', 'raw-frame', 'mismatched-frame', 'delegate-error')) {
         Invoke-IsolatedMutationOfflineTest $ClientBuild 'client' 'net.rptools.maptool.headless.IsolatedDatastoreTransportTests' "PASS isolated datastore transport $case" $TemporaryDirectory @($case)
     }
     foreach ($case in @('changed', 'identical', 'wrong-target', 'reordered', 'duplicate', 'late', 'delegate-error')) {
         Invoke-IsolatedMutationOfflineTest $ClientBuild 'rehearsal' 'net.rptools.maptool.headless.IsolatedDatastoreCallbackTests' "PASS isolated datastore callback $case" $TemporaryDirectory @($case)
     }
+    Invoke-IsolatedMutationOfflineTest $ClientBuild 'rehearsal' 'net.rptools.maptool.headless.IsolatedDatastoreCallbackTests' 'PASS isolated callback transfer checks' $TemporaryDirectory @('transfer-checks')
     & (Join-Path $PSScriptRoot 'OfflineGameplayTests.ps1') -JavaExe $ClientBuild.JavaExe -ClassPath $ClientBuild.ClassPath -IsolatedBoundaryOnly
 }
 
 function Invoke-IsolatedGameplayTrial($HostBuild, $ClientBuild, [string] $TemporaryDirectory, [string] $Dotnet, [string] $DriverDll,
-    [ValidateSet('Gameplay', 'Datastore')] [string] $Profile) {
+    [ValidateSet('Gameplay', 'Datastore', 'Callback')] [string] $Profile) {
     $hostStage = $null; $writerStage = $null; $observerStage = $null
     try {
         $hostStage = New-IsolatedEmptyStage $TemporaryDirectory
@@ -300,7 +393,7 @@ function Invoke-IsolatedGameplayTrial($HostBuild, $ClientBuild, [string] $Tempor
         if ($Profile -eq 'Gameplay') {
             Invoke-IsolatedEncounterHost $HostBuild $ClientBuild $hostStage $writerStage $observerStage $Dotnet $DriverDll -Gameplay
         } else {
-            Invoke-IsolatedDatastoreHost $HostBuild $ClientBuild $hostStage $writerStage $observerStage
+            Invoke-IsolatedDatastoreHost $HostBuild $ClientBuild $hostStage $writerStage $observerStage -Callback:($Profile -eq 'Callback')
         }
     } finally {
         try { Remove-MutationStage $observerStage }
@@ -333,8 +426,8 @@ if (!$gameplayHosting) {
     return
 }
 $driverDll = (Resolve-Path -LiteralPath (Join-Path $driverRoot 'bin/Release/net10.0/MapTool.IsolatedEncounter.dll')).Path
-foreach ($profile in @('Gameplay', 'Datastore')) {
-    if ($Trial -eq 'Both' -or $Trial -eq $profile) {
+foreach ($profile in @('Gameplay', 'Datastore', 'Callback')) {
+    if (($Trial -eq 'Both' -and $profile -ne 'Callback') -or $Trial -eq $profile) {
         Invoke-IsolatedGameplayTrial $hostBuild $clientBuild $temporary $dotnet $driverDll $profile
     }
 }
