@@ -41,16 +41,15 @@ final class CombinedInitialization {
         this.client = client;
         this.wire = wire;
         require(wire.combined());
-        reference = IsolatedOrdinaryWriter.reference(wire.linked()
-                ? LinkedFixture.advertisement() : CombinedFixture.advertisement());
+        reference = IsolatedOrdinaryWriter.reference(wire.advertisement());
         effects = IntStream.range(0, wire.expectedDataWrites())
                 .mapToObj(index -> new IsolatedOrdinaryWriter(wire.dataEvidence(index))).toList();
     }
 
     NativeFixtureClient.Rehearsal rehearsal() { return effects.get(currentIndex()); }
 
-    byte[] archive() { return wire.linked() ? LinkedFixture.archive() : CombinedFixture.archive(); }
-    String function() { return wire.linked() ? LinkedFixture.FUNCTION : CombinedFixture.FUNCTION; }
+    byte[] archive() { return wire.archive(); }
+    String function() { return wire.function(); }
 
     private int currentIndex() { return Math.min(nextEffect, effects.size() - 1); }
     private DatastoreWriteEvidence evidence() { return wire.dataEvidence(currentIndex()); }

@@ -42,7 +42,14 @@
                  || !playerName.equals(client.getPlayer().getName())
                  || !roster.equals(roster(client)) || roster.isEmpty() || roster.size() > 2
                  || roster.stream().distinct().count() != roster.size()
-@@ -156,7 +160,9 @@
+@@ -151,12 +155,15 @@
+                 || !campaign.getMacroButtonPropertiesArray().isEmpty()
+                 || !campaign.getGmMacroButtonPropertiesArray().isEmpty()) return false;
+         var target = campaign.getZone(mapId);
+-        if (target == null || target.hasFog()) return false;
++        if (target == null || target.hasFog()
++                && !(fixture instanceof IsolatedFrameworkPursuitIpc restricted && restricted.isRestricted())) return false;
+         int tokens = 0;
          for (var zone : campaign.getZones()) {
              tokens += zone.getAllTokens().size();
              if (tokens > MAX_CAMPAIGN_TOKENS) return false;
@@ -53,3 +60,12 @@
                  if (!fixture.localLibrary(zone)) return false;
                  continue;
              }
+@@ -241,6 +248,7 @@
+     private ZoneDto bounded(ZoneDto zone) {
+-        if (!scopeValid() || !mapId.toString().equals(zone.getId()) || zone.getHasFog()
++        if (!scopeValid() || !mapId.toString().equals(zone.getId()) || zone.getHasFog()
++                && !(fixture instanceof IsolatedFrameworkPursuitIpc restricted && restricted.isRestricted())
+                 || zone.getSerializedSize() > MAX_MAP_BYTES
+                 || zone.getInitiative().getTokensCount() > MAX_INITIATIVE_ENTRIES
+                 || zone.getInitiative().getSerializedSize() > MAX_INITIATIVE_BYTES)
+             throw new IllegalStateException("Mutation snapshot outside supported scope");

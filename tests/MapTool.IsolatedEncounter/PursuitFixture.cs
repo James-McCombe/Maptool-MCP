@@ -12,7 +12,8 @@ namespace MapTool.IsolatedEncounter;
 internal static partial class Program
 {
     /// <summary>Policy and approval for the disposable five-actor chase only.</summary>
-    private sealed class PursuitFixture(Action<int> verifyHost, bool framework = false, bool combined = false, bool linked = false)
+    private sealed class PursuitFixture(Action<int> verifyHost, bool framework = false, bool combined = false, bool linked = false,
+        RestrictedEvidence? restricted = null)
     {
         private const int Hero = 1;
         private const int Units = 5;
@@ -29,12 +30,14 @@ internal static partial class Program
         private int denials;
         private bool deny;
         private MovementPlan? expectedMove;
+        private TokenDto? approvedRestrictedMove;
 
         public int Approvals { get; private set; }
         public bool IsFramework => framework;
         public bool IsCombined => combined;
         public bool IsLinked => linked;
-        public int OperationCount => linked ? 2 : Steps;
+        public bool IsRestricted => restricted is not null;
+        public int OperationCount => IsRestricted ? RestrictedEvidence.Operations : linked ? 2 : Steps;
         public bool PostDenialVerified { get; private set; }
         public object? LastMovement { get; private set; }
         public JsonElement? LastGameplay { get; private set; }
@@ -42,8 +45,20 @@ internal static partial class Program
             ? new(CampaignId, MapId, RequestAsync) { FixturePreview = Preview }
             : new(CampaignId, MapId, RequestAsync);
 
+        public async Task GrantRestrictedInitializationAsync(CancellationToken token)
+        {
+            if (restricted is null) return;
+            await CheckRestrictedOwnerPathAsync(false, token);
+            restricted.GrantInitialization();
+        }
+        public void ConfirmRestrictedInitialization() => restricted?.ConfirmInitialization();
+        public void RetireRestricted() => restricted?.Retire();
+        public Task WaitForRestrictedInitializationAsync(CancellationToken cancellationToken) =>
+            restricted?.Confirmation.WaitAsync(cancellationToken) ?? Task.CompletedTask;
+
         private JsonElement Metadata(int number)
         {
+            if (restricted is not null) return restricted.ExpectedFor(number);
             bool move = number % 2 == 1;
             int turns = number / 2;
             string actor = Actors[turns % Actors.Length];
@@ -62,13 +77,19 @@ internal static partial class Program
 
         private JsonElement Preview(NativeMutationProposal proposal)
         {
-            Require(proposal.Gameplay is not null && JsonElement.DeepEquals(proposal.Gameplay.Value, Metadata(completed + 1)));
+            Require(proposal.Gameplay is not null && ValidGameplay(proposal.Gameplay.Value, completed + 1));
+            if (restricted is not null && completed + 1 is 3 or 13)
+                Require(restricted.MatchesExposure(completed + 1, TokenDto.Parser.ParseFrom(proposal.Expected).ExposedAreaGuid,
+                    TokenDto.Parser.ParseFrom(proposal.Proposed).ExposedAreaGuid));
             var gameplay = proposal.Gameplay.Value;
             var summary = NativeMutationBridge.CreatePreview(proposal with { Gameplay = null });
             var fields = summary.EnumerateObject().ToDictionary(field => field.Name, field => field.Value);
             fields.Add("gameplay", gameplay);
             return JsonSerializer.SerializeToElement(fields);
         }
+
+        private bool ValidGameplay(JsonElement gameplay, int number) => restricted is not null
+            ? restricted.Authorizes(gameplay, number) : JsonElement.DeepEquals(gameplay, Metadata(number));
 
         private readonly record struct Cell(int X, int Y)
         {
@@ -279,6 +300,7 @@ internal static partial class Program
 
         public async Task PrechecksAsync(McpClient client, CancellationToken token)
         {
+            if (restricted is not null) await CheckRestrictedOwnerPathAsync(true, token);
             await SelfChecksAsync();
             var maps = await QueryAsync(client, "list_maps", null, token);
             VerifyMaps(maps, linked);
@@ -360,13 +382,13 @@ internal static partial class Program
                     String(maps[CopyMapId], "name") == "Synthetic copy map");
         }
 
-        private static async Task VerifyLinkedMapsAsync(McpClient client, int completedOperations, CancellationToken token)
+        private async Task VerifyLinkedMapsAsync(McpClient client, int completedOperations, CancellationToken token)
         {
             VerifyMaps(await QueryAsync(client, "list_maps", null, token), true);
             await VerifyMapAsync(MasterMapId, [MasterId]);
             await VerifyMapAsync(CopyMapId, [CopyId, DecoyId]);
             await VerifyTokenAsync(MasterMapId, MasterId, "Synthetic master", 50, 50,
-                completedOperations == 2 ? "ready" : "prior");
+                !IsRestricted && completedOperations == 2 ? "ready" : "prior");
             await VerifyTokenAsync(CopyMapId, CopyId, "Synthetic copy", 100, 50, null);
             await VerifyTokenAsync(CopyMapId, DecoyId, "Synthetic decoy", 200, 50, "decoy");
 
@@ -435,12 +457,24 @@ internal static partial class Program
                 Require(String(item, "name") == Names[actor] && String(item, "layer") == "TOKEN" &&
                     item.GetProperty("visible").GetBoolean() && ReadPosition(item) == new Cell(positions[actor].X * CellSize, positions[actor].Y * CellSize));
                 var args = TokenArgs(Actors[actor]);
-                args["properties"] = framework ? new[] { "fixturemarker", "FixtureCounter" } : new[] { "fixturemarker" };
+                args["properties"] = IsRestricted ? new[] { "fixturemarker" }.Concat(RestrictedEvidence.Counters).ToArray()
+                    : framework ? new[] { "fixturemarker", "FixtureCounter" } : new[] { "fixturemarker" };
                 var details = await QueryAsync(client, "get_token", args, token);
                 Require(String(details, "campaignId") == CampaignId && String(details, "mapId") == MapId &&
                     String(details, "tokenId") == Actors[actor] && String(details, "name") == Names[actor] &&
                     ReadPosition(details) == ReadPosition(item) && String(details.GetProperty("properties"), "fixturemarker") == "preserve " + Names[actor]);
-                if (framework)
+                if (IsRestricted)
+                {
+                    bool hasCounters = turns >= (actor == 0 ? Actors.Length : actor);
+                    var properties = details.GetProperty("properties");
+                    for (int index = 0; index < RestrictedEvidence.Counters.Length; index++)
+                    {
+                        string name = RestrictedEvidence.Counters[index];
+                        Require(hasCounters ? String(properties, name) == RestrictedEvidence.CounterValues[index]
+                            : !properties.TryGetProperty(name, out _));
+                    }
+                }
+                else if (framework)
                 {
                     bool hasCounter = turns >= (actor == 0 ? Actors.Length : actor);
                     var properties = details.GetProperty("properties");
@@ -543,7 +577,7 @@ internal static partial class Program
                 Require(expectedStep >= 1 && expectedStep <= OperationCount && !token.IsCancellationRequested &&
                     proposal.Id != Guid.Empty && proposal.SessionId != Guid.Empty && proposals.Add(proposal.Id) &&
                     (session is null || session == proposal.SessionId) && (framework
-                        ? proposal.Gameplay is { } gameplay && JsonElement.DeepEquals(gameplay, Metadata(expectedStep))
+                        ? proposal.Gameplay is { } gameplay && ValidGameplay(gameplay, expectedStep)
                         : proposal.Gameplay is null));
                 session = proposal.SessionId;
                 var scope = proposal.Scope;
@@ -563,8 +597,9 @@ internal static partial class Program
                 {
                     Require(expectedStep == completed + 1 && Approvals == completed);
                     verifyHost(expectedStep);
-                    if (proposedToken is not null) priorTokens[turn % Actors.Length] = proposedToken;
-                    if (framework && proposedToken is null)
+                    if (IsRestricted) approvedRestrictedMove = proposedToken;
+                    else if (proposedToken is not null) priorTokens[turn % Actors.Length] = proposedToken;
+                    if (framework && !IsRestricted && proposedToken is null)
                     {
                         int incoming = (turn + 1) % Actors.Length;
                         if (priorTokens[incoming] is { } prior)
@@ -590,6 +625,59 @@ internal static partial class Program
                 expectedStep = 0;
                 expectedMove = null;
                 return Task.FromResult(false);
+            }
+        }
+
+        private async Task CheckRestrictedOwnerPathAsync(bool registered, CancellationToken token)
+        {
+            Require(restricted is not null && restricted.Ready == registered);
+            var id = Guid.NewGuid();
+            var scope = new NativeMutationScope(CampaignId, 1, MapId, Writer,
+                new ServerPolicyDto { UsingAstarPathfinding = true, MovementMetric = WalkerMetricDto.OneTwoOne }.ToByteString(),
+                false, false, false, 1);
+            var before = new InitiativeListDto { ZoneId = MapId, Current = 0, Round = 2 };
+            for (int index = 0; index < Actors.Length; index++)
+                before.Tokens.Add(new TokenInitiativeDto { TokenId = Actors[index], State = (17 - index).ToString(CultureInfo.InvariantCulture) });
+            var after = before.Clone();
+            after.Current = 1;
+            var valid = new NativeMutationProposal(Guid.NewGuid(), id, scope, "advance_initiative", MapId,
+                before.ToByteString(), after.ToByteString(), DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds())
+                { Gameplay = restricted.ExpectedFor(2) };
+
+            // The throwaway fixture uses the real driver callback and authorization session,
+            // but neither an armed host nor a native pipe. Submission can only increment this counter.
+            async Task Probe(NativeMutationProposal proposal, int intendedStep, bool approve, bool identityValid = true)
+            {
+                int arms = 0, callbacks = 0, submissions = 0;
+                var probe = new PursuitFixture(_ => arms++, true, true, true, restricted)
+                { completed = intendedStep - 1, Approvals = intendedStep - 1, session = id };
+                probe.Expect(intendedStep, null);
+                var authority = new NativeMutationAuthorizationSession(id, 1, Writer, CampaignId,
+                    (candidate, intent) => { callbacks++; return probe.Options.RequestOwnerApproval(candidate, intent); },
+                    (grant, _) =>
+                    {
+                        submissions++;
+                        return Task.FromResult(new NativeMutationResult(grant.Proposal, NativeMutationDisposition.Verified));
+                    });
+                var result = await authority.AuthorizeAsync(proposal, token);
+                Require(result.Disposition == (approve ? NativeMutationDisposition.Verified : NativeMutationDisposition.Unsent) &&
+                    callbacks == (identityValid ? 1 : 0) && arms == (approve ? 1 : 0) && submissions == (approve ? 1 : 0));
+                // Also exercise the fixture callback itself when the outer session rejects identity first.
+                if (!identityValid) Require(!await probe.Options.RequestOwnerApproval(proposal, token));
+                if (approve) probe.ConfirmFinished();
+                else Require(probe.failureLine != 0 && arms == 0 && submissions == 0 && probe.Approvals == intendedStep - 1);
+            }
+
+            if (!registered) await Probe(valid, 2, false);
+            else
+            {
+                await Probe(valid, 2, true);
+                // The callback effect values are exactly the same in the second round.
+                // Stale round/initiative evidence must still fail despite that matching manifest.
+                Require(RestrictedEvidence.Matches(restricted.ExpectedFor(12), valid.Gameplay!.Value));
+                await Probe(valid, 12, false);
+                await Probe(valid with { SessionId = Guid.NewGuid() }, 2, false, identityValid: false);
+                await Probe(valid with { Scope = scope with { PlayerName = "other-fixture-gm" } }, 2, false, identityValid: false);
             }
         }
 
@@ -622,10 +710,27 @@ internal static partial class Program
                 before.Properties["fixturemarker"] == "preserve " + Names[actor]);
             bool counter = framework && turn >= (actor == 0 ? Actors.Length : actor);
             bool alert = framework && turn >= Actors.Length + (actor == 0 ? Actors.Length : actor);
-            Require(before.Properties.Count == (counter ? 2 : 1) &&
-                (!counter || before.Properties["FixtureCounter"] == "ready"));
-            if (framework) Require(before.State.Count == (alert ? 1 : 0) &&
-                (!alert || before.State["FixtureAlert"].Equals(new TokenDto.Types.State { BoolValue = true })));
+            if (IsRestricted)
+            {
+                if (actor == Hero)
+                    Require(restricted!.MatchesExposure(turn * 2 + 1, before.ExposedAreaGuid, after.ExposedAreaGuid));
+                Require(before.Properties.Count == (counter ? 4 : 1));
+                if (counter)
+                    for (int index = 0; index < RestrictedEvidence.Counters.Length; index++)
+                        Require(before.Properties[RestrictedEvidence.Counters[index]] == RestrictedEvidence.CounterValues[index]);
+                bool hasStates = counter && actor != Hero;
+                Require(before.State.Count == (hasStates ? 2 : 0));
+                if (hasStates)
+                    foreach (string name in RestrictedEvidence.States.Where(RestrictedEvidence.IsStateEnabled))
+                        Require(before.State[name].Equals(new TokenDto.Types.State { BoolValue = true }));
+            }
+            else
+            {
+                Require(before.Properties.Count == (counter ? 2 : 1) &&
+                    (!counter || before.Properties["FixtureCounter"] == "ready"));
+                if (framework) Require(before.State.Count == (alert ? 1 : 0) &&
+                    (!alert || before.State["FixtureAlert"].Equals(new TokenDto.Types.State { BoolValue = true })));
+            }
             if (priorTokens[actor] is { } previous)
                 Require(previous.Equals(before));
             else
@@ -661,7 +766,7 @@ internal static partial class Program
         {
             if (!framework) return;
             var gameplay = data.GetProperty("summary").GetProperty("gameplay");
-            Require(JsonElement.DeepEquals(gameplay, Metadata(number)));
+            Require(ValidGameplay(gameplay, number));
             LastGameplay = gameplay;
         }
 
@@ -749,9 +854,31 @@ internal static partial class Program
                 VerifyGameplaySummary(verified, number);
             }
             ConfirmFinished();
+            if (IsRestricted) ApplyRestrictedVerified(number, turn);
             completed = number;
             stage = "after_step";
             await VerifyStateAsync(client, completed, token);
+        }
+
+        private void ApplyRestrictedVerified(int number, int turn)
+        {
+            if (number % 2 == 1)
+            {
+                priorTokens[turn % Actors.Length] = approvedRestrictedMove ?? throw new InvalidOperationException("Missing approved movement.");
+                approvedRestrictedMove = null;
+                return;
+            }
+            Require(approvedRestrictedMove is null);
+            int incoming = (turn + 1) % Actors.Length;
+            if (priorTokens[incoming] is not { } prior) return;
+            for (int index = 0; index < RestrictedEvidence.Counters.Length; index++)
+                prior.Properties[RestrictedEvidence.Counters[index]] = RestrictedEvidence.CounterValues[index];
+            if (incoming == Hero) return;
+            foreach (string name in RestrictedEvidence.States)
+            {
+                if (RestrictedEvidence.IsStateEnabled(name)) prior.State[name] = new() { BoolValue = true };
+                else prior.State.Remove(name);
+            }
         }
     }
 }

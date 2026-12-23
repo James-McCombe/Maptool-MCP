@@ -42,7 +42,8 @@ public final class IsolatedCombinedTests {
             require(args.length == 1 && Boolean.getBoolean("maptool.stageOne") && IsolatedPreferencesFactory.isActive()
                     && "1".equals(System.getProperty("isolated.port")));
             IsolatedNetworkGuard.abortClientConnectionAfterChecksForTest();
-            if (args[0].startsWith("linked-")) runLinked(args[0]);
+            if (args[0].startsWith("restricted-")) runRestricted(args[0]);
+            else if (args[0].startsWith("linked-")) runLinked(args[0]);
             else run(args[0]);
             System.out.println("PASS isolated combined " + args[0]);
             exit = 0;
@@ -61,6 +62,102 @@ public final class IsolatedCombinedTests {
         System.exit(exit);
     }
 
+    private static void runRestricted(String scenario) throws Exception {
+        require(List.of("restricted-success", "restricted-first", "restricted-middle", "restricted-last",
+                "restricted-fog-failure", "restricted-stale-fog", "restricted-stale-linked", "restricted-callback-failure").contains(scenario));
+        var campaign = RestrictedFixture.initialCampaign();
+        var policy = new ServerPolicy();
+        RestrictedFog.configurePolicy(policy);
+        var success = ConnectionSuccessfulMsg.newBuilder().setRoleDto(RoleDto.GM)
+                .setGameDataDto(LinkedFixture.data(0)).setAddOnLibraryListDto(RestrictedFixture.advertisement())
+                .setServerPolicyDto(policy.toDto().toBuilder().setUsingAstarPathfinding(true)
+                        .setVblBlocksMove(false).setMovementMetric(WalkerMetricDto.ONE_TWO_ONE)).build();
+        var fake = new FakePeer(success, campaign, scenario);
+        var report = new IsolatedEncounterClient.Report(Path.of(System.getProperty("isolated.root"))
+                .resolve("combined-test-" + scenario + ".jsonl"), true);
+        var wire = new IsolatedFrameworkPursuitTransport(fake.connection(), WRITER, report, true, true, true);
+        var client = new IsolatedFrameworkPursuitIpc(new LocalPlayer(WRITER,
+                NativeConnectedTransportTests.TEST_PASSWORD), wire);
+        MapTool.initializeStageOne(client);
+        require(offlineWire == null);
+        offlineWire = wire;
+        try {
+            client.start();
+            require(fake.peer.awaitHandshake() && wire.clean() && client.getState() == MapToolClient.State.Connected);
+            fake.application = true;
+            fake.peer.deliver(roster(WRITER));
+            fake.peer.deliver(roster(IsolatedFixtureTransport.HOST));
+            fake.peer.deliver(roster(WRITER));
+            fake.peer.deliver(Message.newBuilder().setSetCampaignMsg(SetCampaignMsg.newBuilder().setCampaign(campaign)).build());
+            require(StageOne.campaignReady.await(5, TimeUnit.SECONDS));
+            client.prepareCombined();
+            denied(() -> onEdt(() -> { client.combinedExercise(0); return null; }));
+            require(wire.clean() && wire.dataUntouched() && fake.frames.isEmpty());
+            client.initializeCombined();
+            require(wire.clean() && wire.dataComplete() && fake.dataChanged && fake.frames.isEmpty());
+            client.confirmCombined();
+            checkValid(client, 0);
+            int failedFrame = fake.restrictedFailedFrame();
+            for (int step = 0; step < RestrictedFixture.OPERATION_COUNT; step++) {
+                int before = RestrictedFixture.framesAfterStep(step);
+                int after = RestrictedFixture.framesAfterStep(step + 1);
+                int operation = step;
+                if (scenario.equals("restricted-callback-failure") && step == 2) {
+                    denied(() -> onEdt(() -> { client.combinedExercise(operation); return null; }));
+                    require(wire.wireWrites() == 20 && wire.verified() == 19 && wire.fogWrites() == 0
+                            && fake.frames.size() == 20 && wire.dataConfirmed());
+                    denied(() -> onEdt(() -> { client.combinedExercise(operation); return null; }));
+                    require(fake.frames.size() == 20);
+                    return;
+                }
+                if (failedFrame > before && failedFrame <= after) {
+                    denied(() -> onEdt(() -> { client.combinedExercise(operation); return null; }));
+                    require(!wire.clean() && wire.verified() == before && wire.wireWrites() == failedFrame
+                            && fake.frames.size() == failedFrame - 1 && wire.dataConfirmed());
+                    denied(() -> onEdt(() -> { client.combinedExercise(operation); return null; }));
+                    require(fake.frames.size() == failedFrame - 1);
+                    return;
+                }
+                onEdt(() -> { client.combinedExercise(operation); return null; });
+                readLinked(client);
+                require(wire.clean() && wire.verified() == after && wire.wireWrites() == after && fake.frames.size() == after);
+                checkValid(client, RestrictedFixture.callbacksAfterStep(step + 1));
+                onEdt(() -> {
+                    RestrictedFixture.assertCampaign(fake.restrictedTimeline.campaign(after), client.getCampaign().toDto());
+                    return null;
+                });
+                boolean stale = scenario.equals("restricted-stale-linked") && step == 1
+                        || scenario.equals("restricted-stale-fog") && step == 2;
+                if (stale) {
+                    denied(() -> readLinked(client));
+                    require(fake.staleReturned && !wire.clean() && wire.verified() == after && wire.wireWrites() == after);
+                    denied(() -> onEdt(() -> { client.combinedExercise(operation + 1); return null; }));
+                    return;
+                }
+            }
+            require(scenario.equals("restricted-success") && wire.wireWrites() == 148 && wire.verified() == 148
+                    && wire.deltaWrites() == 102 && wire.fogWrites() == 6 && wire.chatWrites() == 20
+                    && wire.movementWrites() == 10 && wire.initiativeWrites() == 10 && client.combinedCalls() == 30);
+            client.verifyCombinedCompletion();
+        } finally {
+            try { fake.stopResponses(); }
+            finally {
+                try { onEdt(() -> { client.cleanup(); NativePathPreview.close(); return null; }); }
+                finally {
+                    try {
+                        StageOne.stopping.countDown();
+                        wire.beginClose();
+                        try { client.close(); }
+                        finally { wire.finishClose(); }
+                        onEdt(() -> { NativeLibraryAssets.close(); NativeGameData.clear(); return null; });
+                        NativeLibraryAssets.awaitVerificationCleanup();
+                        require(client.getState() == MapToolClient.State.Closed
+                                && !client.getConnection().isAlive() && !fake.peer.isAlive());
+                    } finally { offlineWire = null; }
+                }
+            }
+        }
+    }
     private static void runLinked(String scenario) throws Exception {
         require(List.of("linked-success", "linked-prefix", "linked-partial", "linked-data-failure",
                 "linked-cancel", "linked-stale").contains(scenario));
@@ -450,6 +547,7 @@ public final class IsolatedCombinedTests {
         final CompletableFuture<Message> heldResponse = new CompletableFuture<>();
         final ZoneDto baseline;
         final CampaignDto linkedBaseline;
+        final RestrictedFixture.Timeline restrictedTimeline;
         final String linkedScenario;
         final boolean failWrite;
         final boolean failDelta;
@@ -464,6 +562,7 @@ public final class IsolatedCombinedTests {
             peer = new NativeConnectedTransportTests.ScriptedConnection(WRITER, success);
             this.baseline = baseline;
             linkedBaseline = null;
+            restrictedTimeline = null;
             linkedScenario = "";
             this.failWrite = failWrite;
             this.failDelta = failDelta;
@@ -474,6 +573,7 @@ public final class IsolatedCombinedTests {
             linkedBaseline = baseline;
             this.baseline = LinkedFixture.zone(baseline, VanillaFixture.MAP_ID);
             this.linkedScenario = linkedScenario;
+            restrictedTimeline = linkedScenario.startsWith("restricted-") ? RestrictedFixture.timeline(baseline) : null;
             failWrite = linkedScenario.equals("linked-data-failure");
             failDelta = linkedScenario.equals("linked-partial");
         }
@@ -553,12 +653,18 @@ public final class IsolatedCombinedTests {
                     frame = 1;
                     staleReturned = true;
                 }
+                if (restrictedTimeline != null && !staleReturned
+                        && (linkedScenario.equals("restricted-stale-linked") && frame == 19 && reads == 10
+                            || linkedScenario.equals("restricted-stale-fog") && frame == 23 && reads == 15)) {
+                    frame = linkedScenario.equals("restricted-stale-linked") ? 1 : 20;
+                    staleReturned = true;
+                }
                 if (linkedScenario.equals("linked-stale") && frame == 6 && reads == 10) {
                     frame = 1;
                     staleReturned = true;
                 }
                 return Message.newBuilder().setPutZoneMsg(PutZoneMsg.newBuilder()
-                        .setZone(LinkedFixture.zone(LinkedFixture.expectedCampaign(linkedBaseline, frame), id))).build();
+                        .setZone(LinkedFixture.zone(restrictedTimeline == null ? LinkedFixture.expectedCampaign(linkedBaseline, frame) : restrictedTimeline.campaign(frame), id))).build();
             }
             if (message.hasUpdateDataMsg()) {
                 dataAttempts++;
@@ -570,16 +676,32 @@ public final class IsolatedCombinedTests {
                 return null;
             }
             require(dataChanged);
-            var next = LinkedFixture.envelope(linkedBaseline, frames.size() + 1);
+            var next = restrictedTimeline == null ? LinkedFixture.envelope(linkedBaseline, frames.size() + 1)
+                    : restrictedTimeline.envelope(frames.size() + 1);
             require(Arrays.equals(next.toByteArray(), bytes));
+            if (restrictedTimeline != null && frames.size() + 1 == restrictedFailedFrame())
+                throw new IllegalStateException("Synthetic restricted delegate failure");
             if (message.hasUpdateTokenPropertyMsg()) {
                 deltaAttempts++;
                 if (failDelta && deltaAttempts == 2) throw new IllegalStateException("Synthetic second delta rejected");
             }
             frames.add(bytes.clone());
+            // Deliberate synthetic context drift after the second move is published,
+            // but before its native movement callback returns. Fog must remain unsent.
+            if (linkedScenario.equals("restricted-callback-failure") && frames.size() == 20)
+                MapTool.getCampaign().getZone(MAP).setName("Unexpected callback map name");
             return message.hasUpdateInitiativeMsg() ? message : null;
         }
 
+        int restrictedFailedFrame() {
+            return switch (linkedScenario) {
+                case "restricted-first" -> 2;
+                case "restricted-middle" -> 9;
+                case "restricted-last" -> 19;
+                case "restricted-fog-failure" -> 22;
+                default -> -1;
+            };
+        }
         void stopResponses() throws InterruptedException {
             responses.shutdown();
             require(responses.awaitTermination(5, TimeUnit.SECONDS));

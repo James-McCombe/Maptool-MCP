@@ -53,6 +53,8 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
     private final MapToolClient client;
     private final IntSupplier writes;
     private final boolean linked;
+    private final boolean restricted;
+    private RestrictedFixture.Timeline restrictedTimeline;
     private CampaignDto linkedBaseline;
     private Campaign campaign;
     private long generation;
@@ -69,10 +71,15 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
     }
 
     FrameworkPursuitCallbacks(MapToolClient client, IntSupplier writes, boolean linked) {
+        this(client, writes, linked, false);
+    }
+
+    FrameworkPursuitCallbacks(MapToolClient client, IntSupplier writes, boolean linked, boolean restricted) {
         super(client);
         this.client = client;
         this.writes = writes;
         this.linked = linked;
+        this.restricted = restricted;
     }
 
     boolean installed() { return library != null || combined != null; }
@@ -102,7 +109,8 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
         generation = StageOne.campaignGeneration();
         combined = exact;
         if (linked) {
-            linkedBaseline = LinkedFixture.baselineFor(campaign.toDto());
+            linkedBaseline = restricted ? RestrictedFixture.baselineFor(campaign.toDto()) : LinkedFixture.baselineFor(campaign.toDto());
+            if (restricted) restrictedTimeline = RestrictedFixture.timeline(linkedBaseline);
             LinkedFixture.assertCampaign(linkedBaseline, campaign.toDto());
         }
         checkCombined(0);
@@ -112,7 +120,7 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
 
     void checkCombined(int completedSteps) {
         try {
-            require(combined != null && active == null && calls == framesAfterStep(completedSteps),
+            require(combined != null && active == null && calls == callbacksAfter(completedSteps),
                     "Unexpected registered pursuit call count");
             context();
         } catch (RuntimeException | Error failure) {
@@ -181,14 +189,14 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
                 && Window.getWindows().length == 0 && NativeExecution.activeCallbackInitialization() == null,
                 "Lost pursuit writer context");
         var zone = campaign.getZone(MAP);
-        require(zone != null && zone == NativeContext.currentZone() && !zone.hasFog()
+        require(zone != null && zone == NativeContext.currentZone() && zone.hasFog() == restricted
                 && NativeContext.selection(zone).getSelectedTokenIds().isEmpty(), "Changed pursuit selection");
         if (combined == null) {
             require(NativeAddOns.isUnchangedEmptyHandshake() && library != null
                     && campaign.getZones().size() == 2 && campaign.getZone(library.getId()) == library
                     && libraryState.equals(library.toDto()), "Changed pursuit library");
         } else {
-            var reference = IsolatedOrdinaryWriter.reference(linked ? LinkedFixture.advertisement() : CombinedFixture.advertisement());
+            var reference = IsolatedOrdinaryWriter.reference(restricted ? RestrictedFixture.advertisement() : linked ? LinkedFixture.advertisement() : CombinedFixture.advertisement());
             require(library == null && campaign.getZones().size() == (linked ? LinkedFixture.MAP_IDS.size() : 1)
                     && (!linked || LinkedFixture.MAP_IDS.stream().allMatch(id -> campaign.getZone(GUID.valueOf(id)) != null))
                     && NativeAddOns.isOnlyReference(reference)
@@ -197,7 +205,7 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
                     && new LibraryManager().getLibrary(reference.namespace()).orElse(null) == combined
                     && combined.getLegacyEvents().size() == EVENTS.size()
                     && JSScriptEngine.hasAddOnContext("addon:" + reference.namespace())
-                    && JSMacro.isFunctionDefined("js." + (linked ? LinkedFixture.FUNCTION : CombinedFixture.FUNCTION)),
+                    && JSMacro.isFunctionDefined("js." + (restricted ? RestrictedFixture.FUNCTION : linked ? LinkedFixture.FUNCTION : CombinedFixture.FUNCTION)),
                     "Changed combined registration");
         }
         for (String event : EVENTS) {
@@ -208,7 +216,7 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
                 require(handlers.getFirst() == combined && event.equals(combined.getLegacyEventHandlerName(event).join()
                         .orElse(null)), "Changed combined handler");
                 var info = combined.getMTScriptMacroInfo(event).join().orElseThrow();
-                require(info.trusted() && (linked ? LinkedFixture.handler(event) : CombinedFixture.handler(event))
+                require(info.trusted() && (restricted ? RestrictedFixture.handler(event) : linked ? LinkedFixture.handler(event) : CombinedFixture.handler(event))
                         .equals(info.macro()), "Changed handler body");
             }
         }
@@ -218,6 +226,7 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
     private String namespace() { return combined == null ? NAMESPACE : CombinedFixture.NAMESPACE; }
 
     Map<String, Object> evidence(int step) {
+        if (restricted) return RestrictedFixture.evidence(restrictedTimeline, step);
         if (step % 2 == 0) return Map.of("phase", "move", "handler", MOVE,
                 "expectedVeto", false, "effects", List.of("putToken"));
         if (linked) {
@@ -243,7 +252,7 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
 
     void execute(ZoneDto baseline, int step, ZoneDto before, ZoneDto after) {
         require(active == null && writes.getAsInt() == frameAfter(step), "Unexpected pursuit callback phase");
-        if (combined != null) require(calls == framesAfterStep(step), "Unexpected combined callback sequence");
+        if (combined != null) require(calls == callbacksAfter(step), "Unexpected combined callback sequence");
         var zone = context();
         assertZone(before, zone.toDto());
         var capture = new Capture(zone, baseline, step, before, after);
@@ -263,7 +272,7 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
             }
             capture.checkMarkers(capture.markers.size());
             require(zone == context() && writes.getAsInt() == frameAfter(step + 1), "Incomplete pursuit operation");
-            if (combined != null) require(calls == framesAfterStep(step + 1), "Incomplete combined callbacks");
+            if (combined != null) require(calls == callbacksAfter(step + 1), "Incomplete combined callbacks");
             capture.assertFrame(capture.end);
         } catch (RuntimeException | Error failure) {
             failed = true;
@@ -274,7 +283,15 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
     }
 
     private int frameAfter(int step) {
-        return linked ? LinkedFixture.framesAfterStep(step) : framesAfterStep(step);
+        return restricted ? RestrictedFixture.framesAfterStep(step) : linked ? LinkedFixture.framesAfterStep(step) : framesAfterStep(step);
+    }
+
+    private int callbacksAfter(int step) {
+        return restricted ? RestrictedFixture.callbacksAfterStep(step) : framesAfterStep(step);
+    }
+
+    private CampaignDto linkedCampaignAt(int frame) {
+        return restricted ? restrictedTimeline.campaign(frame) : LinkedFixture.expectedCampaign(linkedBaseline, frame);
     }
 
     private Capture current() {
@@ -286,14 +303,18 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
         return capture;
     }
 
-    // Native broadcast is useful as evidence only. Never delegate a chat command.
+    // Local markers verify callback lifecycle. Restricted recipient messages have their own exact wire grant.
     @Override public void message(TextMessage message) {
         var c = current();
         try {
+            if (restricted && message.getChannel() != TextMessage.Channel.SAY) {
+                c.chat(message);
+                return;
+            }
             require(message.getChannel() == TextMessage.Channel.SAY && message.getTarget() == null
                     && client.getPlayer().getName().equals(message.getSource()) && c.seen < c.markers.size()
                     && c.markers.get(c.seen).equals(message.getMessage()), "Unexpected pursuit marker");
-            int frame = c.move ? c.end : c.seen == 3 ? c.end - 1 : c.start;
+            int frame = c.move ? c.start + 1 : c.seen == 3 ? c.end - 1 : c.start;
             require(writes.getAsInt() == frame, "Pursuit marker in wrong order");
             c.assertFrame(frame);
             c.seen++;
@@ -348,7 +369,7 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
         final String path;
         final List<String> markers;
         final List<NativePresentation.Observation> presentations = new ArrayList<>();
-        int seen;
+        int seen, chats;
 
         Capture(Zone zone, ZoneDto baseline, int step, ZoneDto before, ZoneDto after) {
             this.zone = zone;
@@ -357,8 +378,8 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
             this.after = after;
             start = frameAfter(step);
             end = frameAfter(step + 1);
-            receiptStart = framesAfterStep(step);
-            intermediate = linked ? LinkedFixture.zone(LinkedFixture.expectedCampaign(linkedBaseline, start + 1), MAP_ID)
+            receiptStart = callbacksAfter(step);
+            intermediate = linked ? LinkedFixture.zone(linkedCampaignAt(start + 1), MAP_ID)
                     : expectedZone(baseline, start + 1);
             first = envelope(start + 1);
             move = first.hasPutTokenMsg();
@@ -383,7 +404,7 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
                 args.add("new", slot(after.getInitiative()));
                 args.addProperty("direction", "NEXT");
                 String suffix = "|" + before.getName() + "||";
-                String incoming = first.getUpdateTokenPropertyMsg().getTokenGuid();
+                String incoming = after.getInitiative().getTokens(after.getInitiative().getCurrent()).getTokenId();
                 markers = List.of(REQUEST + "|entry" + suffix + "0|" + args,
                         REQUEST + "|exit" + suffix + "0|" + args + receipt(1, "request", incoming),
                         COMMIT + "|entry" + suffix + args,
@@ -397,18 +418,18 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
         }
 
         Message envelope(int frame) {
-            return linked ? LinkedFixture.envelope(linkedBaseline, frame) : FrameworkPursuitFixture.envelope(baseline, frame);
+            return restricted ? restrictedTimeline.envelope(frame) : linked ? LinkedFixture.envelope(linkedBaseline, frame) : FrameworkPursuitFixture.envelope(baseline, frame);
         }
 
         void assertFrame(int frame) {
-            if (linked) LinkedFixture.assertCampaign(LinkedFixture.expectedCampaign(linkedBaseline, frame), campaign.toDto());
+            if (linked) LinkedFixture.assertCampaign(linkedCampaignAt(frame), campaign.toDto());
             else assertZone(frame == start ? before : frame == end ? after : intermediate, zone.toDto());
         }
 
         List<NativeTokenDeltas.Effect> linkedEffects() {
-            require(linked && !move && start == 1 && end == LinkedFixture.FRAME_COUNT, "Unexpected linked effect scope");
+            require(linked && !move && (restricted || start == 1 && end == LinkedFixture.FRAME_COUNT), "Unexpected linked effect scope");
             var effects = new ArrayList<NativeTokenDeltas.Effect>();
-            for (int frame = start + 1; frame < end; frame++) {
+            for (int frame = start + 1; frame < end - (restricted ? 2 : 0); frame++) {
                 var delta = envelope(frame).getUpdateTokenPropertyMsg();
                 var targetZone = campaign.getZone(GUID.valueOf(delta.getZoneGuid()));
                 var target = targetZone.getToken(GUID.valueOf(delta.getTokenGuid()));
@@ -433,7 +454,7 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
             destination.y += (int) grid.getCenterOffset().y;
             actor.moveDragAnchorTo(zone, destination);
             zone.putToken(actor);
-            assertFrame(end);
+            assertFrame(start + 1);
             var actual = NativeMoveToken.envelope(MAP_ID, actor.toDto());
             require(first.equals(actual), "Unexpected pursuit move");
             client.getConnection().sendMessage(actual);
@@ -441,12 +462,42 @@ final class FrameworkPursuitCallbacks extends ServerCommandClientImpl {
                     TokenMoveFunctions.ON_TOKEN_MOVE_DENY_VARIABLE,
                     Map.of(TokenMoveFunctions.ON_TOKEN_MOVE_COUNT_VARIABLE, 1));
             require(!veto, "Unexpected pursuit movement veto after publication");
+            checkMarkers(2);
+            if (restricted && RestrictedFixture.PC.equals(actor.getId().toString())) {
+                var plan = RestrictedFog.plan(zone, actor);
+                require(plan.frames().size() == 3, "Unexpected restricted fog count");
+                for (int i = 0; i < 3; i++)
+                    require(envelope(start + 2 + i).equals(plan.frames().get(i)), "Unexpected restricted fog frame");
+                plan.send(new ServerCommandClientImpl(client));
+                assertFrame(end);
+            }
         }
 
+        void chat(TextMessage message) {
+            require(!move && seen == 3 && chats < 2 && writes.getAsInt() == end - 3 + chats,
+                    "Unexpected restricted chat position");
+            String incoming = after.getInitiative().getTokens(after.getInitiative().getCurrent()).getTokenId();
+            RestrictedChat.verify(message, incoming, chats);
+            require(presentations.size() == 3 + chats, "Incorrect local restricted chat filtering");
+            if (chats == 1) {
+                var local = presentations.get(3);
+                require(local.kind().equals("chat") && !local.blocksReadiness()
+                        && Integer.valueOf(TextMessage.Channel.GM).equals(local.details().get("channel"))
+                        && message.getMessage().equals(local.details().get("message"))
+                        && message.getSource().equals(local.details().get("source"))
+                        && "".equals(local.details().get("target")), "Incorrect local GM chat");
+            }
+            assertFrame(end - 3 + chats);
+            FrameworkPursuitCallbacks.super.message(message);
+            chats++;
+        }
         void checkMarkers(int count) {
-            require(!failed && seen == count && presentations.size() == count, "Missing or extra pursuit presentation");
+            var markerPresentations = presentations.stream().filter(p -> Integer.valueOf(TextMessage.Channel.SAY).equals(p.details().get("channel"))).toList();
+            int extra = restricted && !move && count == 4 ? 1 : 0;
+            require(!failed && seen == count && markerPresentations.size() == count && presentations.size() == count + extra
+                    && (extra == 0 || chats == 2), "Missing or extra pursuit presentation");
             for (int i = 0; i < count; i++) {
-                var entry = presentations.get(i);
+                var entry = markerPresentations.get(i);
                 require(entry.kind().equals("chat") && !entry.blocksReadiness()
                         && markers.get(i).equals(entry.details().get("message"))
                         && client.getPlayer().getName().equals(entry.details().get("source"))

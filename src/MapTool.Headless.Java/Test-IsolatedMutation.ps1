@@ -97,7 +97,7 @@ function Test-MutationSupervisor {
     Write-Host 'PASS offline mutation supervisor report assertions (9 rejection cases).'
 }
 
-function Format-MutationFailure($Record, [string] $Source, [string] $Phase) {
+function Format-MutationFailure($Record, [string] $Source, [string] $Phase, [switch] $Restricted) {
     $allowedStages = @('startup', 'admission', 'admission-mvp2e-writer', 'next', 'move', 'reset', 'prefix', 'data', 'admission-mvp2e-observer',
         'synthetic-source-baseline', 'synthetic-start-server', 'synthetic-server-baseline', 'synthetic-expected-frames',
         'synthetic-desktop-baseline', 'synthetic-datastore-baseline', 'synthetic-policy-baseline', 'synthetic-settle', 'synthetic-server-ready',
@@ -155,7 +155,8 @@ function Format-MutationFailure($Record, [string] $Source, [string] $Phase) {
     foreach ($field in @('admissionCount', 'departureCount', 'nextCount', 'moveCount', 'initiativeWrites', 'movementWrites',
             'wireWrites', 'desktopWrites', 'verifiedWrites', 'dataCount', 'importCount', 'dataWrites')) {
         $number = $Record.$field
-        if (($number -is [int] -or $number -is [long]) -and $number -ge 0 -and $number -le 128) { $details += "$field=$number" }
+        $limit = if ($Restricted -and $field -cin @('wireWrites', 'desktopWrites', 'verifiedWrites')) { 150 } else { 128 }
+        if (($number -is [int] -or $number -is [long]) -and $number -ge 0 -and $number -le $limit) { $details += "$field=$number" }
     }
     if ($Record.uncertain -is [bool]) { $details += "uncertain=$($Record.uncertain)" }
     if ($Record.writesComplete -is [bool]) { $details += "writesComplete=$($Record.writesComplete)" }

@@ -19,6 +19,7 @@ import net.rptools.maptool.server.proto.ZoneDto;
 final class IsolatedFrameworkPursuitTransport extends IsolatedEncounterTransport {
     private final boolean combined;
     private final boolean linked;
+    private final boolean restricted;
     private final List<DatastoreWriteEvidence> dataEvidence;
     private volatile boolean wireDataVerified, wireAddOnsVerified, initialReadVerified;
     private volatile boolean dataArmed, dataConfirmed;
@@ -38,17 +39,27 @@ final class IsolatedFrameworkPursuitTransport extends IsolatedEncounterTransport
 
     IsolatedFrameworkPursuitTransport(Connection delegate, String username, IsolatedEncounterClient.Report report,
                                      boolean combined, boolean linked) {
-        super(delegate, username, report, linked ? LinkedFixture.OPERATION_COUNT : FrameworkPursuitFixture.OPERATION_COUNT,
-                linked ? LinkedFixture.FRAME_COUNT : FrameworkPursuitFixture.FRAME_COUNT);
-        require(!linked || combined);
+        this(delegate, username, report, combined, linked, false);
+    }
+
+    IsolatedFrameworkPursuitTransport(Connection delegate, String username, IsolatedEncounterClient.Report report,
+                                     boolean combined, boolean linked, boolean restricted) {
+        super(delegate, username, report, restricted ? RestrictedFixture.OPERATION_COUNT : linked ? LinkedFixture.OPERATION_COUNT : FrameworkPursuitFixture.OPERATION_COUNT,
+                restricted ? RestrictedFixture.FRAME_COUNT : linked ? LinkedFixture.FRAME_COUNT : FrameworkPursuitFixture.FRAME_COUNT);
+        require((!linked || combined) && (!restricted || linked));
         this.combined = combined;
         this.linked = linked;
+        this.restricted = restricted;
         dataEvidence = linked ? List.of(new DatastoreWriteEvidence(1), new DatastoreWriteEvidence(2))
                 : combined ? List.of(new DatastoreWriteEvidence()) : List.of();
     }
 
     boolean combined() { return combined; }
     @Override boolean linked() { return linked; }
+    @Override boolean restricted() { return restricted; }
+    AddOnLibraryListDto advertisement() { return restricted ? RestrictedFixture.advertisement() : linked ? LinkedFixture.advertisement() : CombinedFixture.advertisement(); }
+    byte[] archive() { return restricted ? RestrictedFixture.archive() : linked ? LinkedFixture.archive() : CombinedFixture.archive(); }
+    String function() { return restricted ? RestrictedFixture.FUNCTION : linked ? LinkedFixture.FUNCTION : CombinedFixture.FUNCTION; }
     int startupReads() { return linked ? LinkedFixture.MAP_IDS.size() : 1; }
     int expectedDataWrites() { return dataEvidence.size(); }
     DatastoreWriteEvidence dataEvidence() { return dataEvidence.getFirst(); }
@@ -120,13 +131,13 @@ final class IsolatedFrameworkPursuitTransport extends IsolatedEncounterTransport
 
     @Override protected boolean validAddOns(AddOnLibraryListDto libraries) {
         if (!combined) return super.validAddOns(libraries);
-        require(!wireAddOnsVerified && libraries.equals(linked ? LinkedFixture.advertisement() : CombinedFixture.advertisement()));
+        require(!wireAddOnsVerified && libraries.equals(advertisement()));
         wireAddOnsVerified = true;
         return true;
     }
 
     @Override protected int framesAfterStep(int completedOperations) {
-        return linked ? LinkedFixture.framesAfterStep(completedOperations) : FrameworkPursuitFixture.framesAfterStep(completedOperations);
+        return restricted ? RestrictedFixture.framesAfterStep(completedOperations) : linked ? LinkedFixture.framesAfterStep(completedOperations) : FrameworkPursuitFixture.framesAfterStep(completedOperations);
     }
 
     @Override protected ZoneDto fixtureBaseline(ZoneDto observed) {
@@ -146,7 +157,8 @@ final class IsolatedFrameworkPursuitTransport extends IsolatedEncounterTransport
     }
 
     @Override protected boolean validServerPolicy(ServerPolicyDto policy) {
-        return super.validServerPolicy(policy) && !policy.getVblBlocksMove();
+        return super.validServerPolicy(policy) && !policy.getVblBlocksMove()
+                && (!restricted || RestrictedFog.validPolicy(net.rptools.maptool.server.ServerPolicy.fromDto(policy)));
     }
 
     @Override protected void checkOutgoingApplication(byte[] bytes, Message message) {

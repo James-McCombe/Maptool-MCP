@@ -44,26 +44,28 @@ public final class IsolatedEncounterClient {
     }
 
     static void run(String[] args, boolean gameplay) {
-        run(args, gameplay, false, false, false, false);
+        run(args, gameplay, false, false, false, false, false);
     }
 
     static void runChase(String[] args) {
-        run(args, false, true, false, false, false);
+        run(args, false, true, false, false, false, false);
     }
 
     static void runFrameworkPursuit(String[] args) {
-        run(args, false, false, true, false, false);
+        run(args, false, false, true, false, false, false);
     }
 
     static void runCombined(String[] args) {
-        run(args, false, false, true, true, false);
+        run(args, false, false, true, true, false, false);
     }
 
     static void runLinked(String[] args) {
-        run(args, false, false, true, true, true);
+        run(args, false, false, true, true, true, false);
     }
 
-    private static void run(String[] args, boolean gameplay, boolean chase, boolean framework, boolean combined, boolean linked) {
+    static void runRestricted(String[] args) { run(args, false, false, true, true, true, true); }
+
+    private static void run(String[] args, boolean gameplay, boolean chase, boolean framework, boolean combined, boolean linked, boolean restricted) {
         int port;
         boolean writer;
         Report report;
@@ -107,13 +109,13 @@ public final class IsolatedEncounterClient {
             if (writer) {
                 // Only the isolated supervisor supplies this distinct synthetic child secret.
                 var player = player(username, System.getenv("MAPTOOL_ISOLATED_WRITER_SECRET"));
-                createTransport(username, port, report, gameplay, chase, framework, combined, linked);
+                createTransport(username, port, report, gameplay, chase, framework, combined, linked, restricted);
                 System.setOut(protocolOut); // NativeAdapter.launch takes ownership of this stream.
                 runWriter(port, player, report, gameplay, framework);
             } else {
                 try (var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
                     var player = player(username, input.readLine());
-                    createTransport(username, port, report, gameplay, chase, framework, combined, linked);
+                    createTransport(username, port, report, gameplay, chase, framework, combined, linked, restricted);
                     runObserver(new MapToolClient(player, transport), report, input, combined);
                 }
             }
@@ -132,10 +134,10 @@ public final class IsolatedEncounterClient {
     }
 
     private static void createTransport(String username, int port, Report report, boolean gameplay,
-                                        boolean chase, boolean framework, boolean combined, boolean linked) throws Exception {
+                                        boolean chase, boolean framework, boolean combined, boolean linked, boolean restricted) throws Exception {
         var connection = ConnectionFactory.getInstance().createConnection(username,
                 new RemoteServerConfig.Socket("127.0.0.1", port));
-        transport = framework ? new IsolatedFrameworkPursuitTransport(connection, username, report, combined, linked)
+        transport = framework ? new IsolatedFrameworkPursuitTransport(connection, username, report, combined, linked, restricted)
                 : gameplay ? new IsolatedGameplayTransport(connection, username, report)
                 : chase ? new IsolatedChaseTransport(connection, username, report)
                 : new IsolatedEncounterTransport(connection, username, report);
@@ -269,10 +271,10 @@ public final class IsolatedEncounterClient {
         if (wire.linked()) wire.recordDataSnapshot(data, wire.expectedDataWrites());
         else DatastoreFixture.assertData(data, true);
         onEdt(() -> {
-            var reference = IsolatedOrdinaryWriter.reference(wire.linked() ? LinkedFixture.advertisement() : CombinedFixture.advertisement());
+            var reference = IsolatedOrdinaryWriter.reference(wire.advertisement());
             require(NativeAddOns.isOnlyReference(reference)
                     && !new LibraryManager().addOnLibraryExists(reference.namespace())
-                    && !JSMacro.isFunctionDefined("js." + (wire.linked() ? LinkedFixture.FUNCTION : CombinedFixture.FUNCTION)));
+                    && !JSMacro.isFunctionDefined("js." + (wire.function())));
             return null;
         });
     }
@@ -423,6 +425,10 @@ public final class IsolatedEncounterClient {
             result.addProperty("movementWrites", transport == null ? 0 : transport.movementWrites());
             if (transport instanceof IsolatedFrameworkPursuitTransport)
                 result.addProperty("deltaWrites", transport.deltaWrites());
+            if (transport != null && transport.restricted()) {
+                result.addProperty("fogWrites", transport.fogWrites());
+                result.addProperty("chatWrites", transport.chatWrites());
+            }
             result.addProperty("wireWrites", transport == null ? 0 : transport.wireWrites());
             result.addProperty("getZoneCount", transport == null ? 0 : transport.reads());
             if (transport instanceof IsolatedFrameworkPursuitTransport wire && wire.combined()) {

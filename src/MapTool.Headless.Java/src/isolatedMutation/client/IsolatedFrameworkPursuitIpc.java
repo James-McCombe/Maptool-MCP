@@ -36,13 +36,14 @@ final class IsolatedFrameworkPursuitIpc extends MapToolClient
     private final LinkedRefreshSource linkedSource;
     private ZoneDto baseline;
     private CampaignDto linkedBaseline;
+    private RestrictedFixture.Timeline restrictedTimeline;
     private int completed;
     private Attempt attempt;
 
     IsolatedFrameworkPursuitIpc(LocalPlayer player, IsolatedFrameworkPursuitTransport wire) {
         super(player, wire);
         this.wire = wire;
-        callbacks = new FrameworkPursuitCallbacks(this, wire::wireWrites, wire.linked());
+        callbacks = new FrameworkPursuitCallbacks(this, wire::wireWrites, wire.linked(), wire.restricted());
         linkedSource = wire.linked() ? new LinkedRefreshSource(this, wire) : null;
         initialization = wire.combined() ? new CombinedInitialization(this, wire) : null;
         if (isCombined()) callbacks.combinedData(initialization);
@@ -60,6 +61,7 @@ final class IsolatedFrameworkPursuitIpc extends MapToolClient
 
     boolean isCombined() { return initialization != null; }
     boolean isLinked() { return linkedSource != null; }
+    boolean isRestricted() { return wire.restricted(); }
     NativeMutation linkedCoordinator() {
         require(isLinked() && combinedValid(), "Linked mutation source unavailable");
         return linkedSource.coordinator();
@@ -154,6 +156,7 @@ final class IsolatedFrameworkPursuitIpc extends MapToolClient
             var imported = wire.initialCampaign();
             if (isLinked()) {
                 linkedBaseline = wire.linkedBaseline();
+                if (isRestricted()) restrictedTimeline = RestrictedFixture.timeline(linkedBaseline);
                 baseline = LinkedFixture.zone(linkedBaseline, MAP_ID);
                 LinkedFixture.assertCampaign(linkedBaseline, imported);
             } else {
@@ -229,14 +232,14 @@ final class IsolatedFrameworkPursuitIpc extends MapToolClient
 
     // Only the socket-disabled scripted peer can exercise the first pair without MCP.
     void combinedExercise(int step) {
-        require(IsolatedCombinedTests.offlinePeer(wire) && step == completed && step < 2,
+        require(IsolatedCombinedTests.offlinePeer(wire) && step == completed && step < (isRestricted() ? RestrictedFixture.OPERATION_COUNT : 2),
                 "Scripted combined peer required");
         checkCombined(step);
         var before = zoneAt(frameAfter(step));
         assertZone(before, getCampaign().getZone(MAP).toDto());
         if (isLinked()) {
             assertLocal(frameAfter(step));
-            require(groupMatches(LinkedFixture.expectedCampaign(linkedBaseline, frameAfter(step))),
+            require(groupMatches(linkedCampaignAt(frameAfter(step))),
                     "Linked test baseline group differs");
         }
         callbacks.execute(baseline, step, before, zoneAt(frameAfter(step + 1)));
@@ -269,16 +272,20 @@ final class IsolatedFrameworkPursuitIpc extends MapToolClient
     }
 
     private int frameAfter(int step) {
-        return isLinked() ? LinkedFixture.framesAfterStep(step) : framesAfterStep(step);
+        return isRestricted() ? RestrictedFixture.framesAfterStep(step) : isLinked() ? LinkedFixture.framesAfterStep(step) : framesAfterStep(step);
+    }
+
+    private CampaignDto linkedCampaignAt(int frame) {
+        return isRestricted() ? restrictedTimeline.campaign(frame) : LinkedFixture.expectedCampaign(linkedBaseline, frame);
     }
 
     private ZoneDto zoneAt(int frame) {
-        return isLinked() ? LinkedFixture.zone(LinkedFixture.expectedCampaign(linkedBaseline, frame), MAP_ID)
+        return isLinked() ? LinkedFixture.zone(linkedCampaignAt(frame), MAP_ID)
                 : expectedZone(baseline, frame);
     }
 
     private void assertLocal(int frame) {
-        if (isLinked()) LinkedFixture.assertCampaign(LinkedFixture.expectedCampaign(linkedBaseline, frame), getCampaign().toDto());
+        if (isLinked()) LinkedFixture.assertCampaign(linkedCampaignAt(frame), getCampaign().toDto());
         else assertCampaign(getCampaign().toDto(), zoneAt(frame));
     }
 
@@ -309,6 +316,7 @@ final class IsolatedFrameworkPursuitIpc extends MapToolClient
                         && CAMPAIGN_ID.equals(scope.campaignId()) && MAP_ID.equals(scope.mapId())
                         && !scope.initiativePanelButtonsDisabled() && scope.serverPolicy().getUsingAstarPathfinding()
                         && !scope.serverPolicy().getVblBlocksMove()
+                        && (!isRestricted() || RestrictedFog.validPolicy(getServerPolicy()))
                         && scope.serverPolicy().getMovementMetric().name().equals("ONE_TWO_ONE")
                         && NativeContext.currentZone() == getCampaign().getZone(MAP)
                         && NativeContext.selection(NativeContext.currentZone()).getSelectedTokenIds().isEmpty());
@@ -381,14 +389,14 @@ final class IsolatedFrameworkPursuitIpc extends MapToolClient
             assertObservedGroup(raw);
             if (!dispatched) {
                 require(wire.wireWrites() == firstFrame
-                        && groupMatches(LinkedFixture.expectedCampaign(linkedBaseline, firstFrame)),
+                        && groupMatches(linkedCampaignAt(firstFrame)),
                         "Linked baseline group differs");
                 assertLocal(firstFrame);
                 checkCombined(step);
                 return target(before);
             }
             checkCombined(step + 1);
-            var finalCampaign = LinkedFixture.expectedCampaign(linkedBaseline, lastFrame);
+            var finalCampaign = linkedCampaignAt(lastFrame);
             if (groupMatches(finalCampaign)) {
                 assertLocal(lastFrame);
                 require(wire.wireWrites() == lastFrame && wire.verified() == lastFrame,
@@ -404,7 +412,7 @@ final class IsolatedFrameworkPursuitIpc extends MapToolClient
                 boolean known = false;
                 for (int frame = firstFrame; frame <= lastFrame; frame++) {
                     if (IsolatedEncounterTransport.sameZone(observed.get(id),
-                            LinkedFixture.zone(LinkedFixture.expectedCampaign(linkedBaseline, frame), id))) {
+                            LinkedFixture.zone(linkedCampaignAt(frame), id))) {
                         known = true;
                         break;
                     }
@@ -471,7 +479,7 @@ final class IsolatedFrameworkPursuitIpc extends MapToolClient
             if (isCombined()) checkCombined(step);
             if (isLinked()) {
                 assertLocal(firstFrame);
-                require(groupMatches(LinkedFixture.expectedCampaign(linkedBaseline, firstFrame)),
+                require(groupMatches(linkedCampaignAt(firstFrame)),
                         "Linked approval snapshot changed");
             }
             dispatched = true;

@@ -22,7 +22,7 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
     private final Message[] envelopes;
     private int initiativeBroadcasts;
     private int observedFrame;
-    private volatile int reads, completedOperations, initiativeWrites, movementWrites, deltaWrites;
+    private volatile int reads, completedOperations, initiativeWrites, movementWrites, deltaWrites, fogWrites, chatWrites;
     // Linked is a separate literal synthetic profile. Its native GetZone reads
     // form one serialized group, never a concurrent or atomic campaign read.
     private CampaignDto[] linkedExpected;
@@ -50,10 +50,13 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
     int movementWrites() { return movementWrites; }
     int deltaWrites() { return deltaWrites; }
     int reads() { return reads; }
-    int wireWrites() { return initiativeWrites + movementWrites + deltaWrites; }
+    int fogWrites() { return fogWrites; }
+    int chatWrites() { return chatWrites; }
+    int wireWrites() { return initiativeWrites + movementWrites + deltaWrites + fogWrites + chatWrites; }
     int verified() { return framesAfterStep(completedOperations); }
 
     boolean linked() { return false; }
+    boolean restricted() { return false; }
 
     List<String> linkedReadOrder() {
         require(linked());
@@ -155,6 +158,8 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
             if (message.hasUpdateInitiativeMsg()) initiativeWrites++;
             else if (message.hasPutTokenMsg()) movementWrites++;
             else if (message.hasUpdateTokenPropertyMsg()) deltaWrites++;
+            else if (restricted() && RestrictedFog.isFog(message)) fogWrites++;
+            else if (restricted() && RestrictedChat.isChat(message)) chatWrites++;
             else throw reject("outbound-write");
         }
     }
@@ -199,12 +204,13 @@ sealed class IsolatedEncounterTransport extends IsolatedFixtureTransport
     @Override protected void acceptCampaign(CampaignDto campaign) throws IOException {
         if (linked()) {
             linkedExpected = new CampaignDto[expected.length];
-            var baseline = LinkedFixture.baselineFor(campaign);
+            var baseline = restricted() ? RestrictedFixture.baselineFor(campaign) : LinkedFixture.baselineFor(campaign);
+            var timeline = restricted() ? RestrictedFixture.timeline(baseline) : null;
             for (int frame = 0; frame < expected.length; frame++) {
-                var complete = LinkedFixture.expectedCampaign(baseline, frame);
+                var complete = restricted() ? timeline.campaign(frame) : LinkedFixture.expectedCampaign(baseline, frame);
                 linkedExpected[frame] = complete;
                 expected[frame] = LinkedFixture.zone(complete, VanillaFixture.MAP_ID);
-                if (frame != 0) envelopes[frame - 1] = LinkedFixture.envelope(baseline, frame);
+                if (frame != 0) envelopes[frame - 1] = restricted() ? timeline.envelope(frame) : LinkedFixture.envelope(baseline, frame);
             }
             LinkedFixture.assertCampaign(writer ? linkedBaseline() : linkedFinal(), campaign);
             if (writer) report.state("ready", LinkedFixture.zone(campaign, VanillaFixture.MAP_ID), 0, mapDigests(campaign));

@@ -37,6 +37,8 @@ import net.rptools.maptool.headless.IsolatedNetworkGuard;
 import net.rptools.maptool.headless.IsolatedPreferencesFactory;
 import net.rptools.maptool.headless.LinkedFixture;
 import net.rptools.maptool.headless.OrdinaryFixture;
+import net.rptools.maptool.headless.RestrictedFixture;
+import net.rptools.maptool.headless.RestrictedFog;
 import net.rptools.maptool.headless.VanillaFixture;
 import net.rptools.maptool.model.gamedata.DataStoreManager;
 import net.rptools.maptool.model.gamedata.GameDataImporter;
@@ -62,8 +64,10 @@ import net.rptools.maptool.server.proto.PathDto;
 import net.rptools.maptool.server.proto.PutTokenMsg;
 import net.rptools.maptool.server.proto.ServerPolicyDto;
 import net.rptools.maptool.server.proto.TokenDto;
+import net.rptools.maptool.server.proto.TokenUpdateDto;
 import net.rptools.maptool.server.proto.UpdateDataMsg;
 import net.rptools.maptool.server.proto.UpdateInitiativeMsg;
+import net.rptools.maptool.server.proto.UpdateTokenPropertyMsg;
 import net.rptools.maptool.server.proto.ZoneDto;
 
 /** Synthetic-only host compiled in a separate test output, using the existing desktop host overlay. */
@@ -91,7 +95,8 @@ public final class IsolatedHost {
     private static volatile String modelCheck;
     private static Path report;
     private static boolean reportCreated;
-    private static boolean encounter, chase, gameplay, datastore, ordinary, framework, combined, linked;
+    private static boolean encounter, chase, gameplay, datastore, ordinary, framework, combined, linked, restricted;
+    private static RestrictedHostEvidence restrictedEvidence;
     private static String gmPassword, playerPassword;
     private static CampaignDto campaignBaseline;
     private static ZoneDto originalZone, finalZone, desktopBaseline;
@@ -110,11 +115,12 @@ public final class IsolatedHost {
     public static void main(String[] args) {
         try {
             if (args.length != 1 && !(args.length == 2
-                    && List.of("encounter", "chase", "gameplay", "datastore", "ordinary", "framework", "combined", "linked").contains(args[1]))) {
+                    && List.of("encounter", "chase", "gameplay", "datastore", "ordinary", "framework", "combined", "linked", "restricted").contains(args[1]))) {
                 throw new IllegalArgumentException("Invalid host arguments");
             }
             encounter = args.length == 2 && "encounter".equals(args[1]);
-            linked = args.length == 2 && "linked".equals(args[1]);
+            restricted = args.length == 2 && "restricted".equals(args[1]);
+            linked = restricted || (args.length == 2 && "linked".equals(args[1]));
             combined = linked || (args.length == 2 && "combined".equals(args[1]));
             framework = combined || (args.length == 2 && "framework".equals(args[1]));
             chase = framework || (args.length == 2 && "chase".equals(args[1]));
@@ -164,10 +170,12 @@ public final class IsolatedHost {
             stage = "synthetic-source-baseline";
             var source = edt(() -> {
                 VanillaFixture.installImage();
-                var campaign = linked ? LinkedFixture.createCampaign() : chase ? ChaseFixture.createCampaign()
+                var campaign = restricted ? RestrictedFixture.createCampaign()
+                        : linked ? LinkedFixture.createCampaign() : chase ? ChaseFixture.createCampaign()
                         : encounter ? EncounterFixture.createCampaign() : VanillaFixture.createCampaign();
                 var expected = campaign.toDto();
-                if (linked) LinkedFixture.assertBaseline(expected);
+                if (restricted) RestrictedFixture.assertBaseline(expected);
+                else if (linked) LinkedFixture.assertBaseline(expected);
                 else assertBaseline(VanillaFixture.zone(campaign));
                 stage = "synthetic-start-server";
                 MapTool.disconnect();
@@ -182,6 +190,7 @@ public final class IsolatedHost {
                     policy.setMovementMetric(WalkerMetric.ONE_TWO_ONE);
                     policy.setVblBlocksMove(false);
                 }
+                if (restricted) RestrictedFog.configurePolicy(policy);
                 // Null announcement ID, ephemeral loopback socket, no registration, WebRTC or UPnP.
                 MapTool.startServer(null, config, false, policy, campaign, database, player);
                 return expected;
@@ -192,9 +201,11 @@ public final class IsolatedHost {
             originalZone = linked ? LinkedFixture.zone(authoritative, VanillaFixture.MAP_ID) : authoritative.getZones(0);
             // Stock Campaign copies generate new token exposed-area IDs. Validate the
             // resulting complete zone against the independent synthetic fixture here.
-            if (linked) LinkedFixture.assertBaseline(authoritative);
+            if (restricted) RestrictedFixture.assertBaseline(authoritative);
+            else if (linked) LinkedFixture.assertBaseline(authoritative);
             else assertBaseline(originalZone);
             stage = "synthetic-expected-frames";
+            RestrictedFixture.Timeline restrictedTimeline = null;
             if (linked) {
                 var campaigns = new ArrayList<CampaignDto>();
                 var frames = new ArrayList<Message>();
@@ -203,9 +214,17 @@ public final class IsolatedHost {
                     campaigns.add(authoritative);
                     frames.add(LinkedFixture.update(i));
                 }
-                for (int i = 1; i <= LinkedFixture.FRAME_COUNT; i++) {
-                    campaigns.add(LinkedFixture.expectedCampaign(authoritative, i));
-                    frames.add(LinkedFixture.envelope(authoritative, i));
+                if (restricted) {
+                    restrictedTimeline = edt(() -> RestrictedFixture.timeline(authoritative));
+                    for (int i = 1; i <= RestrictedFixture.FRAME_COUNT; i++) {
+                        campaigns.add(restrictedTimeline.campaign(i));
+                        frames.add(restrictedTimeline.envelope(i));
+                    }
+                } else {
+                    for (int i = 1; i <= LinkedFixture.FRAME_COUNT; i++) {
+                        campaigns.add(LinkedFixture.expectedCampaign(authoritative, i));
+                        frames.add(LinkedFixture.envelope(authoritative, i));
+                    }
                 }
                 linkedExpectedCampaigns = List.copyOf(campaigns);
                 expectedZones = campaigns.stream().map(campaign -> LinkedFixture.zone(campaign, VanillaFixture.MAP_ID)).toList();
@@ -251,6 +270,11 @@ public final class IsolatedHost {
                 if (linked) {
                     linkedDesktopBaseline = linkedDesktopBaseline(source);
                     LinkedFixture.assertCampaign(linkedDesktopBaseline, edt(() -> MapTool.getCampaign().toDto()));
+                    if (restricted) {
+                        var timeline = restrictedTimeline;
+                        restrictedEvidence = edt(() -> new RestrictedHostEvidence(
+                                linkedDesktopBaseline, linkedExpectedCampaigns, expectedFrames, timeline));
+                    }
                 } else {
                     desktopBaseline = expectedDesktopBaseline();
                     VanillaFixture.assertZone(desktopBaseline, edt(() -> VanillaFixture.zone(MapTool.getCampaign())));
@@ -286,6 +310,7 @@ public final class IsolatedHost {
             event.addProperty("address", "127.0.0.1");
             event.addProperty("port", port);
             event.addProperty("hostName", HOST);
+            if (restricted) event.add("gameplaySchedule", restrictedEvidence.schedule());
             if (gameplay || datastore || chase) writeCounts(event);
             write(event);
         } catch (Throwable error) {
@@ -331,7 +356,8 @@ public final class IsolatedHost {
 
     public static AddOnLibraryListDto fixtureAdvertisement(AddOnLibraryListDto original) {
         require(original.getLibrariesCount() == 0, "Unexpected native add-on advertisement");
-        return linked ? LinkedFixture.advertisement() : combined ? CombinedFixture.advertisement()
+        return restricted ? RestrictedFixture.advertisement()
+                : linked ? LinkedFixture.advertisement() : combined ? CombinedFixture.advertisement()
                 : ordinary ? OrdinaryFixture.advertisement() : original;
     }
 
@@ -429,7 +455,10 @@ public final class IsolatedHost {
                 && reads.incrementAndGet() <= (sessionNumber == 0 ? (encounter || chase ? 512 : 128) : 8)) return;
         int count = acceptedWrites.get();
         if (permittedArmedWrite(sessionNumber, verifiedOperations, armedOperation, count, expectedFrames, bytes, message)
-                && acceptedWrites.compareAndSet(count, count + 1)) return;
+                && acceptedWrites.compareAndSet(count, count + 1)) {
+            if (restricted && !restrictedEvidence.record(count, message)) abort("remote protocol frame rejected");
+            return;
+        }
         abort("remote protocol frame rejected");
     }
 
@@ -529,7 +558,12 @@ public final class IsolatedHost {
             var settled = settle(finalZone, false, operationCount());
             stopping = true;
             ready = false;
-            edt(() -> { MapTool.disconnect(); MapTool.stopServer(); return null; });
+            edt(() -> {
+                if (restricted) restrictedEvidence.close();
+                MapTool.disconnect();
+                MapTool.stopServer();
+                return null;
+            });
             var event = evidence("shutdown", settled);
             event.addProperty("admissionCount", admissions.get());
             event.addProperty("departureCount", departures.get());
@@ -634,6 +668,7 @@ public final class IsolatedHost {
     }
 
     private static int operationCount() {
+        if (restricted) return LinkedFixture.DATA_COUNT + RestrictedFixture.FRAME_COUNT;
         if (linked) return LinkedFixture.DATA_COUNT + LinkedFixture.FRAME_COUNT;
         if (combined) return 1 + FrameworkPursuitFixture.FRAME_COUNT;
         if (gameplay) return 5;
@@ -644,11 +679,13 @@ public final class IsolatedHost {
     }
 
     private static int approvalCount() {
+        if (restricted) return RestrictedFixture.OPERATION_COUNT;
         if (linked) return LinkedFixture.OPERATION_COUNT;
         return framework ? FrameworkPursuitFixture.OPERATION_COUNT : gameplay ? 4 : operationCount();
     }
 
     private static int framesAfterStep(int step) {
+        if (restricted) return LinkedFixture.DATA_COUNT + RestrictedFixture.framesAfterStep(step);
         if (linked) return LinkedFixture.DATA_COUNT + LinkedFixture.framesAfterStep(step);
         if (combined) return 1 + FrameworkPursuitFixture.framesAfterStep(step);
         if (framework) return FrameworkPursuitFixture.framesAfterStep(step);
@@ -663,7 +700,12 @@ public final class IsolatedHost {
 
     private static void writeCounts(JsonObject event) {
         int accepted = acceptedWrites.get();
-        if (linked) {
+        if (restricted) {
+            if (restrictedEvidence != null) {
+                restrictedEvidence.counts(event, accepted, desktopWrites.get(), verifiedOperations,
+                        importedWrites.get(), reads.get());
+            }
+        } else if (linked) {
             int data = Math.min(accepted, LinkedFixture.DATA_COUNT);
             int moves = accepted > LinkedFixture.DATA_COUNT ? 1 : 0;
             int deltas = Math.max(0, Math.min(4, accepted - LinkedFixture.DATA_COUNT - moves));
@@ -738,8 +780,9 @@ public final class IsolatedHost {
                     var expectedCampaign = linkedExpectedCampaigns.get(writes);
                     LinkedFixture.assertCampaign(expectedCampaign, campaign);
                     modelCheck = "desktop-campaign";
-                    LinkedFixture.assertCampaign(expectedLinkedDesktopCampaign(expectedCampaign, writes),
-                            MapTool.getCampaign().toDto());
+                    if (restricted) restrictedEvidence.verifyDesktop(MapTool.getCampaign().toDto(), writes);
+                    else LinkedFixture.assertCampaign(expectedLinkedDesktopCampaign(expectedCampaign, writes),
+                                MapTool.getCampaign().toDto());
                     modelCheck = null;
                     // Evidence comes from the observed authoritative DTO after both independent
                     // model comparisons, including both linked off-map tokens and the decoy.
@@ -783,7 +826,10 @@ public final class IsolatedHost {
         for (int index = 0; index < campaign.getZonesCount(); index++) {
             var zone = campaign.getZones(index).toBuilder();
             for (var token : zone.getTokensList()) {
-                zone.putExposedAreaMeta(token.getExposedAreaGuid(), zone.getExposedArea());
+                // Zone's copy constructor calls getExposedAreaMetaData on the
+                // source, creating empty token histories even with global fog.
+                zone.putExposedAreaMeta(token.getExposedAreaGuid(),
+                        net.rptools.maptool.server.Mapper.map(new java.awt.geom.Area()));
             }
             campaign.setZones(index, zone);
         }
@@ -925,6 +971,7 @@ public final class IsolatedHost {
 
     private static JsonObject armedEvidence(String type, ZoneDto zone, int step) throws Exception {
         var event = linked || combined && step == 0 ? evidence(type, zone) : named(type);
+        if (restricted && step > 0) event.add("gameplay", restrictedEvidence.schedule().get(step - 1));
         if (linked || combined && step == 0) {
             event.addProperty("name", sessionName);
             writeCounts(event);
@@ -1079,6 +1126,101 @@ public final class IsolatedHost {
             combinedReportTests();
             linkedDesktopAndReportTests();
             System.out.println("Isolated mutation host policy tests passed");
+        }
+
+        public static final class RestrictedPolicyTests {
+            public static void main(String[] args) {
+                IsolatedNetworkGuard.requireMode("offline");
+                require(args.length == 0, "Unexpected restricted test arguments");
+                restrictedPolicyTests();
+                System.out.println("PASS restricted synthetic host policy");
+            }
+        }
+
+        private static void restrictedPolicyTests() {
+            restrictedTargetTests();
+            var source = RestrictedFixture.initialCampaign();
+            var desktop = linkedDesktopBaseline(source);
+            var active = LinkedFixture.zone(desktop, VanillaFixture.MAP_ID);
+            require(!net.rptools.maptool.server.Mapper.map(active.getExposedArea()).isEmpty()
+                    && active.getExposedAreaMetaCount() == active.getTokensCount()
+                    && active.getExposedAreaMetaMap().values().stream()
+                            .allMatch(area -> net.rptools.maptool.server.Mapper.map(area).isEmpty()),
+                    "Desktop copied global exposure into individual histories");
+
+            var first = ChaseFixture.ACTOR_IDS.getFirst();
+            var actor = VanillaFixture.token(active, first).toBuilder().setExposedAreaGuid("new-id").build();
+            var server = source.toBuilder();
+            var serverZone = LinkedFixture.zone(source, VanillaFixture.MAP_ID);
+            server.getZonesBuilder(source.getZonesList().indexOf(serverZone))
+                    .setTokens(serverZone.getTokensList().indexOf(VanillaFixture.token(serverZone, first)), actor);
+            var put = Message.newBuilder().setPutTokenMsg(PutTokenMsg.newBuilder()
+                    .setZoneGuid(VanillaFixture.MAP_ID).setToken(actor)).build();
+            var result = RestrictedHostEvidence.project(desktop, server.build(), put);
+            var after = LinkedFixture.zone(result, VanillaFixture.MAP_ID);
+            require(VanillaFixture.token(after, first).equals(actor)
+                            && after.getExposedAreaMetaMap().equals(active.getExposedAreaMetaMap()),
+                    "Restricted desktop did not preserve exposure identities");
+
+            restricted = linked = true;
+            try {
+                require(approvalCount() == 20 && operationCount() == 150 && framesAfterStep(0) == 2
+                        && framesAfterStep(20) == 150, "Unexpected restricted timeline");
+                for (int step = 1; step <= 20; step++) {
+                    int size = switch (step) {
+                        case 2, 12 -> 18;
+                        case 3, 13 -> 4;
+                        default -> step % 2 == 0 ? 12 : 1;
+                    };
+                    require(framesAfterStep(step) - framesAfterStep(step - 1) == size,
+                            "Unexpected restricted frame group");
+                }
+                var messages = net.rptools.maptool.headless.RestrictedChat.envelopes(first);
+                var notGm = messages.getFirst();
+                var gm = messages.getLast();
+                require(permittedArmedWrite(0, 0, 2, 0, messages, notGm.toByteArray(), notGm)
+                                && !permittedArmedWrite(0, 0, 2, 0, messages, gm.toByteArray(), gm)
+                                && !permittedArmedWrite(0, 0, 1, 1, messages, gm.toByteArray(), gm)
+                                && !permittedArmedWrite(1, 0, 2, 1, messages, gm.toByteArray(), gm)
+                                && !permittedArmedWrite(0, 0, 2, 1, messages, notGm.toByteArray(), gm),
+                        "Restricted recipient, ordering or arm checks failed");
+            } finally {
+                restricted = linked = false;
+            }
+        }
+
+        private static Message target(String map, String token, TokenUpdateDto kind) {
+            return Message.newBuilder().setUpdateTokenPropertyMsg(UpdateTokenPropertyMsg.newBuilder()
+                    .setZoneGuid(map).setTokenGuid(token).setProperty(kind)).build();
+        }
+
+        private static void restrictedTargetTests() {
+            var targets = new RestrictedHostEvidence.Targets();
+            var master = target(RestrictedFixture.MASTER_MAP_ID, RestrictedFixture.MASTER_ID, TokenUpdateDto.setState);
+            var copy = target(RestrictedFixture.COPY_MAP_ID, RestrictedFixture.COPY_ID, TokenUpdateDto.setState);
+            var next = Message.newBuilder().setUpdateInitiativeMsg(UpdateInitiativeMsg.getDefaultInstance()).build();
+            for (int turn = 1; turn <= 10; turn++) {
+                var actor = ChaseFixture.ACTOR_IDS.get(turn % 5);
+                var state = target(VanillaFixture.MAP_ID, actor, TokenUpdateDto.setState);
+                for (int i = 0; i < 6; i++) {
+                    require(turn % 5 == 1 ? targets.record(master) && targets.record(copy) : targets.record(state),
+                            "Restricted target rejected");
+                }
+                require(!targets.closed(), "Partial restricted turn accepted");
+                for (int i = 0; i < 3; i++) {
+                    require(targets.record(target(VanillaFixture.MAP_ID, actor, TokenUpdateDto.setProperty)),
+                            "Restricted actor counter rejected");
+                }
+                require(targets.record(next) && targets.closed(), "Complete restricted turn rejected");
+            }
+            require(targets.encounterState == 48 && targets.encounterProperty == 30 && targets.masterState == 12
+                    && targets.copyState == 12 && targets.decoy == 0, "Wrong restricted target totals");
+            var invalid = new RestrictedHostEvidence.Targets();
+            require(!invalid.record(target(RestrictedFixture.MASTER_MAP_ID, RestrictedFixture.COPY_ID, TokenUpdateDto.setState))
+                    && !invalid.record(target(VanillaFixture.MAP_ID, RestrictedFixture.PC, TokenUpdateDto.setState))
+                    && !invalid.record(target(RestrictedFixture.COPY_MAP_ID, RestrictedFixture.DECOY_ID, TokenUpdateDto.setState))
+                    && invalid.decoy == 1 && !invalid.closed() && !new RestrictedHostEvidence.Targets().record(next),
+                    "Restricted target mismatch accepted");
         }
 
         private static void desktopBaselineTests() {
