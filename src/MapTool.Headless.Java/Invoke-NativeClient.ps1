@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)] [string] $JavaHome,
     [Parameter(Mandatory)] [string] $MapToolApp,
     [Parameter(Mandatory)] [string] $UpstreamSource,
-    [ValidateSet('Build', 'Test', 'TestMutationSafety', 'TestInitiativeAdvance', 'TestTokenMovement',
+    [ValidateSet('Build', 'Test', 'TestMutationSafety', 'TestInitiativeAdvance', 'TestTokenMovement', 'TestGameplay',
         'TestPathfinding', 'TestSemantic', 'TestDatastore', 'TestControlled', 'TestHarness',
         'TestLauncher', 'ExportProbe', 'LiveObserve', 'LiveRun', 'LiveVerify', 'Run')] [string] $Action = 'Build',
     [string[]] $ClientArguments = @()
@@ -12,7 +12,7 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $buildPath = 'artifacts/native-headless'
 $livePhases = @{ LiveObserve = 'observe'; LiveRun = 'run'; LiveVerify = 'verify' }
 $livePhase = $livePhases[$Action]
-$restrictedOffline = $Action -in @('TestMutationSafety', 'TestInitiativeAdvance', 'TestTokenMovement', 'TestLauncher', 'ExportProbe')
+$restrictedOffline = $Action -in @('TestMutationSafety', 'TestInitiativeAdvance', 'TestTokenMovement', 'TestGameplay', 'TestLauncher', 'ExportProbe')
 $liveRoot = Join-Path $repo "$buildPath/live-probe"
 if ($livePhase) {
     # Never let client arguments expand to Java argument files or select an internal child mode.
@@ -169,6 +169,11 @@ if ($Action -in @('Test', 'TestTokenMovement')) {
             '-cp' $classpath net.rptools.maptool.headless.NativeMovementSessionTests $scenario
         if ($LASTEXITCODE -ne 0) { throw "Offline token movement scenario failed: $scenario" }
     }
+}
+if ($Action -in @('Test', 'TestGameplay')) {
+    # The integrated Java suite stays independent of .NET. The focused action
+    # additionally exercises the MCP client against the actual offline Java process.
+    & (Join-Path $PSScriptRoot 'OfflineGameplayTests.ps1') -JavaExe $java -ClassPath $classpath -WithMcp:($Action -eq 'TestGameplay')
 }
 if ($Action -in @('Test', 'TestPathfinding')) {
     foreach ($testClass in @('net.rptools.maptool.client.walker.astar.PathPreviewTests',

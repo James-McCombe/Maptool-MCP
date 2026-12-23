@@ -1,5 +1,23 @@
 # Milestone history and validation
 
+## MVP 2H offline synthetic gameplay proofs
+
+Added [guarded 1.18.9 callback fixtures](docs/NATIVE-MUTATION-ASSESSMENT.md#offline-synthetic-gameplay-evidence-mvp-2h)
+for initiative, movement, one-use approvals and first-write diagnostics.
+The pit fixture verifies a reset followed by a freshly approved move along
+the original route to the first crossing. The retained effect occurs once.
+A separate Next in the same synthetic session preserves the shortened path.
+Four MCP checks verify refusal of both tools under vanilla authorization when
+handlers are present. Hosted execution remains unverified and the connected
+6C.3D outcome remains unknown.
+
+The integrated Java run passed all 70 existing top-level invocations and
+the first 38 gameplay cases. The final [focused run](src/MapTool.Headless.Java/README.md#build-and-test)
+passed all 39 gameplay cases, including the added pit-then-Next check,
+and all four MCP cases. The Release solution build had no warnings or
+errors. All 474 .NET tests passed with the four cross-language cases
+enabled and no skips.
+
 ## MVP 2F.9 live vanilla GM validation
 
 The production [scoped MCP launch](README.md#vanilla-mutation-readiness-mvp-2f)

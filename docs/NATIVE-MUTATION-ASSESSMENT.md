@@ -182,6 +182,70 @@ Matching initiative or token DTOs alone cannot establish framework completion.
 No live experiment, framework support or change to the existing execution
 authorization boundary is authorized by these findings.
 
+## Offline synthetic gameplay evidence (MVP 2H)
+
+The [focused launcher](../src/MapTool.Headless.Java/README.md#build-and-test)
+runs fixed test scripts on 1.18.9 in headless JVMs with the existing offline
+network guard and in-memory preferences. No production tool or overlay changed.
+
+### Initiative and authority (2H.1–2H.2)
+
+[NativeGameplayInitiativeTests](../src/MapTool.Headless.Java/src/test/java/net/rptools/maptool/headless/NativeGameplayInitiativeTests.java)
+calls `InitiativeList.nextInitiative()` with real synthetic Lib: token
+handlers. All eligible request handlers ran even after a veto. A veto could
+still produce an unchanged full-list command. The selected map could differ
+from the list's map, and a parser failure or silent abort could still leave
+the new turn active. The tests check callback entry, exit, arguments, local
+errors and attempted commands separately from final state.
+
+[NativeGameplayAuthority](../src/MapTool.Headless.Java/src/test/java/net/rptools/maptool/headless/NativeGameplayAuthority.java)
+is a test-only, single-use approval model. It binds a fixed callback and its
+expected ordered effects to the proposed operation and snapshot. A denial
+runs no handler. A stale map or selection blocks dispatch. Missing or extra
+effects, reentrancy and uncertain results retire the fixture. The fixture can
+detect its own completion markers and reject simulated deferred work. It
+cannot observe arbitrary third-party script completion or constrain all
+gameplay dispatch using the existing initialization guards.
+
+### Pit entry and movement history (2H.3)
+
+[NativeGameplayMovementTests](../src/MapTool.Headless.Java/src/test/java/net/rptools/maptool/headless/NativeGameplayMovementTests.java)
+captures the full move before a fixed `onTokenMove` script sets one property
+and vetoes. A separately approved reset restores the start and clears the
+path. After verifying that reset, a fresh approval moves the actor along the
+original route through the first pit square. The final history contains
+exactly that prefix, and the effect occurs once. The synthetic script
+deliberately permits landing on the entry square. Other frameworks may
+respond differently. The tests also cover off-path movement, multiple
+intersections, denied follow-up and stale or inconsistent observations.
+In the combined case, a separately approved native Next in the same
+session advances initiative while preserving the exact shortened path,
+selection and property effect.
+
+The proof uses native grid conversion and `EventMacroUtil` with explicit map
+context in place of the renderer-dependent entry point. It calls the pinned
+private `TokenMoveFunctions.crossedPoints` geometry method by reflection in
+tests only. A local command sink records token envelopes and applies the
+single permitted property update. This does not establish desktop parity,
+remote application, fog recovery or automatic rollback.
+
+### MCP boundary and initialization readiness (2H.4–2H.5)
+
+The production Java observer queries check local encounter and token details
+against the same synthetic models. [Four MCP cases](../tests/MapTool.Protocol.Tests/NativeMcpCallbackBoundaryTests.cs)
+use the real C# client, server and Java responder over process pipes. On
+a campaign with handlers, both tools reject preview and execution under
+vanilla authorization, without prompting or changing state. Reads remain
+available. Positive MCP callback execution and host verification remain open.
+
+[NativeGameplayReadinessTests](../src/MapTool.Headless.Java/src/test/java/net/rptools/maptool/headless/NativeGameplayReadinessTests.java)
+distinguishes success, rejection before the local write, a frame mismatch,
+failure inside the simulated dispatch and failure after command return.
+Reordered JSON can be equivalent as data yet fail an exact comparison after
+the local write. The test retains byte checks and uses a capture-only sink.
+This is one possible failure mechanism. The connected 6C.3D outcome is still
+unknown and its authorization remains spent.
+
 ## Reuse trade-off
 
 Adapting pinned primitives is moderate work and avoids another protocol stack or pathfinder. A client-only backport cannot change server ordering. A matched upgrade is substantially larger and leaves callbacks coupled to the UI. Upstream `ServerMessageHandlerModelThreadTest` covers map and label events. `InitiativeListTest` covers current-entry handling during edits. Reuse these patterns and add direct write/read cases. A dedicated server still needs independent verification because `InitiativeList.getZone()` can consult the global client campaign. Verify licensing and provenance before adapting external material.

@@ -60,9 +60,21 @@ $native = @{
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestInitiativeAdvance
 # Offline focused MVP 2D native token movement
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestTokenMovement
-# Offline integrated suite, including spatial, vision, activity, chat and mutation safeguards
+# Offline MVP 2H gameplay fixtures and cross-language MCP checks
+.\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action TestGameplay
+# Integrated Java suite, including the offline gameplay fixtures
 .\src\MapTool.Headless.Java\Invoke-NativeClient.ps1 @native -Action Test
 ```
+
+`TestGameplay` takes no client arguments. It runs the [synthetic callback
+proofs](../../docs/NATIVE-MUTATION-ASSESSMENT.md#offline-synthetic-gameplay-evidence-mvp-2h)
+with isolated preferences and the Java 21 offline network guard. It then
+runs four C# MCP checks against a synthetic Java process over stdio.
+These require the [.NET SDK](../../README.md#prerequisites) and previously
+restored test dependencies. The launcher uses `dotnet test --no-restore`.
+The integrated Java `Test` action includes the Java cases only. A standalone
+.NET run without the fixture reports the four cross-language rows as skipped.
+No server, campaign file or credentials are needed.
 
 The offline tests use native model, transport and socket-free registration
 fixtures, including a simulated connection lifecycle. They require no live
