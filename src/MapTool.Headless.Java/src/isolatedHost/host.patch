@@ -327,7 +327,7 @@
 +        net.rptools.maptool.isolatedhost.IsolatedHost.blockedPeer("clientInbound");
 +        return;
 +      }
-+      net.rptools.maptool.isolatedhost.IsolatedHost.requireHostIncoming(msg);
++      net.rptools.maptool.isolatedhost.IsolatedHost.requireHostIncoming(message, msg);
        log.debug("{} got: {}", id, msgType);
  
        switch (msgType) {

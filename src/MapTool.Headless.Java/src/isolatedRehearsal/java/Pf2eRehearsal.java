@@ -40,6 +40,7 @@ import net.rptools.maptool.util.PersistenceUtil;
 /** One-process offline rehearsal using only the original reviewed PF2e campaign bytes. */
 public final class Pf2eRehearsal {
     private static final String ORDINARY_MODE = "ordinary-initialization";
+    private static final String PURSUIT_MODE = "pursuit";
     private static final String NAMESPACE = "ca.pz2e";
     private static final String VERSION = "0.16.0";
     private static final String ASSET = "c6708ef88cbd167a4f45a29d880d75b4";
@@ -65,6 +66,11 @@ public final class Pf2eRehearsal {
     private static volatile String stage = "guard";
     private static volatile PreparationStatus lastPreparation = new PreparationStatus("not-started", "", false, false);
     private static boolean ordinary;
+    private static boolean pursuit;
+    private static boolean campaignDtoRoundTrip;
+    private static String transfer;
+    private static DataStoreDto transferData;
+    private static volatile Pf2ePursuit gameplay;
     private static long processDeadline;
     private static volatile NativeFixtureClient ordinaryClient;
     private static volatile Pf2eEffects ordinaryEffects;
@@ -77,11 +83,20 @@ public final class Pf2eRehearsal {
         Path report;
         try {
             IsolatedNetworkGuard.requireMode("offline");
-            require((args.length == 2 || (args.length == 3 && ORDINARY_MODE.equals(args[2])))
+            campaignDtoRoundTrip = args.length == 3 && "pursuit-dto".equals(args[2]);
+            pursuit = campaignDtoRoundTrip || (args.length == 3 && PURSUIT_MODE.equals(args[2]));
+            if (args.length == 4) {
+                require(ORDINARY_MODE.equals(args[2]) && Set.of("producer", "consumer").contains(args[3])
+                        && System.console() == null);
+                transfer = args[3];
+            }
+            require((args.length == 2 || (args.length == 3 && (ORDINARY_MODE.equals(args[2]) || pursuit))
+                    || transfer != null) && ((!pursuit && transfer == null)
+                    || "pf2e-pursuit".equals(System.getProperty("isolated.fixture.profile")))
                     && GraphicsEnvironment.isHeadless()
                     && Boolean.getBoolean("maptool.stageOne"));
-            ordinary = args.length == 3;
-            processDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(ordinary ? 300 : 90);
+            ordinary = args.length >= 3;
+            processDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(pursuit ? 480 : ordinary ? 300 : 90);
             report = Path.of(args[1]).toAbsolutePath().normalize();
             Path root = Path.of(System.getProperty("isolated.root"));
             require(report.startsWith(root) && report.getFileName().toString().endsWith(".json")
@@ -93,6 +108,7 @@ public final class Pf2eRehearsal {
 
         // Native parser/library diagnostic output can contain source, values and identifiers.
         // The only retained output of this rehearsal is the bounded JSON report below.
+        PrintStream privatePipe = "producer".equals(transfer) ? System.out : null;
         System.setOut(new PrintStream(OutputStream.nullOutputStream()));
         System.setErr(new PrintStream(OutputStream.nullOutputStream()));
         Thread.ofVirtual().start(() -> {
@@ -108,10 +124,19 @@ public final class Pf2eRehearsal {
 
         int exit = 1;
         try {
+            if (privatePipe != null) Pf2eFrameTransfer.requireProducer(System.in);
             JsonObject result = run(Path.of(args[0]));
             boolean written = writeReport(report, result);
-            String expected = ordinary ? "ordinary-complete" : "controlled-rejection";
-            exit = written && result.get("outcome").getAsString().equals(expected) ? 0 : 1;
+            String expected = pursuit ? "pursuit-complete" : ordinary ? "ordinary-complete" : "controlled-rejection";
+            if (written && result.get("outcome").getAsString().equals(expected)) {
+                if (privatePipe != null) {
+                    // The one-use private channel is armed before startup. No data enters
+                    // it until the producer has passed effects verification and cleanup.
+                    Pf2eFrameTransfer.write(privatePipe, transferData);
+                    require(!privatePipe.checkError());
+                }
+                exit = 0;
+            }
         } catch (Throwable error) {
             var failed = ordinary ? ordinaryProgress("failed") : result("failed");
             var diagnostic = ordinary ? ordinaryFailureDiagnostic(error, ordinaryInitialization == null
@@ -130,8 +155,8 @@ public final class Pf2eRehearsal {
         require(path.toAbsolutePath().normalize().startsWith(Path.of(System.getProperty("isolated.root")))
                 && path.getFileName().toString().equals("pf2eTestCampaign.cmpgn"));
         CampaignPreflight.verify(path);
-        var effects = ordinary ? new Pf2eEffects() : null;
-        var client = ordinary ? new NativeFixtureClient(effects) : new NativeFixtureClient();
+        var effects = ordinary ? new Pf2eEffects(transfer != null) : null;
+        var client = pursuit ? new NativeFixtureClient.Pursuit(effects) : new NativeFixtureClient(effects);
         if (ordinary) {
             ordinaryEffects = effects;
             ordinaryClient = client;
@@ -169,11 +194,20 @@ public final class Pf2eRehearsal {
         require(manifest.getLibrariesCount() == 1 && manifest.getLibraries(0).getMd5Hash().equals(ASSET)
                 && manifest.getLibraries(0).getDetails().getNamespace().equals(NAMESPACE)
                 && manifest.getLibraries(0).getDetails().getVersion().equals(VERSION));
+        if (pursuit || transfer != null) require(NativeConnectedFixtureClient.PF2E_ARCHIVE_SHA256.equals(
+                NativeConnectedFixtureClient.sha256(archive)));
         CampaignPreflight.verify(path);
+        if ("consumer".equals(transfer)) data = Pf2eFrameTransfer.read(System.in, data);
 
         stage = "passive-campaign-install";
+        var packedReceiver = campaignDtoRoundTrip ? persisted.campaign : null;
         EventQueue.invokeAndWait(() -> {
             client.getPlayer().setRole(Player.Role.GM);
+            if (campaignDtoRoundTrip) {
+                // A fresh client reconstructs the model from the campaign DTO, losing
+                // object identity shared by XStream metadata under different keys.
+                persisted.campaign = Campaign.fromDto(persisted.campaign.toDto());
+            }
             client.setCampaign(persisted.campaign);
             StageOne.campaignReceived();
             NativeAdapter.selection.reconcile(client);
@@ -181,6 +215,7 @@ public final class Pf2eRehearsal {
                 var current = persisted.campaign.getZone(persisted.currentZoneId);
                 if (current != null) NativeAdapter.selection.switchTo(current);
             }
+            requirePursuitMap(client);
         });
         NativeGameData.receiveHandshake(ConnectionSuccessfulMsg.newBuilder().setGameDataDto(data).build());
         NativeAddOns.receiveHandshake(manifest);
@@ -221,7 +256,7 @@ public final class Pf2eRehearsal {
             EventQueue.invokeAndWait(() -> lastPreparation = readPreparationStatus(parameters, archive.length));
         }
 
-        if (ordinary) return ordinaryInitialization(path, client, effects, persisted.campaign, parameters);
+        if (ordinary) return ordinaryInitialization(path, client, effects, persisted.campaign, parameters, packedReceiver);
 
         stage = "ordinary-initialization";
         var existingButtons = new AtomicReference<ButtonInventory>();
@@ -290,12 +325,14 @@ public final class Pf2eRehearsal {
     }
 
     private static JsonObject ordinaryInitialization(Path path, NativeFixtureClient client, Pf2eEffects effects,
-                                                      Campaign campaign, JsonObject parameters) throws Exception {
+                                                      Campaign campaign, JsonObject parameters,
+                                                      Campaign packedReceiver) throws Exception {
         stage = "ordinary-effects-baseline";
         var baseline = settledData();
         var grant = new AtomicReference<NativeExecution.Authorization>();
         EventQueue.invokeAndWait(() -> {
             require(client.attempts().isEmpty() && StageOne.failure.get() == null && client.getCampaign() == campaign);
+            requirePursuitMap(client);
             var identity = new NativeAddOns.Reference(NAMESPACE, VERSION, ASSET);
             require(NativeAddOns.isOnlyReference(identity));
             var authorization = NativeExecution.authorize(client, parameters, Set.of(identity),
@@ -325,6 +362,7 @@ public final class Pf2eRehearsal {
         boolean flagFalse = initializedFlag();
         var executionReady = new AtomicReference<Boolean>();
         var observations = new AtomicReference<Integer>();
+        var frames = new AtomicReference<JsonObject>();
         EventQueue.invokeAndWait(() -> {
             executionReady.set(NativeExecution.executionReady(grant.get()));
             observations.set(initialization.presentation().size());
@@ -334,6 +372,8 @@ public final class Pf2eRehearsal {
             require(client.getCampaign() == campaign && NativeAddOns.isOnlyReference(
                     new NativeAddOns.Reference(NAMESPACE, VERSION, ASSET)));
             effects.verify(after, campaign);
+            requirePursuitMap(client);
+            if (transfer != null) frames.set(effects.frameEligibility(after));
         });
 
         var summary = ordinaryProgress("unexpected-result");
@@ -342,6 +382,33 @@ public final class Pf2eRehearsal {
         summary.addProperty("executionReady", executionReady.get());
         require(summary.getAsJsonObject("effects").get("verified").getAsBoolean());
         summary.addProperty("effectsVerified", true);
+        if (transfer != null) {
+            summary.add("frameEligibility", frames.get());
+            if ("producer".equals(transfer)) transferData = after;
+        }
+        if (pursuit) {
+            stage = "pursuit";
+            var retainedButtons = new AtomicReference<ButtonInventory>();
+            EventQueue.invokeAndWait(() -> {
+                retainedButtons.set(buttonInventory(campaign));
+                gameplay = new Pf2ePursuit((NativeFixtureClient.Pursuit) client, grant.get(), packedReceiver);
+                gameplay.begin();
+            });
+            for (int step = 0; step < 20; step++) {
+                int operation = step;
+                EventQueue.invokeAndWait(() -> gameplay.perform(operation));
+                // Drain model work and recheck the disposable authority before each next
+                // operation. The initialization grant remains ineligible for general execution.
+                require(after.equals(settledData()) && initializedFlag());
+                EventQueue.invokeAndWait(() -> {
+                    require(retainedButtons.get().equals(buttonInventory(campaign))
+                            && expectedWithholding(initialization.dispatchAttempts())
+                            && initialization.presentation().isEmpty());
+                    gameplay.verify(operation);
+                });
+            }
+            summary.add("pursuit", gameplay.progress());
+        }
         CampaignPreflight.verify(path);
         summary.addProperty("campaignCopyUnchanged", true);
 
@@ -354,9 +421,18 @@ public final class Pf2eRehearsal {
                 && expectedWithholding(initialization.dispatchAttempts()) && !client.getConnection().isAlive());
         summary.addProperty("runtimeHealthy", true);
         summary.addProperty("transportAlive", false);
-        summary.addProperty("outcome", "ordinary-complete");
+        summary.addProperty("outcome", pursuit ? "pursuit-complete" : "ordinary-complete");
         summary.addProperty("stage", "complete");
         return summary;
+    }
+
+    private static void requirePursuitMap(NativeFixtureClient client) {
+        if (!"pf2e-pursuit".equals(System.getProperty("isolated.fixture.profile"))) return;
+        var current = NativeContext.currentZone();
+        require(current != null && "Drann Quays".equals(current.getName())
+                && "2485b60559a7d430ed02bb92b41f185257eb88edaac47e2f4c0d6b3ab7ccd1c6".equals(
+                        Pf2eTurns.digest(current.getId().toString()))
+                && client.getCampaign().getZone(current.getId()) == current);
     }
 
     private static DataStoreDto settledData() throws Exception {
@@ -386,7 +462,9 @@ public final class Pf2eRehearsal {
     /** Aggregate only. This path is safe to use before cleanup, including when the EDT is blocked. */
     private static JsonObject ordinaryProgress(String outcome) {
         var summary = result(outcome);
-        summary.addProperty("mode", ORDINARY_MODE);
+        summary.addProperty("mode", pursuit ? PURSUIT_MODE : ORDINARY_MODE);
+        var current = gameplay;
+        if (current != null) summary.add("pursuit", current.progress());
         var initialization = ordinaryInitialization;
         if (initialization != null) {
             summary.addProperty("nativeState", initialization.state().name());
@@ -488,10 +566,23 @@ public final class Pf2eRehearsal {
     static JsonObject ordinaryFailureDiagnostic(Throwable failure, String phase) {
         var diagnostic = failureDiagnostic(failure, phase);
         for (int depth = 0; depth < 16 && failure.getCause() != null; depth++) failure = failure.getCause();
+        if (pursuit) {
+            for (var frame : failure.getStackTrace()) {
+                if (frame.getClassName().equals(Pf2eFog.class.getName()) && !frame.getMethodName().equals("require")
+                        && frame.getLineNumber() > 0) {
+                    diagnostic.addProperty("fogLine", frame.getLineNumber());
+                    break;
+                }
+            }
+        }
         for (var frame : failure.getStackTrace()) {
             if (!frame.getClassName().startsWith("net.rptools.") || !safeSymbol(frame.getClassName())
                     || !safeSymbol(frame.getMethodName())) continue;
-            if (frame.getClassName().equals(Pf2eRehearsal.class.getName()) && frame.getMethodName().equals("require"))
+            if (frame.getMethodName().equals("require") && (frame.getClassName().equals(Pf2eRehearsal.class.getName())
+                    || frame.getClassName().equals(Pf2eTurns.class.getName())
+                    || frame.getClassName().equals(Pf2eMovement.class.getName())
+                    || frame.getClassName().equals(Pf2eFog.class.getName())
+                    || frame.getClassName().equals(Pf2eMaskBudget.class.getName())))
                 continue;
             diagnostic.addProperty("firstApplicationFrame", frame.getClassName() + "#" + frame.getMethodName());
             if (frame.getLineNumber() > 0) diagnostic.addProperty("firstApplicationLine", frame.getLineNumber());

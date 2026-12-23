@@ -5,6 +5,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import net.rptools.maptool.model.gamedata.DataStoreManager;
+import net.rptools.maptool.model.gamedata.GameDataImporter;
 import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
 import net.rptools.maptool.model.gamedata.proto.GameDataDto;
 import net.rptools.maptool.model.gamedata.proto.GameDataValueDto;
@@ -16,7 +19,7 @@ public final class IsolatedPf2eWritesTests {
     private static final String SOURCES = "pz2e_enabledSources";
     private static final String FLAG = "internal:needsInit";
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         IsolatedNetworkGuard.requireMode("offline");
         var values = new ArrayList<GameDataValueDto>();
         values.add(value("image_dict"));
@@ -90,7 +93,70 @@ public final class IsolatedPf2eWritesTests {
         denied(() -> new IsolatedPf2eWrites(store(values)));
         denied(() -> IsolatedPf2eWrites.normalizedDigest(store(values)));
         denied(() -> new IsolatedPf2eWrites(store(values.subList(0, 22))));
+        compareRejectedFrame(baseline, originalImage);
+        verifySameValueImport();
         System.out.println("PF2E_WRITES_TESTS_OK");
+    }
+
+    private static void compareRejectedFrame(DataStoreDto baseline, GameDataValueDto image) throws Exception {
+        var values = new ArrayList<>(baseline.getData(0).getValuesList());
+        image = image.toBuilder().setJsonValue("{\"a\":1,\"b\":2}").build();
+        values.set(0, image);
+        var writes = new IsolatedPf2eWrites(store(values));
+
+        var exactBytes = frame(image);
+        var exact = writes.compare(exactBytes, Message.parseFrom(exactBytes));
+        require(exact.expectedEnvelope() && exact.expectedOrder() && exact.exactFrame()
+                && exact.exactNativeValue() && exact.jsonContentEqual());
+
+        var reorderedBytes = frame(image.toBuilder().setJsonValue("{\"b\":2,\"a\":1}").build());
+        var reordered = writes.compare(reorderedBytes, Message.parseFrom(reorderedBytes));
+        require(reordered.expectedEnvelope() && reordered.expectedOrder() && !reordered.exactFrame()
+                && !reordered.exactNativeValue() && reordered.jsonContentEqual());
+
+        var unrelatedBytes = frame(value("unrelated"));
+        var unrelated = writes.compare(unrelatedBytes, Message.parseFrom(unrelatedBytes));
+        require(unrelated.property() == null && !unrelated.expectedOrder() && !unrelated.exactFrame());
+
+        var changedBytes = frame(image.toBuilder().setJsonValue("{\"a\":1,\"b\":3}").build());
+        require(!writes.compare(changedBytes, Message.parseFrom(changedBytes)).jsonContentEqual());
+
+        var sourceBytes = frame(value(SOURCES));
+        var source = writes.compare(sourceBytes, Message.parseFrom(sourceBytes));
+        require(source.exactFrame() && !source.expectedOrder());
+        denied(() -> writes.accept(reorderedBytes));
+        denied(() -> writes.accept(exactBytes));
+    }
+
+    private static void verifySameValueImport() throws Exception {
+        var store = new DataStoreManager().getDefaultDataStoreForRemoteUpdate();
+        String type = IsolatedPf2eWrites.TYPE;
+        String namespace = IsolatedPf2eWrites.NAMESPACE;
+        store.createNamespace(type, namespace).get(5, TimeUnit.SECONDS);
+        var importer = new GameDataImporter(store);
+        var unrelated = value("unrelated");
+        importer.importData(type, namespace, unrelated);
+        var unrelatedBefore = store.getProperty(type, namespace, unrelated.getName()).get(5, TimeUnit.SECONDS);
+        for (var expected : List.of(value("image_dict"), value(SOURCES), value(SOURCES))) {
+            importer.importData(type, namespace, expected);
+            var before = store.getProperty(type, namespace, expected.getName()).get(5, TimeUnit.SECONDS);
+            var beforeDto = store.toDto(before).get(5, TimeUnit.SECONDS);
+            require(expected.equals(beforeDto));
+            // Reading the previous value twice does not establish an import.
+            var same = store.getProperty(type, namespace, expected.getName()).get(5, TimeUnit.SECONDS);
+            require(!IsolatedPf2eWrites.verifiedReplacement(before, same, expected, beforeDto));
+            importer.importData(type, namespace, expected);
+            var after = store.getProperty(type, namespace, expected.getName()).get(5, TimeUnit.SECONDS);
+            require(IsolatedPf2eWrites.verifiedReplacement(before, after, expected,
+                    store.toDto(after).get(5, TimeUnit.SECONDS)));
+            require(!IsolatedPf2eWrites.verifiedReplacement(before, after, unrelated,
+                    store.toDto(after).get(5, TimeUnit.SECONDS)));
+        }
+        require(unrelatedBefore == store.getProperty(type, namespace, unrelated.getName()).get(5, TimeUnit.SECONDS));
+    }
+
+    private static void require(boolean condition) {
+        if (!condition) throw new AssertionError("PF2E frame or native import evidence differs");
     }
 
     private static DataStoreDto store(List<GameDataValueDto> values) {

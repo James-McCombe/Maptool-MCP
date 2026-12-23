@@ -69,8 +69,32 @@ public final class HostCopyCheckTests {
 
         detachedFogTests();
         nativeFogUnionTests();
+        fogGeometryMeasurementTests();
         projectedDesktopFogTests();
         System.out.println("HOST_COPY_CHECK_TESTS_OK");
+    }
+
+    private static void fogGeometryMeasurementTests() {
+        var before = new Area(new Rectangle2D.Double(100_000, 200_000, 10, 10));
+        var after = new Area(new Rectangle2D.Double(100_001, 200_000, 10, 10));
+        var shifted = FogGeometryDiagnostics.compare(before, after);
+        check(!shifted.get("nativeEquals").getAsBoolean()
+                        && shifted.get("sourceApproximatePixelsSquared").getAsDouble() == 100
+                        && shifted.getAsJsonObject("added").get("approximatePixelsSquared").getAsDouble() == 10
+                        && shifted.getAsJsonObject("removed").get("approximatePixelsSquared").getAsDouble() == 10,
+                "equal-size movement reports added and removed geometry separately");
+        var withHole = new Area(before);
+        withHole.subtract(new Area(new Rectangle2D.Double(100_003, 200_003, 4, 4)));
+        var hole = FogGeometryDiagnostics.compare(before, withHole);
+        check(hole.get("targetApproximatePixelsSquared").getAsDouble() == 84
+                        && hole.getAsJsonObject("added").get("empty").getAsBoolean()
+                        && hole.getAsJsonObject("removed").get("approximatePixelsSquared").getAsDouble() == 16,
+                "hole winding contributes negative area and reports only removals");
+        var identical = FogGeometryDiagnostics.compare(before, new Area(before));
+        check(identical.get("nativeEquals").getAsBoolean()
+                        && identical.getAsJsonObject("added").get("empty").getAsBoolean()
+                        && identical.getAsJsonObject("removed").get("empty").getAsBoolean(),
+                "identical geometry has no differences");
     }
 
     private static void nativeFogUnionTests() {

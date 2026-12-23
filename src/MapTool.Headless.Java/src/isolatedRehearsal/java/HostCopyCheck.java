@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package net.rptools.maptool.headless;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.awt.EventQueue;
 import java.awt.GraphicsEnvironment;
@@ -151,6 +152,15 @@ public final class HostCopyCheck {
         stage = "native-fog-union-diagnostic";
         var fogReplay = nativeFogUnion(source, nativeReferencedHistories(input, source));
         var fogUnion = fogReplay.evidence();
+        if (CampaignPreflight.verifiedPursuitProfile(pf2e)) {
+            boolean replayVerified = PursuitStartupProfile.replayMatches(fogUnion.get("sourceActiveDigest").getAsString(),
+                    fogUnion.get("firstUnionActiveDigest").getAsString(), fogUnion.get("secondUnionActiveDigest").getAsString(),
+                    fogUnion.get("firstUnionDtoChanges").getAsInt(), fogUnion.get("secondUnionDtoChanges").getAsInt(),
+                    fogUnion.get("firstUnionChangedSourceSegments").getAsLong(), fogUnion.get("firstUnionChangedTargetSegments").getAsLong(),
+                    fogUnion.get("secondUnionChangedSourceSegments").getAsLong(), fogUnion.get("secondUnionChangedTargetSegments").getAsLong());
+            require(replayVerified);
+            fogUnion.addProperty("pursuitReplayVerified", true);
+        }
         boolean sourceDtoUnchanged = inputDto.equals(input.toDto());
         require(sourceDtoUnchanged);
         fogUnion.addProperty("sourceDtoUnchanged", sourceDtoUnchanged);
@@ -182,6 +192,10 @@ public final class HostCopyCheck {
         result.addProperty("zoneIdentityOrderPreserved", zoneIdentityOrderPreserved);
         result.addProperty("tokenIdentitiesPreserved", tokenIdentitiesPreserved);
         result.add("nativeFogUnion", fogUnion);
+        result.add("globalFogGeometry", globalFogGeometry(source, personal, multiplayer));
+        result.addProperty("sourceGlobalExposureDigest", HostCopyTransition.globalExposureDigest(source));
+        result.addProperty("personalGlobalExposureDigest", HostCopyTransition.globalExposureDigest(personal));
+        result.addProperty("hostedGlobalExposureDigest", HostCopyTransition.globalExposureDigest(multiplayer));
         // Zone's native copy calls exposeArea for nonempty saved token exposure histories.
         // That method depends on the personal-server flag and desktop frame. A detached
         // headless fixture does not reproduce this branch's desktop context.
@@ -208,6 +222,7 @@ public final class HostCopyCheck {
                 var projection = projectedDesktopFog(source, personal, multiplayer, fogReplay.secondUnion(), pf2e);
                 projectedMappingVerified = true;
                 projectedPolicyAccepted = HostCopyTransition.evaluate(personal, projection, source, pf2e).accepted();
+                result.add("projectedFogEvidence", HostCopyTransition.fogEvidence(source, personal, projection, pf2e));
             } catch (IllegalStateException invalidProjection) {
                 // Fail the projection without hiding the observed detached comparison.
             }
@@ -266,6 +281,7 @@ public final class HostCopyCheck {
         long firstChangedTargetSegments = 0;
         long secondChangedSourceSegments = 0;
         long secondChangedTargetSegments = 0;
+        var changedHistoryGeometry = new JsonArray();
         for (var history : histories) {
             var key = new NativeHistoryKey(history.zoneIndex(), history.key());
             int remaining = outstanding.getOrDefault(key, 0);
@@ -298,6 +314,27 @@ public final class HostCopyCheck {
                 secondChangedSourceSegments += sourceDto.getPath().getSegmentsCount();
                 secondChangedTargetSegments += secondDto.getPath().getSegmentsCount();
             }
+            if (!sourceDto.equals(firstDto) || !sourceDto.equals(secondDto)) {
+                // These diagnostics never participate in transition admission. Distinguish a
+                // native union change from the precision loss of serializing each stage.
+                var geometry = new JsonObject();
+                var zone = source.getZones(history.zoneIndex());
+                geometry.addProperty("pursuitMap", "Drann Quays".equals(zone.getName()));
+                geometry.addProperty("fogEnabled", zone.getHasFog());
+                geometry.addProperty("sourceSegments", sourceDto.getPath().getSegmentsCount());
+                geometry.addProperty("firstSegments", firstDto.getPath().getSegmentsCount());
+                geometry.addProperty("secondSegments", secondDto.getPath().getSegmentsCount());
+                geometry.add("firstUnion", FogGeometryDiagnostics.compare(original, firstArea));
+                geometry.add("secondUnion", FogGeometryDiagnostics.compare(original, secondArea));
+                geometry.add("secondPass", FogGeometryDiagnostics.compare(firstArea, secondArea));
+                geometry.add("sourceDtoRoundTrip", FogGeometryDiagnostics.compare(original, Mapper.map(sourceDto)));
+                geometry.add("firstDtoRoundTrip", FogGeometryDiagnostics.compare(firstArea, Mapper.map(firstDto)));
+                geometry.add("secondDtoRoundTrip", FogGeometryDiagnostics.compare(secondArea, Mapper.map(secondDto)));
+                geometry.add("wireSourceToFirst", FogGeometryDiagnostics.compare(Mapper.map(sourceDto), Mapper.map(firstDto)));
+                geometry.add("wireSourceToSecond", FogGeometryDiagnostics.compare(Mapper.map(sourceDto), Mapper.map(secondDto)));
+                geometry.add("wireFirstToSecond", FogGeometryDiagnostics.compare(Mapper.map(firstDto), Mapper.map(secondDto)));
+                changedHistoryGeometry.add(geometry);
+            }
             first.getZonesBuilder(history.zoneIndex()).putExposedAreaMeta(history.key(), firstDto);
             second.getZonesBuilder(history.zoneIndex()).putExposedAreaMeta(history.key(), secondDto);
             require(original.equals(sourceArea) && sourceDto.equals(Mapper.map(sourceArea)));
@@ -313,11 +350,33 @@ public final class HostCopyCheck {
         result.addProperty("secondUnionDtoChanges", secondDtoChanges);
         result.addProperty("firstUnionGeometryChanges", firstGeometryChanges);
         result.addProperty("secondUnionGeometryChanges", secondGeometryChanges);
+        result.add("changedHistoryGeometry", changedHistoryGeometry);
         result.addProperty("firstUnionChangedSourceSegments", firstChangedSourceSegments);
         result.addProperty("firstUnionChangedTargetSegments", firstChangedTargetSegments);
         result.addProperty("secondUnionChangedSourceSegments", secondChangedSourceSegments);
         result.addProperty("secondUnionChangedTargetSegments", secondChangedTargetSegments);
         return new NativeFogUnionReplay(result, secondDto);
+    }
+
+    private static JsonArray globalFogGeometry(CampaignDto source, CampaignDto personal, CampaignDto hosted) {
+        var result = new JsonArray();
+        require(HostCopyFields.zoneIds(source).equals(HostCopyFields.zoneIds(personal))
+                && HostCopyFields.zoneIds(source).equals(HostCopyFields.zoneIds(hosted)));
+        for (int i = 0; i < source.getZonesCount(); i++) {
+            var zone = source.getZones(i);
+            var sourceArea = zone.getExposedArea();
+            var personalArea = personal.getZones(i).getExposedArea();
+            var hostedArea = hosted.getZones(i).getExposedArea();
+            if (sourceArea.equals(personalArea) && sourceArea.equals(hostedArea)) continue;
+            var geometry = new JsonObject();
+            geometry.addProperty("pursuitMap", "Drann Quays".equals(zone.getName()));
+            geometry.addProperty("fogEnabled", zone.getHasFog());
+            geometry.add("sourceToPersonal", FogGeometryDiagnostics.compare(Mapper.map(sourceArea), Mapper.map(personalArea)));
+            geometry.add("personalToHosted", FogGeometryDiagnostics.compare(Mapper.map(personalArea), Mapper.map(hostedArea)));
+            geometry.add("sourceToHosted", FogGeometryDiagnostics.compare(Mapper.map(sourceArea), Mapper.map(hostedArea)));
+            result.add(geometry);
+        }
+        return result;
     }
 
     /** Project only the already verified detached losses using the immutable native replay. */
@@ -368,6 +427,8 @@ public final class HostCopyCheck {
         int sourceNonemptyOrphans = 0;
         int detachedMissingNonemptyOrphans = 0;
         int missingReferencedHistories = 0;
+        int activeSourceKeyCount = 0;
+        var distinctActiveSourceKeys = new HashSet<String>();
         for (int z = 0; z < source.getZonesCount(); z++) {
             var sourceZone = source.getZones(z);
             var personalZone = personal.getZones(z);
@@ -381,6 +442,10 @@ public final class HostCopyCheck {
                 String oldGuid = personalZone.getTokens(t).getExposedAreaGuid();
                 String newGuid = detachedZone.getTokens(t).getExposedAreaGuid();
                 sourceTokenKeys.add(sourceGuid);
+                if (hasExposedArea(sourceAreas.get(sourceGuid))) {
+                    activeSourceKeyCount++;
+                    distinctActiveSourceKeys.add(sourceGuid);
+                }
                 if (hasExposedArea(personalAreas.get(oldGuid)) && !hasExposedArea(detachedAreas.get(newGuid)))
                     missingReferencedHistories++;
             }
@@ -394,6 +459,8 @@ public final class HostCopyCheck {
         report.addProperty("sourceNonemptyOrphanHistories", sourceNonemptyOrphans);
         report.addProperty("detachedMissingNonemptyOrphanHistories", detachedMissingNonemptyOrphans);
         report.addProperty("detachedMissingReferencedHistories", missingReferencedHistories);
+        report.addProperty("sourceActiveDistinctKeys", distinctActiveSourceKeys.size());
+        report.addProperty("sourceActiveKeyReferences", activeSourceKeyCount);
     }
 
     /** Detached native construction can lose token histories; an actual host must preserve them. */

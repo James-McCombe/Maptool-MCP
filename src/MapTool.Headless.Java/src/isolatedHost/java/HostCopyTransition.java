@@ -48,6 +48,21 @@ public final class HostCopyTransition {
         return activeHistoryDigest(activeHistories(HostCopyFields.normalize(campaign)));
     }
 
+    /** Binds every zone's global exposure DTO and presence to its native zone identity. */
+    public static String globalExposureDigest(CampaignDto campaign) {
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            for (var zone : HostCopyFields.normalize(campaign).getZonesList()) {
+                hashFrame(digest, zone.getId().getBytes(StandardCharsets.UTF_8));
+                hashFrame(digest, new byte[]{(byte) (zone.hasExposedArea() ? 1 : 0)});
+                if (zone.hasExposedArea()) hashFrame(digest, zone.getExposedArea().toByteArray());
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (java.security.NoSuchAlgorithmException error) {
+            throw new IllegalStateException("Required global exposure hash unavailable");
+        }
+    }
+
     private static List<ActiveHistory> activeHistories(CampaignDto campaign) {
         var entries = new ArrayList<ActiveHistory>();
         for (var zone : campaign.getZonesList()) {
@@ -114,6 +129,8 @@ public final class HostCopyTransition {
 
     private static boolean reviewedActiveReencoding(CampaignDto source, CampaignDto personal, CampaignDto hosted,
                                                     boolean pf2e, boolean orphanOmission) {
+        if (CampaignPreflight.verifiedPursuitProfile(pf2e))
+            return PursuitStartupProfile.activeMatches(source, personal, hosted, orphanOmission);
         return verifiedActiveReencoding(source, personal, hosted, pf2e, orphanOmission,
                 PF2E_ACTIVE_SOURCE, PF2E_ACTIVE_PERSONAL, PF2E_ACTIVE_HOSTED);
     }
@@ -185,15 +202,17 @@ public final class HostCopyTransition {
     }
 
     private static boolean activeHistoryPreserved(AreaDto before, AreaDto after, AreaDto source,
-                                                  boolean reviewedReencoding) {
-        return historyPreserved(before, after, source) || reviewedReencoding && reviewedHistoryShape(source, after);
+                                                  boolean reviewedReencoding, boolean pursuit) {
+        return historyPreserved(before, after, source) || reviewedReencoding
+                && (pursuit ? PursuitStartupProfile.reviewedShape(source, after) : reviewedHistoryShape(source, after));
     }
 
     /** The exception is only for the reviewed orphan set. Current-token histories are checked separately. */
     public static boolean verifiedOrphanOmission(CampaignDto source, CampaignDto personal, CampaignDto hosted,
                                                  boolean pf2e) {
         return verifiedOrphanOmission(source, personal, hosted,
-                pf2e ? PF2E_ORPHAN_SHA256 : BASIC_ORPHAN_SHA256, pf2e ? 4 : 1);
+                CampaignPreflight.verifiedPursuitProfile(pf2e) ? PursuitStartupProfile.ORPHANS
+                        : pf2e ? PF2E_ORPHAN_SHA256 : BASIC_ORPHAN_SHA256, pf2e ? 4 : 1);
     }
 
     // Explicit evidence parameters are used only by synthetic tests of this gate.
@@ -275,6 +294,7 @@ public final class HostCopyTransition {
         personal = HostCopyFields.normalize(personal);
         hosted = HostCopyFields.normalize(hosted);
         var evidence = new JsonObject();
+        boolean pursuit = CampaignPreflight.verifiedPursuitProfile(pf2e);
         for (String count : List.of("sourcePersonalAssociationMismatchCount",
                 "sourceToPersonalMissingCount", "sourceToPersonalAddedCount", "sourceToPersonalChangedCount",
                 "personalToHostedMissingCount", "personalToHostedAddedCount", "personalToHostedChangedCount",
@@ -303,10 +323,20 @@ public final class HostCopyTransition {
         int expectedCount = pf2e ? 4 : 1;
         evidence.addProperty("expectedOrphanCount", expectedCount);
         evidence.addProperty("orphanCountMatches", sourceOrphans.size() == expectedCount);
-        evidence.addProperty("orphanDigestMatches", orphanDigest(sourceOrphans).equals(pf2e ? PF2E_ORPHAN_SHA256 : BASIC_ORPHAN_SHA256));
+        evidence.addProperty("orphanDigestMatches", orphanDigest(sourceOrphans).equals(pursuit ? PursuitStartupProfile.ORPHANS
+                : pf2e ? PF2E_ORPHAN_SHA256 : BASIC_ORPHAN_SHA256));
         boolean verified = verifiedOrphanOmission(source, personal, hosted, pf2e);
         boolean reencoding = reviewedActiveReencoding(source, personal, hosted, pf2e, verified);
         evidence.addProperty("orphanOmissionVerified", verified);
+        if (pursuit) {
+            evidence.addProperty("pursuitCampaignSha256", PursuitStartupProfile.CAMPAIGN);
+            evidence.addProperty("pursuitOrphanDigest", orphanDigest(sourceOrphans));
+            evidence.addProperty("pursuitGlobalSourceDigest", globalExposureDigest(source));
+            evidence.addProperty("pursuitGlobalPersonalDigest", globalExposureDigest(personal));
+            evidence.addProperty("pursuitGlobalHostedDigest", globalExposureDigest(hosted));
+            evidence.addProperty("pursuitGlobalVerified", PursuitStartupProfile.globalMatches(source, personal, hosted));
+            evidence.addProperty("pursuitActiveVerified", reencoding);
+        }
         boolean aligned = source.getId().equals(personal.getId()) && source.getId().equals(hosted.getId())
                 && HostCopyFields.zoneIds(source).equals(HostCopyFields.zoneIds(personal))
                 && HostCopyFields.zoneIds(source).equals(HostCopyFields.zoneIds(hosted))
@@ -321,7 +351,7 @@ public final class HostCopyTransition {
             var sourceZone = source.getZones(zone);
             var personalZone = personal.getZones(zone);
             var hostedZone = hosted.getZones(zone);
-            activeEvidence(sourceZone, personalZone, hostedZone, reencoding, evidence);
+            activeEvidence(sourceZone, personalZone, hostedZone, reencoding, pursuit, evidence);
             orphanEvidence(sourceZone, personalZone, hostedZone, orphanKeys, verified, evidence);
         }
         return evidence;
@@ -331,7 +361,7 @@ public final class HostCopyTransition {
         evidence.addProperty(field, evidence.get(field).getAsInt() + 1);
     }
 
-    private static void activeEvidence(ZoneDto source, ZoneDto personal, ZoneDto hosted, boolean reencoding,
+    private static void activeEvidence(ZoneDto source, ZoneDto personal, ZoneDto hosted, boolean reencoding, boolean pursuit,
                                        JsonObject evidence) {
         for (int index = 0; index < source.getTokensCount(); index++) {
             String sourceGuid = source.getTokens(index).getExposedAreaGuid();
@@ -354,7 +384,7 @@ public final class HostCopyTransition {
                     increment(evidence, "personalRoundtripErrorCount");
                 }
             }
-            if (!association || !diagnosticActiveHistoryPreserved(personalArea, hostedArea, sourceArea, reencoding)) {
+            if (!association || !diagnosticActiveHistoryPreserved(personalArea, hostedArea, sourceArea, reencoding, pursuit)) {
                 increment(evidence, "activeHistoryPolicyFailureCount");
             }
         }
@@ -435,8 +465,8 @@ public final class HostCopyTransition {
     }
 
     private static boolean diagnosticActiveHistoryPreserved(AreaDto before, AreaDto after, AreaDto source,
-                                                             boolean reencoding) {
-        try { return activeHistoryPreserved(before, after, source, reencoding); }
+                                                              boolean reencoding, boolean pursuit) {
+        try { return activeHistoryPreserved(before, after, source, reencoding, pursuit); }
         catch (RuntimeException error) { return false; }
     }
 
@@ -500,6 +530,14 @@ public final class HostCopyTransition {
         var unexpected = new TreeSet<>(differences.keySet());
         unexpected.removeAll(pf2e ? PF2E_PATHS : BASIC_PATHS);
         var failures = new TreeSet<String>();
+        boolean pursuit = CampaignPreflight.verifiedPursuitProfile(pf2e);
+        if (pursuit) {
+            boolean globalVerified = PursuitStartupProfile.globalMatches(source, before, after)
+                    && PursuitStartupProfile.GLOBAL_MOVE_PATHS.entrySet().stream()
+                    .allMatch(entry -> entry.getValue().equals(differences.get(entry.getKey())));
+            if (globalVerified) unexpected.removeAll(PursuitStartupProfile.GLOBAL_MOVE_PATHS.keySet());
+            else failures.add(ZONE + "exposed_area");
+        }
         boolean campaign = before.getId().equals(after.getId()) && before.getId().equals(source.getId());
         boolean zones = HostCopyFields.zoneIds(before).equals(HostCopyFields.zoneIds(after))
                 && HostCopyFields.zoneIds(before).equals(HostCopyFields.zoneIds(source));
@@ -507,6 +545,7 @@ public final class HostCopyTransition {
                 && HostCopyFields.tokenIds(before).equals(HostCopyFields.tokenIds(source));
         boolean orphanOmission = verifiedOrphanOmission(source, before, after, pf2e);
         boolean reencoding = reviewedActiveReencoding(source, before, after, pf2e, orphanOmission);
+        if (pursuit && !reencoding) failures.add(ZONE + "exposed_area_meta.keys");
         boolean coordinates = zones && tokens;
         boolean initiative = zones;
         if (before.hasHasUsedFogToolbar() != after.hasHasUsedFogToolbar() && after.hasHasUsedFogToolbar()) {
@@ -552,7 +591,7 @@ public final class HostCopyTransition {
                             && oldToken.getY() == sourceToken.getY() && oldToken.getZ() == sourceToken.getZ();
                     checkToken(oldToken, newToken, sourceToken, oldFogIds, newFogIds, oldMacroIds, newMacroIds, failures);
                 }
-                checkExposureHistories(oldZone, newZone, sourceZone, orphanOmission, reencoding, failures);
+                checkExposureHistories(oldZone, newZone, sourceZone, orphanOmission, reencoding, pursuit, failures);
             }
         }
         return new Result(differences, campaign, zones, tokens, coordinates, initiative,
@@ -637,7 +676,7 @@ public final class HostCopyTransition {
     }
 
     private static void checkExposureHistories(ZoneDto before, ZoneDto after, ZoneDto source,
-                                               boolean orphanOmission, boolean reencoding, Set<String> failures) {
+                                                boolean orphanOmission, boolean reencoding, boolean pursuit, Set<String> failures) {
         var oldAreas = before.getExposedAreaMetaMap();
         var newAreas = after.getExposedAreaMetaMap();
         var sourceAreas = source.getExposedAreaMetaMap();
@@ -650,7 +689,7 @@ public final class HostCopyTransition {
             usedOld.add(oldGuid);
             usedNew.add(newGuid);
             if (!oldGuid.equals(sourceGuid) || !activeHistoryPreserved(oldAreas.get(oldGuid), newAreas.get(newGuid),
-                    sourceAreas.get(sourceGuid), reencoding)) failures.add(ZONE + "exposed_area_meta.keys");
+                    sourceAreas.get(sourceGuid), reencoding, pursuit)) failures.add(ZONE + "exposed_area_meta.keys");
         }
         // Native Zone.copy discards unreferenced histories. Empty histories and the
         // independently pinned nonempty orphan set are the only approved omissions.

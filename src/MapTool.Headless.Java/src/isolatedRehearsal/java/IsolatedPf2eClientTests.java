@@ -2,11 +2,15 @@
 package net.rptools.maptool.headless;
 
 import com.google.protobuf.ByteString;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.awt.EventQueue;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.client.MapToolClient;
@@ -43,6 +47,7 @@ public final class IsolatedPf2eClientTests {
     }
 
     private static void pureChecks() throws Exception {
+        Pf2eWriteEvidenceTests.run();
         var digest = "a".repeat(64);
         var root = Path.of(System.getProperty("isolated.root", ".")).toAbsolutePath().normalize();
         var report = root.resolve("never-created-test-client.jsonl");
@@ -99,6 +104,7 @@ public final class IsolatedPf2eClientTests {
         runnerArgs[5] = "unexpected";
         rejects(() -> IsolatedPf2eClient.request(runnerArgs, root, "23456"));
         connectionFailureChecks(report);
+        terminalTimeoutReport(root.resolve("timeout-test-" + UUID.randomUUID() + ".jsonl"));
         var flag = GameDataValueDto.newBuilder().setName("internal:needsInit");
         var ordinary = data(flag.setBooleanValue(false).build());
         check(NativeConnectedFixtureClient.ordinaryData(ordinary, REFERENCE.namespace()), "Authentic false flag accepted");
@@ -109,6 +115,25 @@ public final class IsolatedPf2eClientTests {
         check(!NativeConnectedFixtureClient.ordinaryData(data(), REFERENCE.namespace()), "Absent flag rejected");
         check(!NativeConnectedFixtureClient.ordinaryData(data(flag.setBooleanValue(false).build(), flag.build()), REFERENCE.namespace()),
                 "Duplicate flag rejected");
+    }
+
+    private static void terminalTimeoutReport(Path path) throws Exception {
+        var report = new IsolatedPf2eClient.Report(path);
+        try {
+            var ready = new JsonObject();
+            ready.addProperty("status", "ready");
+            report.write(ready);
+            report.failure("timeout");
+            report.failure("outbound"); // Later cleanup or outer catch cannot replace the first failure.
+            report.failure("timeout");  // The process watchdog cannot append another terminal report.
+            var records = Files.readAllLines(path, StandardCharsets.UTF_8);
+            check(records.size() == 2, "One terminal timeout record");
+            var failure = JsonParser.parseString(records.get(1)).getAsJsonObject();
+            check(failure.get("status").getAsString().equals("failed")
+                    && failure.get("category").getAsString().equals("timeout"), "Original timeout retained");
+        } finally {
+            Files.deleteIfExists(path);
+        }
     }
 
     private static void runRunner(String scenario) throws Exception {
@@ -131,9 +156,14 @@ public final class IsolatedPf2eClientTests {
                 .setAddOnLibraryListDto(libraries).setGameDataDto(store).build();
         var transport = new NativeConnectedTransportTests.ScriptedConnection(user, success);
         var effects = new Pf2eEffects();
+        var fixture = scenario.equals("runner-raw-write")
+                ? new NativeConnectedFixtureClient.ConnectedRehearsal(profile, effects,
+                        frame -> { throw new AssertionError("Unauthorized frame crossed command gate"); },
+                        (stage, property) -> { throw new AssertionError("Unauthorized raw frame acquired write evidence"); })
+                : new NativeConnectedFixtureClient.ConnectedRehearsal(profile, effects,
+                        frame -> { throw new AssertionError("Unauthorized frame crossed command gate"); });
         var client = new NativeConnectedFixtureClient(new LocalPlayer(user, NativeConnectedTransportTests.TEST_PASSWORD),
-                transport, OWNER, new NativeConnectedFixtureClient.ConnectedRehearsal(profile, effects,
-                        frame -> { throw new AssertionError("Unauthorized frame crossed command gate"); }));
+                transport, OWNER, fixture);
         MapTool.initializeStageOne(client);
         try {
             client.start();

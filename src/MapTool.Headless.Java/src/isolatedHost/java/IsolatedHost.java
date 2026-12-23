@@ -43,6 +43,7 @@ import net.rptools.maptool.headless.IsolatedPreferencesFactory;
 import net.rptools.maptool.model.AssetManager;
 import net.rptools.maptool.model.gamedata.DataStoreManager;
 import net.rptools.maptool.model.gamedata.data.DataType;
+import net.rptools.maptool.model.gamedata.data.DataValue;
 import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
 import net.rptools.maptool.model.gamedata.proto.GameDataDto;
 import net.rptools.maptool.model.gamedata.proto.GameDataValueDto;
@@ -94,7 +95,8 @@ public final class IsolatedHost {
     private static IsolatedPf2eWrites serverWrites;
     private static IsolatedPf2eWrites desktopWrites;
     private static final AtomicInteger importedWrites = new AtomicInteger();
-    private static final ConcurrentLinkedQueue<String> forwardedWriteDigests = new ConcurrentLinkedQueue<>();
+    private static final ConcurrentLinkedQueue<AcceptedWrite> forwardedWrites = new ConcurrentLinkedQueue<>();
+    private static volatile PendingImport pendingImport;
     private static volatile boolean armed;
     private static volatile Connection observer;
     private static volatile boolean authenticated;
@@ -105,6 +107,7 @@ public final class IsolatedHost {
     private static final AtomicInteger rosterJoins = new AtomicInteger();
     private static final AtomicInteger rosterLeaves = new AtomicInteger();
     private static volatile String wireGameDataSha256;
+    private static volatile String normalizedWireGameDataSha256;
     private static volatile String wireCampaignSha256;
     private static String archiveSha256;
 
@@ -320,6 +323,7 @@ public final class IsolatedHost {
             if (!hostBaseline.matchesGameData(data)) {
                 throw new IllegalStateException("Handshake datastore differs from host baseline");
             }
+            if (ordinary) normalizedWireGameDataSha256 = IsolatedPf2eWrites.normalizedDigest(data);
             authenticated = true;
         } catch (Exception error) {
             abort("observer authentication rejected", error);
@@ -352,6 +356,10 @@ public final class IsolatedHost {
             record.addProperty("rosterCount", 2);
             record.addProperty("wireCampaignSha256", wireCampaignSha256);
             record.addProperty("wireGameDataSha256", wireGameDataSha256);
+            if (ordinary) {
+                record.addProperty("normalizedWireGameDataSha256", normalizedWireGameDataSha256);
+                record.addProperty("sessionNumber", sessionNumber);
+            }
             write(record);
         } catch (Exception error) {
             abort("observer roster installation failed", error);
@@ -370,11 +378,17 @@ public final class IsolatedHost {
         if (matchesHeartbeat(sessionName, bytes, message)) return;
         if (matchesObserverAsset(bytes, message) && assetRequests.compareAndSet(0, 1)) return;
         if (runnerCanWrite() && message.hasUpdateDataMsg()) {
+            int beforeCount = serverWrites.count();
+            String check = "frame";
             try {
                 serverWrites.accept(bytes);
-                forwardedWriteDigests.add(digestBytes(bytes, "SHA-256"));
+                check = "record";
+                var accepted = acceptedWrite(serverWrites.count(), bytes, message.getUpdateDataMsg());
+                forwardedWrites.add(accepted);
+                write(writeStage("serverAccepted", accepted));
                 return;
             } catch (Exception error) {
+                writeRejected("server", check, serverWrites, beforeCount, bytes, message);
                 abort("runner write rejected before forwarding", error);
             }
         }
@@ -405,27 +419,44 @@ public final class IsolatedHost {
     /** Called after the native router and player map remove the connection and broadcast departure. */
     public static void observerReleased(Connection connection, Player player) {
         if (connection != observer) return;
+        String check = "session";
         try {
             if (!admitted || departed || connection.isAlive() || player == null
                     || !sessionName.equals(player.getName()) || !player.isGM() || assetRequests.get() != 1) {
                 throw new IllegalStateException("Observer did not complete the authorized session");
             }
+            check = "writes";
             if (RUNNER.equals(sessionName)) requireCompleteWrites();
+            check = "roster";
             awaitRoster(false);
             departed = true;
             var record = event("clientDeparted");
             record.addProperty("name", sessionName);
             record.addProperty("rosterCount", 1);
             record.addProperty("assetRequestCount", assetRequests.get());
+            if (ordinary) {
+                record.addProperty("connectionClosed", true);
+                record.addProperty("serverRosterRemoved", true);
+                record.addProperty("sessionNumber", sessionNumber);
+            }
             if (RUNNER.equals(sessionName)) addWriteCounts(record);
             write(record);
         } catch (Exception error) {
+            if (ordinary) {
+                var record = event("clientDepartureRejected");
+                record.addProperty("name", sessionName);
+                record.addProperty("sessionNumber", sessionNumber);
+                record.addProperty("check", check);
+                record.addProperty("connectionClosed", !connection.isAlive());
+                if (RUNNER.equals(sessionName)) addWriteCounts(record);
+                write(record);
+            }
             abort("observer departure failed", error);
         }
     }
 
     /** Independently admit the desktop's native roster events and runner's authorized data writes. */
-    public static void requireHostIncoming(Message message) {
+    public static void requireHostIncoming(byte[] bytes, Message message) {
         if (!guarded || !ready.get()) return;
         if (authenticated && message.hasPlayerConnectedMsg() && !admitted && rosterLeaves.get() == 0) {
             var player = message.getPlayerConnectedMsg().getPlayer();
@@ -438,16 +469,36 @@ public final class IsolatedHost {
                     && rosterLeaves.compareAndSet(0, 1)) return;
         }
         if (runnerCanWrite() && message.hasUpdateDataMsg()) {
+            int beforeCount = desktopWrites.count();
+            String check = "frame";
             try {
-                var bytes = message.toByteArray();
                 desktopWrites.accept(bytes);
+                check = "order";
+                var msg = message.getUpdateDataMsg();
+                var accepted = acceptedWrite(desktopWrites.count(), bytes, msg);
                 if (desktopWrites.count() > serverWrites.count()
                         || desktopWrites.count() != importedWrites.get() + 1
-                        || !digestBytes(bytes, "SHA-256").equals(forwardedWriteDigests.poll())) {
+                        || pendingImport != null || !accepted.equals(forwardedWrites.poll())) {
                     throw new IllegalStateException("Unexpected native import order");
                 }
+                // Every authorized write is a same-value write. The pinned datastore
+                // returns the stored DataValue instance, enabling observation of its
+                // actual replacement when the stock importer returns.
+                check = "beforeValue";
+                var store = new DataStoreManager().getDefaultDataStoreForRemoteUpdate();
+                var before = store.getProperty(msg.getType(), msg.getNamespace(), msg.getValue().getName())
+                        .get(5, TimeUnit.SECONDS);
+                if (!msg.getValue().equals(store.toDto(before).get(5, TimeUnit.SECONDS))) {
+                    throw new IllegalStateException("Native property differs before import");
+                }
+                check = "record";
+                pendingImport = new PendingImport(accepted, msg, before);
+                var record = writeStage("desktopAccepted", accepted);
+                record.addProperty("sameValueBefore", true);
+                write(record);
                 return;
             } catch (Exception error) {
+                writeRejected("desktop", check, desktopWrites, beforeCount, bytes, message);
                 abort("runner write rejected before native import", error);
             }
         }
@@ -461,32 +512,105 @@ public final class IsolatedHost {
     /** Invoked only after stock importer returns; verify the resulting native value before counting it. */
     public static void hostDataImported(UpdateDataMsg msg) {
         if (!guarded || !ready.get()) return;
+        String check = "context";
+        var pending = pendingImport;
+        Boolean valueEqual = null;
+        Boolean objectReplaced = null;
         try {
-            if (!runnerCanWrite() || desktopWrites.count() != importedWrites.get() + 1) {
+            if (!runnerCanWrite() || pending == null || !pending.message().equals(msg)
+                    || pending.accepted().index() != desktopWrites.count()
+                    || desktopWrites.count() != importedWrites.get() + 1) {
                 throw new IllegalStateException("Unexpected native data import");
             }
+            check = "afterValue";
             var store = new DataStoreManager().getDefaultDataStoreForRemoteUpdate();
             var value = store.getProperty(msg.getType(), msg.getNamespace(), msg.getValue().getName())
                     .get(5, TimeUnit.SECONDS);
-            if (!msg.getValue().equals(store.toDto(value).get(5, TimeUnit.SECONDS))) {
+            objectReplaced = value != pending.before();
+            var observed = store.toDto(value).get(5, TimeUnit.SECONDS);
+            valueEqual = msg.getValue().equals(observed);
+            if (!IsolatedPf2eWrites.verifiedReplacement(pending.before(), value,
+                    msg.getValue(), observed)) {
                 throw new IllegalStateException("Native value differs from accepted message");
             }
-            if (importedWrites.incrementAndGet() == 23) {
+            check = "record";
+            var record = writeStage("desktopImported", pending.accepted());
+            record.addProperty("sameValueBefore", true);
+            record.addProperty("sameValueAfter", true);
+            record.addProperty("storeObjectReplaced", true);
+            pendingImport = null;
+            int count = importedWrites.incrementAndGet();
+            write(record);
+            if (count == 23) {
+                check = "completion";
                 requireCompleteWrites();
-                var record = event("runnerWritesApplied");
+                record = event("runnerWritesApplied");
                 record.addProperty("name", RUNNER);
                 addWriteCounts(record);
                 write(record);
             }
         } catch (Exception error) {
+            var record = event("runnerWriteRejected");
+            record.addProperty("stage", "import");
+            record.addProperty("check", check);
+            if (pending != null) addWriteIdentity(record, pending.accepted());
+            if (valueEqual != null) record.addProperty("sameValueAfter", valueEqual);
+            if (objectReplaced != null) record.addProperty("storeObjectReplaced", objectReplaced);
+            if (ordinary) addWriteCounts(record);
+            write(record);
             abort("runner native import verification failed", error);
         }
+    }
+
+    private record AcceptedWrite(int index, String property, String wireSha256, String valueSha256) {}
+
+    private record PendingImport(AcceptedWrite accepted, UpdateDataMsg message, DataValue before) {}
+
+    private static AcceptedWrite acceptedWrite(int index, byte[] bytes, UpdateDataMsg msg) throws Exception {
+        return new AcceptedWrite(index, msg.getValue().getName(),
+                digestBytes(bytes, "SHA-256"), digest(msg.getValue()));
+    }
+
+    private static void addWriteIdentity(JsonObject record, AcceptedWrite accepted) {
+        record.addProperty("index", accepted.index());
+        record.addProperty("property", accepted.property());
+        record.addProperty("wireSha256", accepted.wireSha256());
+        record.addProperty("valueSha256", accepted.valueSha256());
+    }
+
+    private static JsonObject writeStage(String stage, AcceptedWrite accepted) {
+        var record = event("runnerWriteStage");
+        record.addProperty("stage", stage);
+        addWriteIdentity(record, accepted);
+        return record;
+    }
+
+    private static void writeRejected(String stage, String check, IsolatedPf2eWrites writes,
+                                      int beforeCount, byte[] bytes, Message message) {
+        var record = event("runnerWriteRejected");
+        record.addProperty("stage", stage);
+        record.addProperty("check", check);
+        var comparison = writes.compare(bytes, message);
+        boolean accepted = writes.count() == beforeCount + 1;
+        record.addProperty("index", beforeCount + 1);
+        record.addProperty("admittedByGuard", accepted);
+        if (comparison.property() != null) record.addProperty("property", comparison.property());
+        record.addProperty("expectedEnvelope", comparison.expectedEnvelope());
+        record.addProperty("expectedOrder", accepted || comparison.expectedOrder());
+        record.addProperty("exactFrame", comparison.exactFrame());
+        record.addProperty("exactNativeValue", comparison.exactNativeValue());
+        record.addProperty("jsonContentEqual", comparison.jsonContentEqual());
+        try {
+            record.addProperty("wireSha256", digestBytes(bytes, "SHA-256"));
+        } catch (Exception ignored) { }
+        addWriteCounts(record);
+        write(record);
     }
 
     private static void requireCompleteWrites() throws Exception {
         serverWrites.requireComplete();
         desktopWrites.requireComplete();
-        if (!runnerArmed || importedWrites.get() != 23 || !forwardedWriteDigests.isEmpty()) {
+        if (!runnerArmed || importedWrites.get() != 23 || !forwardedWrites.isEmpty() || pendingImport != null) {
             throw new IllegalStateException("Native runner imports incomplete");
         }
     }
@@ -811,6 +935,7 @@ public final class IsolatedHost {
         rosterLeaves.set(0);
         wireCampaignSha256 = null;
         wireGameDataSha256 = null;
+        normalizedWireGameDataSha256 = null;
     }
 
     private static void control(BufferedReader input) {

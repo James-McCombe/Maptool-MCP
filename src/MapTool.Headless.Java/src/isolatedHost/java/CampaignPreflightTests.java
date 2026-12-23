@@ -16,6 +16,7 @@ public final class CampaignPreflightTests {
 
     public static void main(String[] args) throws IOException {
         IsolatedNetworkGuard.requireMode("offline");
+        profiles();
         store("{\"dataStoreType\":\"default\"}", false);
         store(storeWithFlag("{\"name\":\"internal:needsInit\",\"booleanValue\":false}"), true);
         store(storeWithFlag("{\"booleanValue\":false,\"name\":\"internal:needsInit\"}"), true);
@@ -53,6 +54,43 @@ public final class CampaignPreflightTests {
             Files.deleteIfExists(fixture);
         }
         System.out.println("CAMPAIGN_PREFLIGHT_SYNTHETIC_TESTS_OK");
+    }
+
+    private static void profiles() throws IOException {
+        require(CampaignPreflight.reviewedDigest("TestCampaign.cmpgn", null)
+                .equals("34c9be79b41317afe9367223905db6b2e7fce37cbef6c28dea95db27f679091d"));
+        require(CampaignPreflight.reviewedDigest("pf2eTestCampaign.cmpgn", null)
+                .equals("61db6aa18700cac5bdd63a7e585f1a0fd7ab862df6839f8a894902b5d135dd96"));
+        require(CampaignPreflight.reviewedDigest("pf2eTestCampaign.cmpgn", "pf2e-pursuit")
+                .equals("c99178c802e938eddb5a75940ef7deeda1c49c686dc35c86b9323ee0bae8ef84"));
+        reject(() -> CampaignPreflight.reviewedDigest("TestCampaign.cmpgn", "pf2e-pursuit"));
+        reject(() -> CampaignPreflight.reviewedDigest("other.cmpgn", "pf2e-pursuit"));
+        reject(() -> CampaignPreflight.reviewedDigest("PF2ETestCampaign.cmpgn", "pf2e-pursuit"));
+        reject(() -> CampaignPreflight.reviewedDigest("pf2eTestCampaign.cmpgn", ""));
+        reject(() -> CampaignPreflight.reviewedDigest("pf2eTestCampaign.cmpgn", "PF2E-PURSUIT"));
+        reject(() -> CampaignPreflight.reviewedDigest("pf2eTestCampaign.cmpgn", "other"));
+        reject(() -> CampaignPreflight.reviewedDigest("other.cmpgn", null));
+        require(!CampaignPreflight.verifiedPursuitProfile(true));
+        System.setProperty("isolated.fixture.profile", "pf2e-pursuit");
+        try {
+            rejectUnverifiedProfile(true);
+            rejectUnverifiedProfile(false);
+        } finally {
+            System.clearProperty("isolated.fixture.profile");
+        }
+    }
+
+    private static void rejectUnverifiedProfile(boolean pf2e) {
+        try {
+            CampaignPreflight.verifiedPursuitProfile(pf2e);
+        } catch (IllegalStateException expected) {
+            return;
+        }
+        throw new AssertionError("Transition profile accepted before the campaign preflight");
+    }
+
+    private static void require(boolean condition) {
+        if (!condition) throw new AssertionError("unexpected fixture profile digest");
     }
 
     private static String storeWithFlag(String value) {

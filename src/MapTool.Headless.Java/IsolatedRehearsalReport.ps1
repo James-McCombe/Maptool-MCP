@@ -21,7 +21,60 @@ function Select-OrdinaryRehearsalFields($Record, $Enums, $Booleans, $Counts) {
     return $safe
 }
 
-function ConvertFrom-OrdinaryRehearsalReport([string] $Json, [int] $ExitCode) {
+# Copy only bounded, relative movement evidence. All five arrays must describe
+# the same verified moves before any entry is allowed into a diagnostic report.
+function Select-PursuitMovementFields($Record, $Progress) {
+    if ($Record -isnot [pscustomobject]) { return $false }
+    $names = @($Record.PSObject.Properties | ForEach-Object Name)
+    $fields = @('moveCosts', 'moveSteps', 'moveStopReasons', 'moveDx', 'moveDy')
+    $count = $null
+    foreach ($field in $fields) {
+        if ($field -cnotin $names -or $Record.$field -isnot [array]) { return $false }
+        if ($null -eq $count) { $count = $Record.$field.Count }
+        if ($Record.$field.Count -ne $count -or $count -gt 10) { return $false }
+    }
+    for ($i = 0; $i -lt $count; $i++) {
+        foreach ($field in @('moveCosts', 'moveSteps', 'moveDx', 'moveDy')) {
+            $value = $Record.$field[$i]
+            if ($value -isnot [int] -and $value -isnot [long]) { return $false }
+        }
+        $cost = $Record.moveCosts[$i]
+        $steps = $Record.moveSteps[$i]
+        $dx = $Record.moveDx[$i]
+        $dy = $Record.moveDy[$i]
+        $stop = $Record.moveStopReasons[$i]
+        $budget = if ($i % 5 -eq 0) { 40 } else { 25 }
+        if ($steps -lt 1 -or $steps -gt 8 -or $cost -lt (5 * $steps) -or
+            $cost -gt $budget -or $cost % 5 -ne 0 -or $cost -gt (5 * ($steps + [math]::Floor($steps / 2))) -or
+            $dx -lt -$steps -or $dx -gt $steps -or $dy -lt -$steps -or $dy -gt $steps -or
+            ($dx -eq 0 -and $dy -eq 0) -or $stop -isnot [string] -or
+            $stop -cnotin @('budget', 'adjacent', 'occupied') -or
+            ($stop -ceq 'budget' -and $cost -lt ($budget - 5))) { return $false }
+        # ONE_TWO_ONE charges five extra for every second diagonal. Only cardinal
+        # steps change the parity of x + y, fixing the remaining odd diagonal.
+        $x = [math]::Abs([int]$dx)
+        $y = [math]::Abs([int]$dy)
+        $diagonals = [int](2 * ($cost / 5 - $steps) + (($steps + $x + $y) % 2))
+        if ($diagonals -gt $steps) { return $false }
+        # Each axis already has one unit step per diagonal. Extra cardinal steps
+        # must cover any shortfall or correct the parity on that axis.
+        $needX = [math]::Max(($x - $diagonals), (($x + $diagonals) % 2))
+        $needY = [math]::Max(($y - $diagonals), (($y + $diagonals) % 2))
+        if ($needX + $needY -gt ($steps - $diagonals)) { return $false }
+        # affordablePrefix only stops at an occupied cell if it is affordable.
+        # With five left, only a double-cost diagonal can exhaust the budget.
+        if (($stop -ceq 'occupied' -and $cost -eq $budget) -or
+            ($stop -ceq 'budget' -and $cost -lt $budget -and $diagonals % 2 -eq 0)) { return $false }
+        if ($i -eq 1 -and ($cost -ne 25 -or $steps -ne 5 -or $dx -ne 5 -or $dy -ne 0 -or $stop -cne 'budget')) { return $false }
+        if ($i -eq 6 -and ($cost -ne 25 -or $steps -ne 5 -or $dx -ne 0 -or $dy -ne -5 -or $stop -cne 'budget')) { return $false }
+    }
+    foreach ($field in $fields) { $Progress[$field] = $Record.$field }
+    return $count -eq 10
+}
+
+function ConvertFrom-OrdinaryRehearsalReport([string] $Json, [int] $ExitCode, [switch] $PursuitGameplay,
+        [switch] $CampaignDtoRoundTrip) {
+    if ($CampaignDtoRoundTrip -and !$PursuitGameplay) { throw 'The DTO round trip requires pursuit gameplay.' }
     if (!$Json -or $Json.Length -gt 16384 -or !$Json.TrimStart().StartsWith('{') -or !$Json.TrimEnd().EndsWith('}')) {
         throw 'Ordinary initialization result was malformed. Outcome uncertain.'
     }
@@ -34,12 +87,14 @@ function ConvertFrom-OrdinaryRehearsalReport([string] $Json, [int] $ExitCode) {
         'data namespace', 'create data namespace', 'data initial flag', 'data flag', 'create data flag', 'needs initialization',
         'first initialization required', 'JavaScript context', 'first initialization flag', 'onFirstInit JavaScript',
         'onFirstInit MTScript', 'onInit JavaScript', 'onInit MTScript', 'registration event', 'complete', 'other')
+    $mode = if ($PursuitGameplay) { 'pursuit' } else { 'ordinary-initialization' }
+    $success = if ($PursuitGameplay) { 'pursuit-complete' } else { 'ordinary-complete' }
     $safe = Select-OrdinaryRehearsalFields $record @{
-        mode = 'ordinary-initialization'
-        outcome = @('ordinary-complete', 'unexpected-result', 'failed', 'uncertain-timeout', 'preparation-timeout', 'preparation-failed')
+        mode = $mode
+        outcome = @($success, 'unexpected-result', 'failed', 'uncertain-timeout', 'preparation-timeout', 'preparation-failed')
         stage = @('guard', 'archive-preflight', 'passive-runtime', 'packed-campaign-read', 'passive-campaign-install',
             'static-library-preparation', 'ordinary-effects-baseline', 'ordinary-initialization',
-            'ordinary-effects-verification', 'ordinary-cleanup', 'complete')
+            'ordinary-effects-verification', 'pursuit', 'ordinary-cleanup', 'complete')
         nativeState = @('PREPARED', 'INITIALIZING', 'READY', 'FAILED', 'STALE')
         callbackPhase = $phases
     } @('nativeFinished', 'uncertain', 'executionReady', 'nativeInitializationFlagFalse', 'runtimeHealthy',
@@ -67,6 +122,26 @@ function ConvertFrom-OrdinaryRehearsalReport([string] $Json, [int] $ExitCode) {
         'net.rptools.maptool.headless.Pf2eEffects#verify', 'net.rptools.maptool.headless.NativeExecution#requirePrerequisites',
         'net.rptools.maptool.headless.NativeExecution#requireRuntimeContext', 'net.rptools.maptool.headless.NativeDispatch#dispatch',
         'net.rptools.maptool.headless.IsolatedNetworkGuard#checkPermission', 'net.rptools.maptool.headless.CampaignPreflight#verify')
+    if ($PursuitGameplay) {
+        foreach ($method in @('Pf2ePursuit#begin', 'Pf2ePursuit#context', 'Pf2ePursuit#perform', 'Pf2ePursuit#verify',
+                'Pf2ePursuit#move', 'Pf2ePursuit#advance', 'Pf2ePursuit#requireCallback', 'Pf2ePursuit#message',
+                'Pf2ePursuit#updateInitiative', 'Pf2ePursuit#updateTokenProperty', 'Pf2eTurns#roster',
+                'Pf2eTurns#linked', 'Pf2eTurns#resolve', 'Pf2eTurns#effects', 'Pf2eMovement#plan', 'Pf2eMovement$Planner#preview',
+                'Pf2eMovement$Planner#pursue', 'Pf2eFog#project', 'Pf2eFog#apply', 'Pf2eFog#validateVisibilityInputs',
+                'NativeTokenDeltas#apply', 'NativeTokenDeltas#requireCompleted', 'NativeTokenDeltas$Scope#requireCurrent',
+                'NativeTokenDeltas$Scope#requireModel', 'NativeTopology$Budget#checkPath', 'NativeTopology$Budget#addPairs',
+                'Pf2eMaskBudget#check', 'Pf2eMaskBudget#checkLayer', 'Pf2eMaskBudget#scan', 'Pf2ePursuit#checkHistory',
+                'Pf2eFogReceiver#replay', 'Pf2eFogReceiver#verify', 'Pf2eFogReceiver#apply',
+                'Pf2eGameplayEncoder#requireFixture', 'Pf2eGameplayEncoder#encode', 'Pf2eGameplayEncoder#put',
+                'Pf2eGameplayEncoder#fog', 'Pf2eGameplayEncoder#chat', 'Pf2eGameplayEncoder#delta',
+                'Pf2eGameplayEncoder#initiative', 'Pf2eGameplayEncoder$Capture#verify', 'Pf2eGameplayEncoder$Capture#sendMessage',
+                'Pf2eGameplayReceiver#requireOffline', 'Pf2eGameplayReceiver#verify', 'Pf2eGameplayReceiver#checkOrder',
+                'Pf2eGameplayReceiver#replay', 'Pf2eGameplayReceiver#put', 'Pf2eGameplayReceiver#delta',
+                'Pf2eGameplayReceiver#initiative', 'Pf2eGameplayReceiver#checkList',
+                'NativeTopology#maskPolygons', 'NativeTopology#transformMask', 'Pf2eFog#visible', 'Pf2eFog#histories')) {
+            $frames += "net.rptools.maptool.headless.$method"
+        }
+    }
     $preparationEnums = @{
         transferState = @('not-started', 'requested', 'receiving', 'verifying', 'ready', 'failed', 'cancelled', 'expired', 'other')
         transferReason = @('none', 'timeout', 'request failed', 'invalid asset header', 'invalid asset chunk',
@@ -84,11 +159,18 @@ function ConvertFrom-OrdinaryRehearsalReport([string] $Json, [int] $ExitCode) {
         firstApplicationFrame = $frames
     }
     $failureEnums += $preparationEnums
+    if ($PursuitGameplay) {
+        $failureEnums.class += @('net.rptools.maptool.headless.NativeTopology$WorkLimit',
+            'net.rptools.maptool.headless.NativeTopology$InvalidGeometry', 'java.lang.OutOfMemoryError',
+            'java.awt.HeadlessException', 'java.lang.ExceptionInInitializerError', 'java.lang.ClassCastException',
+            'java.lang.IndexOutOfBoundsException', 'org.locationtech.jts.geom.TopologyException',
+            'java.lang.NoClassDefFoundError', 'java.lang.ArithmeticException', 'java.util.NoSuchElementException')
+    }
     $preparationBooleans = @('archiveFullyReceived', 'nativeLibraryPrepared')
     $failureRecord = $null
     if ('failure' -cin $rootNames) { $failureRecord = $record.failure }
     $failure = Select-OrdinaryRehearsalFields $failureRecord $failureEnums $preparationBooleans @{
-        firstApplicationLine = 100000
+        firstApplicationLine = 100000; fogLine = 10000
     }
     if (!$failure.firstApplicationFrame -or $failure.firstApplicationFrame -ceq 'none') { $failure.Remove('firstApplicationLine') }
     if ($failureRecord -is [pscustomobject] -and 'preparation' -cin @($failureRecord.PSObject.Properties | ForEach-Object Name)) {
@@ -98,7 +180,7 @@ function ConvertFrom-OrdinaryRehearsalReport([string] $Json, [int] $ExitCode) {
     if ($failure.Count) { $safe['failure'] = $failure }
 
     $expected = @{
-        mode = 'ordinary-initialization'; outcome = 'ordinary-complete'; stage = 'complete'; nativeState = 'READY'; callbackPhase = 'complete'
+        mode = $mode; outcome = $success; stage = 'complete'; nativeState = 'READY'; callbackPhase = 'complete'
         nativeFinished = $true; uncertain = $false; executionReady = $false; nativeInitializationFlagFalse = $true
         runtimeHealthy = $true; fixtureAttempts = 0; dispatchAttempts = 1; withheldUiDispatch = $true
         presentationObservations = 0; transportAlive = $false; effectsVerified = $true; campaignCopyUnchanged = $true
@@ -107,9 +189,42 @@ function ConvertFrom-OrdinaryRehearsalReport([string] $Json, [int] $ExitCode) {
         verified = $true; failed = $false; begun = $true; failureStage = 'none'; acceptedWrites = 23
         completedWrites = 23; distinctProperties = 22; withheldSelfCalls = 1
     }
+    if ($PursuitGameplay) {
+        $playRecord = $null
+        if ('pursuit' -cin $rootNames) { $playRecord = $record.pursuit }
+        $progress = Select-OrdinaryRehearsalFields $playRecord @{
+            phase = @('registration', 'roster-and-links', 'operation-preflight', 'native-path', 'movement-history',
+                'gameplay-encoder', 'encode-movement', 'encode-fog', 'encode-chat', 'encode-delta', 'encode-initiative',
+                'state-receiver', 'state-receive',
+                'onTokenMove', 'fog-project', 'fog-apply', 'fog-receive', 'initiative-plan', 'onInitiativeChange', 'initiative-chat',
+                'unexpected-broadcast', 'chat-display-error', 'chat-recipient', 'chat-body', 'chat-presentation',
+                'initiative-token-delta', 'initiative-commit', 'operation-settlement', 'operation-verification', 'complete')
+        } @('lastFailed', 'campaignDtoRoundTrip') @{
+            moves = 10; advances = 10; round = 4; tokenDeltas = 102; chats = 20; fogFrames = 6
+            encodedGameplayFrames = 148
+            verifiedStateFrames = 122
+            maskInput = 16384; maskOutput = 16384; maskComparisons = 8388608; maskOverlaps = 32768
+            receiverFrames = 6; receiverGlobalMatches = 2; receiverHistoryMatches = 2
+            receiverGlobalProjectionMatches = 2; receiverHistoryWireMatches = 2
+            receiverGlobalBaselineOnlyMatches = 2; receiverGlobalDecodeOnlyMatches = 2
+            lastExpected = 15; lastStarted = 15; lastApplied = 15; lastCompleted = 15
+        }
+        $movementComplete = Select-PursuitMovementFields $playRecord $progress
+        if ($progress.Count) { $safe['pursuit'] = $progress }
+        $requiredPlay = @{
+            campaignDtoRoundTrip = $CampaignDtoRoundTrip.IsPresent
+            receiverFrames = 6 * [int]$CampaignDtoRoundTrip.IsPresent
+            receiverGlobalProjectionMatches = 2 * [int]$CampaignDtoRoundTrip.IsPresent
+            receiverHistoryWireMatches = 2 * [int]$CampaignDtoRoundTrip.IsPresent
+            phase = 'complete'; moves = 10; advances = 10; round = 4; tokenDeltas = 102; chats = 20; fogFrames = 6
+            encodedGameplayFrames = 148
+            verifiedStateFrames = 122
+            lastExpected = 9; lastStarted = 9; lastApplied = 9; lastCompleted = 9; lastFailed = $false
+        }
+    }
     # Every field of a success report must be present exactly once in the parsed object and pass its type/allowlist check.
     # Unknown fields (even at nested scope) and incompatible field types prevent a successful outcome.
-    $accepted = $ExitCode -eq 0 -and $safe.Count -eq ($expected.Count + 1) -and
+    $accepted = $ExitCode -eq 0 -and $safe.Count -eq ($expected.Count + 1 + [int]$PursuitGameplay.IsPresent) -and
         $rootNames.Count -eq $safe.Count -and $effects.Count -eq ($expectedEffects.Count + 4) -and
         $effectsRecord -is [pscustomobject] -and @($effectsRecord.PSObject.Properties).Count -eq $effects.Count -and
         !$safe.Contains('failure')
@@ -117,6 +232,19 @@ function ConvertFrom-OrdinaryRehearsalReport([string] $Json, [int] $ExitCode) {
     foreach ($name in $expectedEffects.Keys) { if (!$effects.Contains($name) -or $effects[$name] -cne $expectedEffects[$name]) { $accepted = $false } }
     $accepted = $accepted -and ($effects.createdGmButtons + $effects.reusedGmButtons) -eq 50 -and
         ($effects.createdCampaignButtons + $effects.reusedCampaignButtons) -eq 1
+    if ($PursuitGameplay) {
+        $accepted = $accepted -and $playRecord -is [pscustomobject] -and
+            @($playRecord.PSObject.Properties).Count -eq ($requiredPlay.Count + 13) -and
+            $progress.Count -eq ($requiredPlay.Count + 13) -and $movementComplete -and $progress.maskInput -gt 0 -and
+            $progress.receiverGlobalMatches -le (2 * [int]$CampaignDtoRoundTrip.IsPresent) -and
+            $progress.receiverHistoryMatches -le (2 * [int]$CampaignDtoRoundTrip.IsPresent) -and
+            $progress.receiverGlobalBaselineOnlyMatches -le (2 * [int]$CampaignDtoRoundTrip.IsPresent) -and
+            $progress.receiverGlobalDecodeOnlyMatches -le (2 * [int]$CampaignDtoRoundTrip.IsPresent) -and
+            $progress.maskOutput -gt 0 -and $progress.maskComparisons -gt 0 -and $progress.maskOverlaps -le $progress.maskComparisons
+        foreach ($name in $requiredPlay.Keys) {
+            if (!$progress.Contains($name) -or $progress[$name] -cne $requiredPlay[$name]) { $accepted = $false }
+        }
+    }
     # The successful child report has only plain ASCII field names and string labels, with no spaces inside them.
     # Compare its compact form so permissive JSON parser behavior cannot conceal duplicated fields or extra syntax.
     if ($accepted) {
@@ -124,6 +252,7 @@ function ConvertFrom-OrdinaryRehearsalReport([string] $Json, [int] $ExitCode) {
     }
     if (!$accepted) {
         $summary = ConvertTo-Json -InputObject $safe -Depth 5 -Compress
+        if ($PursuitGameplay) { throw "Pursuit rehearsal stopped without verified completion. $summary" }
         throw "Ordinary rehearsal stopped without verified completion. $summary"
     }
     return [pscustomobject]$safe

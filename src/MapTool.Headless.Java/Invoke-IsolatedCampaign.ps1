@@ -4,7 +4,8 @@ param(
     [string] $JavaHome,
     [string] $MapToolApp,
     [string] $UpstreamSource,
-    [ValidateRange(1, 600)] [int] $RunSeconds = 30
+    [ValidateRange(1, 600)] [int] $RunSeconds = 30,
+    [switch] $PursuitProfile
 )
 $ErrorActionPreference = 'Stop'
 
@@ -104,6 +105,7 @@ function New-IsolatedCampaignStage([string] $FixtureDirectory, [string] $Name, [
             Source = $source.FullName
             Copy = $copy
             Hash = $baseline
+            FixtureProfile = $null
             ActiveProcess = $null
         }
         Assert-IsolatedCampaignUnchanged $stage
@@ -112,6 +114,15 @@ function New-IsolatedCampaignStage([string] $FixtureDirectory, [string] $Name, [
         Remove-IsolatedCampaignStage $root $parent
         throw
     }
+}
+
+function Enable-IsolatedPursuitProfile($Stage) {
+    if ([IO.Path]::GetFileName($Stage.Copy) -cne 'pf2eTestCampaign.cmpgn' -or
+        $Stage.Hash -ine 'C99178C802E938EDDB5A75940EF7DEEDA1C49C686DC35C86B9323EE0BAE8EF84') {
+        throw 'Pursuit profile requires the reviewed pursuit campaign copy'
+    }
+    if ($null -ne $Stage.FixtureProfile) { throw 'Fixture profile already selected' }
+    $Stage.FixtureProfile = 'pf2e-pursuit'
 }
 
 function Assert-IsolatedCampaignUnchanged($Stage) {
@@ -156,6 +167,10 @@ function New-IsolatedJavaLaunch($Build, $Stage, [string] $Mode, [string] $MainCl
         '-Djava.security.manager=net.rptools.maptool.headless.IsolatedNetworkGuard',
         "-Disolated.mode=$guardMode", "-Disolated.root=$($Stage.Root)", '-Dfile.encoding=UTF-8'
     )
+    if ($Stage.PSObject.Properties['FixtureProfile'] -and $null -ne $Stage.FixtureProfile) {
+        if ($Stage.FixtureProfile -cne 'pf2e-pursuit') { throw 'Invalid isolated fixture profile' }
+        $argumentsToJava += '-Disolated.fixture.profile=pf2e-pursuit'
+    }
     if ($Mode -cin @('rehearsal', 'client')) {
         $logConfig = Join-Path $processRoot 'log4j2.xml'
         [IO.File]::WriteAllText($logConfig, '<Configuration status="OFF"><Appenders/><Loggers><Root level="off"/></Loggers></Configuration>', [Text.UTF8Encoding]::new($false))
@@ -306,11 +321,20 @@ function Read-IsolatedHostReport([string] $Report, [switch] $Complete, [Validate
     }
 }
 
-function Assert-IsolatedHostReportHealthy($Records, [string] $Name) {
+function Assert-IsolatedHostReportHealthy($Records, [string] $Name, [string] $FixtureProfile) {
+    if ($FixtureProfile -and ($FixtureProfile -cne 'pf2e-pursuit' -or $Name -cne 'pf2eTestCampaign.cmpgn')) {
+        throw 'Unexpected host fixture profile'
+    }
     $transitions = @($Records | Where-Object type -ceq 'hostTransition')
     if ($transitions.Count -gt 1) { throw 'The host reported multiple transition records' }
     if ($transitions.Count -eq 1) {
-        Assert-IsolatedTransitionRecord $transitions[0] $Name
+        if ($FixtureProfile) {
+            $preflight = Get-IsolatedReportRecord $Records 'campaignPreflight'
+            if ($preflight.sha256 -ine 'C99178C802E938EDDB5A75940EF7DEEDA1C49C686DC35C86B9323EE0BAE8EF84') {
+                throw 'Pursuit host transition does not identify its approved campaign'
+            }
+        }
+        Assert-IsolatedTransitionRecord $transitions[0] $Name $FixtureProfile
         if (!$transitions[0].accepted) {
             Write-IsolatedTransitionEvidence $transitions[0]
             throw 'The host rejected the loaded-to-host campaign transition'
@@ -374,20 +398,24 @@ function Assert-IsolatedBaselineMatch($Baseline, $Other, [string[]] $Fields) {
     }
 }
 
-function Test-IsolatedApprovedTransitionPath([string] $Path, [string] $Name) {
+function Test-IsolatedApprovedTransitionPath([string] $Path, [string] $Name, [string] $FixtureProfile) {
     # These anchored field groups independently check the reviewed native copy evidence.
     if ($Path -cmatch '^campaign\.has_used_fog_toolbar\.presence$|^campaign\.zones\[\]\.exposed_area_meta\.keys$' -or
         $Path -cmatch '^campaign\.zones\[\]\.tokens\[\]\.(exposed_area_guid|gm_name\.presence|gm_notes\.presence|iso_height|iso_width|last_path\.presence|last_x|last_y|notes\.presence)$') {
         return $true
     }
     if ($Name -cne 'pf2eTestCampaign.cmpgn') { return $false }
+    if ($FixtureProfile -ceq 'pf2e-pursuit' -and
+        $Path -cmatch '^campaign\.zones\[\]\.exposed_area\.path\.segments\[\]\.move_to\.(point_0\.[xy]|presence)$') {
+        return $true
+    }
     return ($Path -cmatch '^campaign\.(gm_macro_button_last_index|macro_button_last_index|properties\.token_type_stat_sheet\.keys)$' -or
         $Path -cmatch '^campaign\.zones\[\]\.tokens\[\]\.(macro_properties\{\}\.value\.macro_id|state\.keys)$' -or
         $Path -cmatch '^campaign\.zones\[\]\.(exposed_area|topology|topology_terrain)\.path\.(segments\.length|segments\[\]\.(close\.presence|line_to\.(point_0\.[xy]|presence)))$' -or
         $Path -cmatch '^campaign\.zones\[\]\.(topology|topology_terrain)\.path\.segments\[\]\.move_to\.(point_0\.[xy]|presence)$')
 }
 
-function Assert-IsolatedFogEvidence($Evidence) {
+function Assert-IsolatedFogEvidence($Evidence, [string] $FixtureProfile) {
     $booleans = @('identitiesAligned', 'orphanCountMatches', 'orphanDigestMatches', 'orphanOmissionVerified')
     $digests = @('sourceActiveDigest', 'personalActiveDigest', 'hostedActiveDigest')
     $counts = @('sourceActiveCount', 'personalActiveCount', 'hostedActiveCount', 'sourcePersonalAssociationMismatchCount',
@@ -401,6 +429,11 @@ function Assert-IsolatedFogEvidence($Evidence) {
         'orphanHostedRetainedCount', 'orphanHostedReusedCount', 'personalUnexpectedOrphanCount', 'hostedUnexpectedOrphanCount',
         'hostedStaleKeyCount', 'hostedNewUnassociatedKeyCount', 'hostedOldUnassociatedKeyReusedCount',
         'unassociatedHistoryPolicyFailureCount')
+    if ($FixtureProfile -ceq 'pf2e-pursuit') {
+        $booleans += @('pursuitGlobalVerified', 'pursuitActiveVerified')
+        $digests += @('pursuitCampaignSha256', 'pursuitOrphanDigest', 'pursuitGlobalSourceDigest',
+            'pursuitGlobalPersonalDigest', 'pursuitGlobalHostedDigest')
+    }
     $fields = $booleans + $digests + $counts
     if ($Evidence -isnot [pscustomobject] -or @($Evidence.PSObject.Properties).Count -ne $fields.Count) {
         throw 'The host reported malformed fog evidence'
@@ -425,7 +458,7 @@ function Assert-IsolatedFogEvidence($Evidence) {
     }
 }
 
-function Assert-IsolatedAcceptedFogEvidence($Evidence, [string] $Name) {
+function Assert-IsolatedAcceptedFogEvidence($Evidence, [string] $Name, [string] $FixtureProfile) {
     if (!$Evidence.identitiesAligned -or $Evidence.sourceActiveCount -ne $Evidence.personalActiveCount -or
         $Evidence.sourceActiveCount -ne $Evidence.hostedActiveCount) {
         throw 'The accepted transition did not preserve active fog history associations and counts'
@@ -435,6 +468,30 @@ function Assert-IsolatedAcceptedFogEvidence($Evidence, [string] $Name) {
         'activeHistoryPolicyFailureCount', 'unassociatedHistoryPolicyFailureCount', 'orphanPersonalMappedCount',
         'orphanHostedReusedCount', 'hostedStaleKeyCount', 'hostedNewUnassociatedKeyCount', 'hostedOldUnassociatedKeyReusedCount')) {
         if ($Evidence.$field -ne 0) { throw "The accepted transition reported fog failure $field" }
+    }
+    if ($FixtureProfile -ceq 'pf2e-pursuit') {
+        if ($Name -cne 'pf2eTestCampaign.cmpgn' -or !$Evidence.pursuitActiveVerified -or !$Evidence.pursuitGlobalVerified -or
+            $Evidence.pursuitCampaignSha256 -cne 'c99178c802e938eddb5a75940ef7deeda1c49c686dc35c86b9323ee0bae8ef84' -or
+            $Evidence.pursuitOrphanDigest -cne 'c82a25a16fb8b4ce531fbb26809deacc79f2e37f79e1ebe8c71078f3529c1654' -or
+            $Evidence.sourceActiveDigest -cne '6550633e7a90beeab86373f066070feb1866f70263d3c79e5b2e5cbcdf15f325' -or
+            $Evidence.personalActiveDigest -cne 'f8190f86886487f23bda5e051bc1695306b69bfef5517caf62a12730886cd731' -or
+            $Evidence.hostedActiveDigest -cne '894b30edcd7fc6a175883d10e2398f47339fcd8eba547c36b9aac03744466e97' -or
+            $Evidence.pursuitGlobalSourceDigest -cne '98e78423f7adb7da1f31e04978a76db863cddb2c5aefef3179187b764ad1dd17' -or
+            $Evidence.pursuitGlobalPersonalDigest -cne '69f55ca56e5b71a813775adc829318617995b16357df5c5e3d8d6f80b2142110' -or
+            $Evidence.pursuitGlobalHostedDigest -cne '98e78423f7adb7da1f31e04978a76db863cddb2c5aefef3179187b764ad1dd17' -or
+            $Evidence.sourceActiveCount -ne 3 -or $Evidence.sourceToHostedChangedCount -ne 2 -or
+            $Evidence.sourceToPersonalChangedCount -ne 2 -or $Evidence.personalToHostedChangedCount -ne 2 -or
+            $Evidence.personalExactSourceMatchCount -ne 1 -or $Evidence.orphanPersonalChangedCount -ne 1 -or
+            $Evidence.personalExactRoundtripMatchCount -ne 3 -or $Evidence.personalExactRoundtripMismatchCount -ne 0 -or
+            $Evidence.personalRoundtripErrorCount -ne 0 -or !$Evidence.orphanOmissionVerified -or
+            !$Evidence.orphanCountMatches -or !$Evidence.orphanDigestMatches -or $Evidence.expectedOrphanCount -ne 4 -or
+            $Evidence.sourceOrphanCount -ne 4 -or $Evidence.personalOrphanCount -ne 4 -or $Evidence.hostedOrphanCount -ne 0 -or
+            $Evidence.orphanPersonalRoundtripMismatchCount -ne 0 -or $Evidence.orphanPersonalRoundtripErrorCount -ne 0 -or
+            $Evidence.orphanPersonalMissingCount -ne 0 -or $Evidence.orphanHostedRetainedCount -ne 0 -or
+            $Evidence.personalUnexpectedOrphanCount -ne 0 -or $Evidence.hostedUnexpectedOrphanCount -ne 0) {
+            throw 'The accepted pursuit transition does not match its reviewed fog evidence'
+        }
+        return
     }
     if ($Evidence.sourceToHostedChangedCount -eq 0 -and $Evidence.sourceActiveDigest -ceq $Evidence.hostedActiveDigest) { return }
 
@@ -494,13 +551,16 @@ function Write-IsolatedFogEvidence($Evidence) {
     }
 }
 
-function Assert-IsolatedTransitionRecord($Record, [string] $Name) {
+function Assert-IsolatedTransitionRecord($Record, [string] $Name, [string] $FixtureProfile) {
+    if ($FixtureProfile -and ($FixtureProfile -cne 'pf2e-pursuit' -or $Name -cne 'pf2eTestCampaign.cmpgn')) {
+        throw 'Unexpected host fixture profile'
+    }
     if ($Record.accepted -isnot [bool] -or $Record.differences -isnot [array] -or $Record.differences.Count -gt 512 -or
         $Record.tokenOrderingOnly -isnot [bool] -or @($Record.PSObject.Properties).Count -ne 16 -or
         'fogEvidence' -cnotin @($Record.PSObject.Properties | ForEach-Object Name)) {
         throw 'The host reported invalid transition evidence'
     }
-    Assert-IsolatedFogEvidence $Record.fogEvidence
+    Assert-IsolatedFogEvidence $Record.fogEvidence $FixtureProfile
     foreach ($field in @('campaignIdentityPreserved', 'zoneIdentityOrderPreserved', 'tokenIdentitiesPreserved',
         'currentCoordinatesPreserved', 'initiativePreserved', 'dataAndCountersPreserved', 'copySemanticsPreserved')) {
         if ($Record.$field -isnot [bool] -or ($Record.accepted -and !$Record.$field)) {
@@ -539,13 +599,26 @@ function Assert-IsolatedTransitionRecord($Record, [string] $Name) {
         }
     }
     if ($Record.accepted) {
-        Assert-IsolatedAcceptedFogEvidence $Record.fogEvidence $Name
+        Assert-IsolatedAcceptedFogEvidence $Record.fogEvidence $Name $FixtureProfile
+        if ($FixtureProfile -ceq 'pf2e-pursuit') {
+            $expectedPaths = @{
+                'campaign.zones[].exposed_area.path.segments[].move_to.point_0.x' = 41
+                'campaign.zones[].exposed_area.path.segments[].move_to.point_0.y' = 41
+                'campaign.zones[].exposed_area.path.segments[].move_to.presence' = 1017
+            }
+            foreach ($path in $expectedPaths.Keys) {
+                $difference = @($Record.differences | Where-Object fieldPath -ceq $path)
+                if ($difference.Count -ne 1 -or $difference[0].differenceCount -ne $expectedPaths[$path]) {
+                    throw 'The accepted pursuit transition reported unexpected global exposure paths'
+                }
+            }
+        }
         $sameDigest = $Record.loadedCampaignSha256 -ieq $Record.hostedCampaignSha256
         if (($sameDigest -and $paths.Count) -or $Record.tokenOrderingOnly -ne (!$sameDigest -and $paths.Count -eq 0)) {
             throw 'The transition differences contradict the campaign digests'
         }
         foreach ($path in $paths) {
-            if (!(Test-IsolatedApprovedTransitionPath $path $Name)) {
+            if (!(Test-IsolatedApprovedTransitionPath $path $Name $FixtureProfile)) {
                 throw "The accepted transition reported an unapproved schema path $path"
             }
         }
@@ -569,7 +642,15 @@ function Write-IsolatedTransitionEvidence($Record) {
 }
 
 function Assert-IsolatedReadinessEvidence($Records, $Stage, [string] $Name, [switch] $Ordinary) {
-    Assert-IsolatedHostReportHealthy $Records $Name
+    $profile = if ($Stage.PSObject.Properties['FixtureProfile']) { $Stage.FixtureProfile } else { $null }
+    if ($profile -and ($profile -cne 'pf2e-pursuit' -or
+        $Stage.Hash -ine 'C99178C802E938EDDB5A75940EF7DEEDA1C49C686DC35C86B9323EE0BAE8EF84')) {
+        throw 'Pursuit transition is not bound to the staged campaign'
+    }
+    if (!$profile -and $Stage.Hash -ieq 'C99178C802E938EDDB5A75940EF7DEEDA1C49C686DC35C86B9323EE0BAE8EF84') {
+        throw 'Pursuit campaign requires explicit profile selection'
+    }
+    Assert-IsolatedHostReportHealthy $Records $Name $profile
     $preflight = Get-IsolatedReportRecord $Records 'campaignPreflight'
     if ($preflight.sha256 -ine $Stage.Hash) { throw 'The host did not confirm the preflight campaign hash' }
     $flags = @($Records | Where-Object type -eq 'initializationFlag')
@@ -663,7 +744,7 @@ function Wait-IsolatedReady($Child, [string] $Report, $Stage, [string] $Name) {
     $deadline = if ($Name -ceq 'pf2eTestCampaign.cmpgn') { 180 } else { 120 }
     while ($clock.Elapsed.TotalSeconds -lt $deadline) {
         $records = @(Read-IsolatedHostReport $Report)
-        Assert-IsolatedHostReportHealthy $records $Name
+        Assert-IsolatedHostReportHealthy $records $Name $Stage.FixtureProfile
         if ($Child.Process.HasExited) { throw 'The isolated host exited before readiness' }
         $ready = @($records | Where-Object type -eq 'ready')
         if ($ready.Count -gt 1) { throw 'The host reported multiple ready records' }
@@ -701,7 +782,7 @@ function Invoke-IsolatedHost($Build, $Stage, [string] $Name, [int] $Seconds) {
         Write-Host "Ready baseline and readiness digests agree. Completed callbacks: $($ready.Baseline.completedCallbacks). Deferred self-calls blocked: $($ready.Baseline.deferredSelfBlockedCount)."
         $clock = [Diagnostics.Stopwatch]::StartNew()
         while ($clock.Elapsed.TotalSeconds -lt $Seconds) {
-            Assert-IsolatedHostReportHealthy @(Read-IsolatedHostReport $report) $Name
+            Assert-IsolatedHostReportHealthy @(Read-IsolatedHostReport $report) $Name $Stage.FixtureProfile
             if ($child.Process.HasExited) { throw 'The isolated host exited during observation' }
             Start-Sleep -Milliseconds 250
         }
@@ -710,7 +791,7 @@ function Invoke-IsolatedHost($Build, $Stage, [string] $Name, [int] $Seconds) {
         try {
             Stop-IsolatedChild $child $true
             $finalRecords = @(Read-IsolatedHostReport $report -Complete:$observationComplete)
-            Assert-IsolatedHostReportHealthy $finalRecords $Name
+            Assert-IsolatedHostReportHealthy $finalRecords $Name $Stage.FixtureProfile
             if ($observationComplete) {
                 if ($child.Process.ExitCode -ne 0) { throw 'The isolated host did not shut down cleanly' }
                 Assert-IsolatedCompletionEvidence $finalRecords $Stage $Name $ready.Baseline
@@ -738,10 +819,12 @@ function Invoke-IsolatedHost($Build, $Stage, [string] $Name, [int] $Seconds) {
 
 if ($MyInvocation.InvocationName -eq '.') { return } # Offline tests exercise the private staging helpers.
 if (!$CampaignName -or !$JavaHome -or !$MapToolApp -or !$UpstreamSource) { throw 'Campaign name and isolated build paths are required' }
+if ($PursuitProfile -and $CampaignName -cne 'pf2eTestCampaign.cmpgn') { throw 'Pursuit profile requires the PF2E campaign' }
 $fixtureDirectory = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $build = & (Join-Path $PSScriptRoot 'Build-IsolatedHost.ps1') -JavaHome $JavaHome -MapToolApp $MapToolApp -UpstreamSource $UpstreamSource
 $stage = New-IsolatedCampaignStage $fixtureDirectory $CampaignName ([IO.Path]::GetTempPath())
 try {
+    if ($PursuitProfile) { Enable-IsolatedPursuitProfile $stage }
     Invoke-IsolatedPreflight $build $stage
     Write-Host 'Campaign preflight passed.'
     if ($Action -eq 'Host') { Invoke-IsolatedHost $build $stage $CampaignName $RunSeconds }

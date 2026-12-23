@@ -132,6 +132,7 @@ public final class Pf2eRehearsalTests {
                 "malformed transfer status is sanitized and rejected");
 
         Pf2eEffectsTests.run();
+        Pf2eTurnsTests.run();
         System.out.println("PF2E_REHEARSAL_SYNTHETIC_TESTS_OK");
     }
 

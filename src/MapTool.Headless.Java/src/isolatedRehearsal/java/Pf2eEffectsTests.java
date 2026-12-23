@@ -36,6 +36,7 @@ final class Pf2eEffectsTests {
     private Pf2eEffectsTests() {}
 
     static void run() {
+        Pf2eFrameEligibilityTests.run();
         var before = initialCampaign();
         var after = finalCampaign(before);
         var success = begin(before);

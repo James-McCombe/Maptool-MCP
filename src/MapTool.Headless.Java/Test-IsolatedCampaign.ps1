@@ -143,6 +143,10 @@ function Invoke-IsolatedJavaTest($Build, [string] $Mode, [string] $MainClass, [s
     }
 }
 
+foreach ($suite in @('Transition', 'WriterEvidence', 'HostEvidence', 'GameplayReport', 'FrameEligibility')) {
+    & (Join-Path $PSScriptRoot "Test-Pursuit$suite.ps1")
+}
+
 $testParent = Get-IsolatedParentPath ([IO.Path]::GetTempPath())
 Assert-PlainDirectory $testParent
 $testRoot = Join-Path $testParent ('maptool-isolated-script-tests-' + [Guid]::NewGuid().ToString('N'))
@@ -388,11 +392,21 @@ try {
     }
     $runnerArmed = [pscustomobject]@{ type = 'admissionArmed'; name = 'sixc-runner' }
     $runnerAdmitted = $admitted.PSObject.Copy(); $runnerAdmitted.name = 'sixc-runner'
+    $runnerAdmitted | Add-Member -NotePropertyName sessionNumber -NotePropertyValue 0
+    $runnerAdmitted | Add-Member -NotePropertyName normalizedWireGameDataSha256 -NotePropertyValue $dataDigest
+    $admitted | Add-Member -NotePropertyName sessionNumber -NotePropertyValue 1
+    $admitted | Add-Member -NotePropertyName normalizedWireGameDataSha256 -NotePropertyValue $dataDigest
     $grant = [pscustomobject]@{ type = 'runnerArmed'; name = 'sixc-runner' }
     $appliedHost = [pscustomobject]@{ type = 'runnerWritesApplied'; name = 'sixc-runner'; serverWriteCount = 23; desktopWriteCount = 23; importedWriteCount = 23 }
     $runnerDeparted = $appliedHost.PSObject.Copy(); $runnerDeparted.type = 'clientDeparted'
     $runnerDeparted | Add-Member -NotePropertyName rosterCount -NotePropertyValue 1
     $runnerDeparted | Add-Member -NotePropertyName assetRequestCount -NotePropertyValue 1
+    $runnerDeparted | Add-Member -NotePropertyName sessionNumber -NotePropertyValue 0
+    $departed | Add-Member -NotePropertyName sessionNumber -NotePropertyValue 1
+    foreach ($record in @($runnerDeparted, $departed)) {
+        $record | Add-Member -NotePropertyName connectionClosed -NotePropertyValue $true
+        $record | Add-Member -NotePropertyName serverRosterRemoved -NotePropertyValue $true
+    }
     $settled = $baseline.PSObject.Copy(); $settled.type = 'runnerFinalBaseline'
     $verified = $appliedHost.PSObject.Copy(); $verified.type = 'runnerWritesVerified'
     $verified | Add-Member -NotePropertyName initializationFlagFalse -NotePropertyValue $true
@@ -404,8 +418,23 @@ try {
         $ordinaryShutdown | Add-Member -NotePropertyName $field -NotePropertyValue 2
     }
     $ordinaryFinal = $baseline.PSObject.Copy(); $ordinaryFinal.type = 'finalBaseline'
-    $ordinaryRecords = @([pscustomobject]@{ type = 'starting' }) + $records + @($runnerArmed, $runnerAdmitted, $grant,
-        $appliedHost, $runnerDeparted, $settled, $verified, $observerArmed, $admitted, $departed, $ordinaryFinal, $ordinaryShutdown)
+    $properties = @('image_dict') + @(Get-PursuitStaticProperties) + @('pz2e_glossary', 'pz2e_themes', 'pz2e_enabledSources')
+    $sourceIndex = [array]::IndexOf($properties, 'pz2e_enabledSources') + 1
+    $hostWrites = @(for ($index = 1; $index -le 23; $index++) {
+        $hash = if ($index -eq 23) { $sourceIndex } else { $index }
+        foreach ($stage in @('serverAccepted', 'desktopAccepted', 'desktopImported')) {
+            $fields = @{ type = 'runnerWriteStage'; stage = $stage; index = $index; property = $properties[$index-1]
+                wireSha256 = ('{0:x64}' -f $hash); valueSha256 = ('{0:x64}' -f (100 + $hash)) }
+            if ($stage -cin @('desktopAccepted', 'desktopImported')) { $fields.sameValueBefore = $true }
+            if ($stage -ceq 'desktopImported') {
+                $fields.sameValueAfter = $true
+                $fields.storeObjectReplaced = $true
+            }
+            [pscustomobject]$fields
+        }
+    })
+    $ordinaryRecords = @([pscustomobject]@{ type = 'starting' }) + $records + @($runnerArmed, $runnerAdmitted, $grant) +
+        $hostWrites + @($appliedHost, $runnerDeparted, $settled, $verified, $observerArmed, $admitted, $departed, $ordinaryFinal, $ordinaryShutdown)
     Assert (@(Get-IsolatedOrdinaryHostEvents $ordinaryRecords 13).Count -eq 13) 'Valid ordinary host event sequence rejected'
     # Equivalent native snapshots can enumerate properties differently, whereas each
     # individual native transfer digest must still match exactly at both boundaries.
@@ -423,6 +452,11 @@ try {
     Assert-Rejected { Assert-IsolatedCompletionEvidence $ordinaryRecords $stageHash 'pf2eTestCampaign.cmpgn' $baseline -Ordinary } 'Ordinary completion accepted changed normalized data'
     $ordinaryFinal.normalizedGameDataSha256 = $dataDigest
     Assert-Rejected { Get-IsolatedOrdinaryHostEvents $ordinaryRecords 4 } 'Premature runner writes were accepted'
+    $beforeApplied = @([pscustomobject]@{ type = 'starting' }) + $records + @($runnerArmed, $runnerAdmitted, $grant, $hostWrites[0])
+    Assert-Rejected { Get-IsolatedOrdinaryHostEvents $beforeApplied 4 } 'A native write before the runner grant was accepted'
+    Assert (@(Get-IsolatedOrdinaryHostEvents $beforeApplied 5).Count -eq 4) 'Valid in-flight native write prefix rejected'
+    Assert-Rejected { Get-IsolatedOrdinaryHostEvents @($ordinaryRecords | Where-Object type -cne 'runnerWriteStage') 13 } 'Missing per-write evidence was accepted'
+    Assert-Rejected { Get-IsolatedOrdinaryHostEvents ($ordinaryRecords + [pscustomobject]@{ type = 'unapproved' }) 13 } 'An unknown ordinary host event was accepted'
     Assert-Rejected { Get-IsolatedOrdinaryHostEvents @($ordinaryRecords | Where-Object type -cne 'runnerArmed') 13 } 'Missing ordinary grant was accepted'
     Assert-Rejected { Get-IsolatedOrdinaryHostEvents @($ordinaryRecords | Where-Object type -cne 'runnerWritesVerified') 13 } 'Missing settled host verification was accepted'
     Assert-Rejected { Get-IsolatedOrdinaryHostEvents ($ordinaryRecords + $ordinaryShutdown) 13 } 'Duplicate ordinary host completion was accepted'
@@ -453,6 +487,9 @@ try {
     Assert-Rejected { Assert-IsolatedOrdinaryRunnerReady $ready $runnerAdmitted $runnerReady } 'Runner mismatched transfer digest was accepted'
     $runnerReady.wireGameDataSha256 = $digest
     Assert-IsolatedOrdinaryRunnerReady $ready $runnerAdmitted $runnerReady
+    Assert-Rejected { Assert-IsolatedOrdinaryRunnerReady $ready $runnerAdmitted $runnerReady -Pursuit } 'Pursuit runner accepted without map verification'
+    $runnerReady | Add-Member -NotePropertyName pursuitMapVerified -NotePropertyValue $true
+    Assert-IsolatedOrdinaryRunnerReady $ready $runnerAdmitted $runnerReady -Pursuit
     $appliedRunner = [pscustomobject]@{ status = 'applied'; nativeState = 'READY'; nativeFinished = $true; uncertain = $false;
         presentationObservations = 0; dispatchAttempts = 1; wireWrites = 23; registered = $true; executionReady = $false;
         nativeFlagFalse = $true; nativeGameDataSha256 = $dataDigest; effects = [pscustomobject]@{ begun = $true; failed = $false;
@@ -497,6 +534,14 @@ try {
     Assert ($diagnostic.Contains('Isolated ordinary host reported runner write rejected before forwarding.') -and
         $diagnostic.Contains('Runner recorded readiness.') -and $diagnostic.Contains($failureText) -and
         !$diagnostic.Contains('synthetic-private')) 'Host phase failure masked runner evidence or replaced the primary failure'
+    $partialReport = Join-Path $testRoot 'synthetic-ordinary-partial.jsonl'
+    [IO.File]::WriteAllText($partialReport, ('{"type":"starting"}' + "`n{"))
+    Assert (@(Read-IsolatedOrdinaryReport $partialReport).Count -eq 1) 'Incomplete in-flight host record was treated as complete'
+    Assert-Rejected { Read-IsolatedOrdinaryReport $partialReport -Complete } 'Incomplete terminal host report was accepted'
+    [IO.File]::WriteAllText($partialReport, ('x' * 131073))
+    Assert-Rejected { Read-IsolatedOrdinaryReport $partialReport } 'Oversize ordinary host report was accepted'
+    [IO.File]::WriteAllText($partialReport, ('x' * 16385))
+    Assert-Rejected { Read-IsolatedOrdinaryReport $partialReport -Client } 'Oversize ordinary writer report was accepted'
     Assert-IsolatedOrdinaryRunnerApplied $ready $appliedRunner
     foreach ($field in @('nativeFinished', 'registered', 'nativeFlagFalse')) {
         $appliedRunner.$field = 'true'
@@ -512,6 +557,29 @@ try {
     Assert-Rejected { Assert-IsolatedOrdinaryRunnerApplied $ready $appliedRunner } 'Unexpected new runner button was accepted'
     $appliedRunner.effects.createdGmButtons = 0
     $appliedRunner.effects.reusedGmButtons = 50
+    Assert-Rejected { Assert-IsolatedOrdinaryRunnerApplied $ready $appliedRunner $ordinaryRecords -Pursuit } 'Missing pursuit writer evidence accepted'
+    $appliedRunner | Add-Member -NotePropertyName pursuitMapVerified -NotePropertyValue $true
+    $appliedRunner | Add-Member -NotePropertyName registrationVerified -NotePropertyValue $true
+    $writerCounts = [ordered]@{}
+    foreach ($stage in @('ARMED', 'NOTIFICATION_PAIRED', 'NOTIFICATION_ACCEPTED', 'ENCODER_ENTERED', 'FRAME_OBSERVED',
+            'EXACT_NOTIFICATION', 'EXACT_BASELINE', 'DELEGATE_ENTERED', 'DELEGATE_RETURNED', 'COMMAND_RETURNED', 'SCRIPT_WRITE_COMPLETED')) {
+        $writerCounts[$stage] = 23
+    }
+    $writerRows = @(for ($index = 1; $index -le 23; $index++) {
+        [pscustomobject]@{ ordinal = $index; property = $properties[$index-1]; stage = 'SCRIPT_WRITE_COMPLETED'; typedComparison = 'equal' }
+    })
+    $appliedRunner | Add-Member -NotePropertyName writeEvidence -NotePropertyValue ([pscustomobject]@{
+        counts = [pscustomobject]$writerCounts; writes = $writerRows; localWritesComplete = $true; serverWritePossible = $true })
+    Assert-IsolatedOrdinaryRunnerApplied $ready $appliedRunner $ordinaryRecords -Pursuit
+    $appliedRunner.registrationVerified = 'true'
+    Assert-Rejected { Assert-IsolatedOrdinaryRunnerApplied $ready $appliedRunner $ordinaryRecords -Pursuit } 'Untyped pursuit registration was accepted'
+    $appliedRunner.registrationVerified = $true
+    $writerRows[1].property = $properties[2]; $writerRows[2].property = $properties[1]
+    Assert-Rejected { Assert-IsolatedOrdinaryRunnerApplied $ready $appliedRunner $ordinaryRecords -Pursuit } 'Different writer and host property order accepted'
+    $writerRows[1].property = $properties[1]; $writerRows[2].property = $properties[2]
+    $hostWrites[1].sameValueBefore = $false
+    Assert-Rejected { Assert-IsolatedOrdinaryRunnerApplied $ready $appliedRunner $ordinaryRecords -Pursuit } 'Changed native preimage accepted'
+    $hostWrites[1].sameValueBefore = $true
     $settled.gameDataSha256 = $digest
     Assert-IsolatedOrdinarySettlement $ready $baseline $settled $verified
     $settled.normalizedGameDataSha256 = $digest
@@ -540,6 +608,27 @@ try {
     $observerReady.nativeGameDataSha256 = $dataDigest
     $admitted.wireGameDataSha256 = $dataDigest
     $observerReady.wireGameDataSha256 = $dataDigest
+    Assert-Rejected { Assert-IsolatedOrdinaryObserverReady $ready $settled $admitted $observerReady -Pursuit } 'Pursuit observer accepted without map verification'
+    $observerReady | Add-Member -NotePropertyName pursuitMapVerified -NotePropertyValue $true
+    Assert-IsolatedOrdinaryObserverReady $ready $settled $admitted $observerReady -Pursuit
+    $profileHost = [pscustomobject]@{ Root = $testRoot; Copy = (Join-Path $testRoot 'pf2eTestCampaign.cmpgn')
+        Hash = 'C99178C802E938EDDB5A75940EF7DEEDA1C49C686DC35C86B9323EE0BAE8EF84'; FixtureProfile = $null }
+    $profileRunner = New-IsolatedEmptyStage $temporary
+    $profileObserver = New-IsolatedEmptyStage $temporary
+    try {
+        Set-IsolatedOrdinaryClientProfiles $profileHost $profileRunner $profileObserver
+        Assert (!$profileRunner.PSObject.Properties['FixtureProfile'] -and !$profileObserver.PSObject.Properties['FixtureProfile']) 'Historic ordinary stages acquired a pursuit profile'
+        Assert-Rejected { Set-IsolatedOrdinaryClientProfiles $profileHost $profileRunner $profileObserver -Pursuit } 'Unpinned host granted pursuit client profiles'
+        Enable-IsolatedPursuitProfile $profileHost
+        Assert-Rejected { Set-IsolatedOrdinaryClientProfiles $profileHost $profileRunner $profileObserver } 'Pursuit profile was used without explicit selection'
+        Assert-Rejected { Set-IsolatedOrdinaryClientProfiles $profileHost $profileRunner $profileRunner -Pursuit } 'Shared runner and observer stage was accepted'
+        Set-IsolatedOrdinaryClientProfiles $profileHost $profileRunner $profileObserver -Pursuit
+        Assert ($profileRunner.FixtureProfile -ceq 'pf2e-pursuit' -and $profileObserver.FixtureProfile -ceq 'pf2e-pursuit') 'Explicit pursuit profile was lost on the separate client stages'
+        Assert-Rejected { Set-IsolatedOrdinaryClientProfiles $profileHost $profileRunner $profileObserver -Pursuit } 'Repeated profile setup was accepted'
+    } finally {
+        Remove-IsolatedCampaignStage $profileRunner.Root $profileRunner.Parent
+        Remove-IsolatedCampaignStage $profileObserver.Root $profileObserver.Parent
+    }
     Assert-IsolatedTransitionRecord (ConvertFrom-Json -InputObject (ConvertTo-Json -InputObject $transition -Depth 5)) 'pf2eTestCampaign.cmpgn'
     $fogOutput = (Write-IsolatedTransitionEvidence $transition 6>&1 | Out-String -Width 4096)
     Assert ($fogOutput.Contains('source: active=3, orphan=4') -and $fogOutput.Contains('active SHA-256=' + $fogEvidence.sourceActiveDigest) -and
@@ -733,6 +822,8 @@ try {
             Invoke-IsolatedJavaTest $rehearsalBuild 'client' 'net.rptools.maptool.headless.IsolatedPf2eClientTests' @($scenario) "PASS IsolatedPf2eClient $scenario" $fixtures $temporary
         }
         Invoke-IsolatedJavaTest $rehearsalBuild 'rehearsal' 'net.rptools.maptool.headless.Pf2eRehearsalTests' @() 'PF2E_REHEARSAL_SYNTHETIC_TESTS_OK' $fixtures $temporary
+        Invoke-IsolatedJavaTest $rehearsalBuild 'rehearsal' 'net.rptools.maptool.headless.Pf2eMovementTests' @() 'PASS isolated pursuit movement prefixes' $fixtures $temporary
+        Invoke-IsolatedJavaTest $rehearsalBuild 'rehearsal' 'net.rptools.maptool.headless.Pf2eFogTests' @() 'PASS offline native pursuit fog exposure' $fixtures $temporary
         foreach ($scenario in @('success', 'early-write', 'immediate-dispatch')) {
             Invoke-IsolatedJavaTest $rehearsalBuild 'rehearsal' 'net.rptools.maptool.headless.NativeRehearsalTests' @($scenario) "PASS native rehearsal $scenario" $fixtures $temporary
         }

@@ -1,6 +1,7 @@
 # Unified diff context lines require a leading space, including empty lines.
 src/MapTool.Headless.Java/native-stage-one.patch text eol=lf whitespace=-blank-at-eol
 src/MapTool.Headless.Java/src/isolatedHost/host.patch text eol=lf whitespace=-blank-at-eol
+src/MapTool.Headless.Java/src/isolatedHost/resource-order.patch text eol=lf whitespace=-blank-at-eol
 src/MapTool.Headless.Java/src/isolatedPathfinding/walker.patch text eol=lf whitespace=-blank-at-eol
 src/MapTool.Headless.Java/src/isolatedMutation/client/ordinary-execution.patch text eol=lf whitespace=-blank-at-eol
 src/MapTool.Headless.Java/src/isolatedMutation/client/combined-adapter.patch text eol=lf whitespace=-blank-at-eol

@@ -13,15 +13,21 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import net.rptools.clientserver.ConnectionFactory;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.client.MapToolClient;
 import net.rptools.maptool.client.RemoteServerConfig;
+import net.rptools.maptool.client.functions.UserDefinedMacroFunctions;
+import net.rptools.maptool.client.script.javascript.JSMacro;
+import net.rptools.maptool.client.script.javascript.JSScriptEngine;
+import net.rptools.maptool.model.Zone;
 import net.rptools.maptool.model.gamedata.DataStoreManager;
 import net.rptools.maptool.model.gamedata.data.DataType;
 import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
@@ -36,6 +42,9 @@ public final class IsolatedPf2eClient {
     private static final long TRANSFER_SECONDS = 110;
     static final String ORDINARY_MODE = "ordinary-initialization";
     static final String ORDINARY_OBSERVER_MODE = "ordinary-observation";
+    private static final String PURSUIT_MAP_ID_SHA256 = "2485b60559a7d430ed02bb92b41f185257eb88edaac47e2f4c0d6b3ab7ccd1c6";
+    private static final List<String> PURSUIT_JS_FUNCTIONS = List.of("js.ca.pz2e.on_round_begin", "js.ca.pz2e.on_turn_begin",
+            "js.ca.pz2e.chat_display", "js.ca.pz2e.calculate_bonus", "js.ca.pz2e.view_inventory");
     private static volatile String stage = "arguments";
 
     private IsolatedPf2eClient() {}
@@ -46,13 +55,28 @@ public final class IsolatedPf2eClient {
     private static final class Runner {
         final Pf2eEffects effects = new Pf2eEffects();
         final AtomicReference<IsolatedPf2eWrites> writes = new AtomicReference<>();
+        final Pf2eWriteEvidence evidence = pursuitProfile() ? new Pf2eWriteEvidence() : null;
         volatile NativeConnectedFixtureClient client;
         volatile NativeExecution.Initialization initialization;
 
         void acceptFrame(byte[] frame) {
             var verifier = writes.get();
             require(verifier != null);
-            verifier.accept(frame);
+            try { verifier.accept(frame); }
+            catch (RuntimeException failure) {
+                if (evidence != null) evidence.rejectedBaseline(frame, verifier);
+                throw failure;
+            }
+        }
+
+        void observeWrite(NativeConnectedFixtureClient.WriteStage stage, String property) {
+            evidence.reached(stage, property);
+            // ARMED and SCRIPT_WRITE_COMPLETED bracket each native datastore operation on the EDT.
+            if (stage == NativeConnectedFixtureClient.WriteStage.ARMED
+                    || stage == NativeConnectedFixtureClient.WriteStage.SCRIPT_WRITE_COMPLETED) {
+                require(EventQueue.isDispatchThread());
+                requirePursuitMap(client);
+            }
         }
 
         JsonObject failureProgress(String category) {
@@ -68,6 +92,10 @@ public final class IsolatedPf2eClient {
                 result.addProperty("nativeState", nativeResult.state().name());
                 result.addProperty("nativeFinished", nativeResult.nativeFinished());
             }
+            if (evidence != null) {
+                result.add("writeEvidence", evidence.report());
+                if (nativeResult != null) result.addProperty("nativePhase", nativeResult.phase());
+            }
             // Even a native failure can follow one or more transmitted effects.
             // Confirmation belongs to the supervisor's independent server verification.
             result.addProperty("uncertain", connected != null && connected.rehearsalGranted()
@@ -75,6 +103,10 @@ public final class IsolatedPf2eClient {
                         || nativeResult.state() != NativeExecution.State.READY || connected.rehearsalArmedWrites() != 0));
             return result;
         }
+    }
+
+    private static boolean pursuitProfile() {
+        return "pf2e-pursuit".equals(System.getProperty("isolated.fixture.profile"));
     }
 
     static Request request(String[] args, Path root, String guardPort) {
@@ -137,7 +169,8 @@ public final class IsolatedPf2eClient {
             client = runner == null
                     ? new NativeConnectedFixtureClient(player, connection, request.hostName(), profile)
                     : new NativeConnectedFixtureClient(player, connection, request.hostName(),
-                            new NativeConnectedFixtureClient.ConnectedRehearsal(profile, runner.effects, runner::acceptFrame));
+                            new NativeConnectedFixtureClient.ConnectedRehearsal(profile, runner.effects, runner::acceptFrame,
+                                    runner.evidence == null ? null : runner::observeWrite));
             if (runner != null) runner.client = client;
             run(request, report, input, client, runner);
             exit = 0;
@@ -263,6 +296,7 @@ public final class IsolatedPf2eClient {
             Report report, Runner runner, DataStoreDto baseline) throws Exception {
         stage = "ordinary-initialization";
         require(runner.writes.compareAndSet(null, new IsolatedPf2eWrites(baseline)));
+        if (runner.evidence != null) runner.evidence.begin(baseline);
         var grant = onEdt(() -> {
             requireReady(client, request);
             runner.effects.begin(baseline, client.getCampaign());
@@ -274,12 +308,23 @@ public final class IsolatedPf2eClient {
             runner.initialization = NativeExecution.initialize(grant);
             return runner.initialization;
         });
-        initialization.await(120, TimeUnit.SECONDS);
+        try {
+            initialization.await(120, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            // Record uncertainty before cleanup can wait for a blocked native send or callback.
+            // Report.failure is terminal and later cleanup failures cannot replace this record.
+            report.failure("timeout");
+            throw timeout;
+        }
         stage = "ordinary-effects-verification";
         var before = capture(client, request, true);
         var data = settledData();
         runner.writes.get().requireComplete();
         require(runner.writes.get().count() == 23 && client.rehearsalWrites() == 23);
+        if (runner.evidence != null) {
+            runner.evidence.requireComplete();
+            require(IsolatedPf2eWrites.normalizedDigest(data).equals(IsolatedPf2eWrites.normalizedDigest(baseline)));
+        }
         onEdt(() -> {
             requireReady(client, request, true);
             require(Pf2eRehearsal.ordinaryComplete(initialization.state(), initialization.phase(),
@@ -291,6 +336,8 @@ public final class IsolatedPf2eClient {
             var effects = runner.effects.summary();
             require(effects.get("reusedGmButtons").getAsInt() == 50 && effects.get("reusedCampaignButtons").getAsInt() == 1
                     && effects.get("createdGmButtons").getAsInt() == 0 && effects.get("createdCampaignButtons").getAsInt() == 0);
+            if (runner.evidence != null)
+                require(NativeExecution.activeCallbackInitialization() == null && MapTool.getParser().getContext() == null);
             return null;
         });
         var after = capture(client, request, true);
@@ -308,6 +355,11 @@ public final class IsolatedPf2eClient {
         result.addProperty("executionReady", false);
         result.addProperty("nativeFlagFalse", true);
         result.addProperty("nativeGameDataSha256", IsolatedPf2eWrites.normalizedDigest(data));
+        if (runner.evidence != null) {
+            result.add("writeEvidence", runner.evidence.report());
+            result.addProperty("pursuitMapVerified", true);
+            result.addProperty("registrationVerified", true);
+        }
         report.write(result);
         return after;
     }
@@ -334,7 +386,15 @@ public final class IsolatedPf2eClient {
             require(System.nanoTime() < deadline);
             Thread.sleep(25);
         }
-        onEdt(() -> { requireReady(client, request); return null; });
+        onEdt(() -> {
+            if (pursuitProfile()) {
+                var maps = client.getCampaign().getZones().stream().filter(zone -> "Drann Quays".equals(zone.getName())).toList();
+                require(maps.size() == 1 && pursuitMapIdMatches(maps.getFirst()));
+                NativeContext.switchMap(maps.getFirst());
+            }
+            requireReady(client, request);
+            return null;
+        });
     }
 
     private static boolean campaignMatches(NativeConnectedFixtureClient client, Request request) {
@@ -355,6 +415,40 @@ public final class IsolatedPf2eClient {
                 && NativeAdapter.selection.hasCurrentMap(client) && NativeAddOns.isOnlyReference(REFERENCE)
                 && Window.getWindows().length == 0);
         requireRegistration(registered);
+        if (pursuitProfile()) {
+            requirePursuitMap(client);
+            requirePursuitRegistration(registered);
+        }
+    }
+
+    private static boolean pursuitMapIdMatches(Zone zone) {
+        return PURSUIT_MAP_ID_SHA256.equals(NativeConnectedFixtureClient.sha256(zone.getId().toString().getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static void requirePursuitMap(NativeConnectedFixtureClient client) {
+        var zone = NativeContext.currentZone();
+        require(zone != null && "Drann Quays".equals(zone.getName()) && pursuitMapIdMatches(zone)
+                && client.getCampaign().getZone(zone.getId()) == zone);
+    }
+
+    static void requirePursuitRegistration(boolean registered) {
+        require(EventQueue.isDispatchThread() && NativeExecution.activeCallbackInitialization() == null
+                && MapTool.getParser().getContext() == null);
+        var named = JSScriptEngine.getContexts().stream().filter(context -> REFERENCE.namespace().equals(context.name())).toList();
+        var registry = new LibraryManager();
+        require(registry.addOnLibraryExists(REFERENCE.namespace()) == registered
+                && JSScriptEngine.hasAddOnContext("addon:" + REFERENCE.namespace()) == registered
+                && (registered ? named.size() == 1 && named.getFirst().trusted() : named.isEmpty()));
+        var aliases = UserDefinedMacroFunctions.getInstance();
+        require(PURSUIT_JS_FUNCTIONS.stream().allMatch(name -> JSMacro.isFunctionDefined(name) == registered)
+                && aliases.isFunctionDefined("ca.pz2e.updateUI") == registered);
+        if (registered) {
+            var parameters = new JsonObject();
+            parameters.addProperty("namespace", REFERENCE.namespace());
+            parameters.addProperty("assetKey", REFERENCE.assetKey());
+            require(registry.getLibrary(REFERENCE.namespace()).orElse(null) == NativeLibraryAssets.prepared(parameters)
+                    && "updateUI@Lib:ca.pz2e".equalsIgnoreCase(aliases.getFunctionLocation("ca.pz2e.updateUI")));
+        }
     }
 
     private static void requireRegistration(boolean registered) {
@@ -422,6 +516,7 @@ public final class IsolatedPf2eClient {
         result.addProperty("rosterCount", 2);
         result.addProperty("username", request.ordinary() ? NativeConnectedFixtureClient.PF2E_RUNNER : USERNAME);
         result.addProperty("role", "GM");
+        if (pursuitProfile()) result.addProperty("pursuitMapVerified", true);
         return result;
     }
 

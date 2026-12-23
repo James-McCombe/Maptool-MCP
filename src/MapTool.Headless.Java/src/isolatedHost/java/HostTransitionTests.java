@@ -5,6 +5,7 @@ import com.google.protobuf.BoolValue;
 import com.google.protobuf.StringValue;
 import java.awt.geom.Area;
 import java.awt.geom.Rectangle2D;
+import java.util.Set;
 import net.rptools.maptool.server.Mapper;
 import net.rptools.maptool.server.proto.CampaignDto;
 import net.rptools.maptool.server.proto.CampaignPropertiesDto;
@@ -366,6 +367,72 @@ public final class HostTransitionTests {
                 .setTokens(0, hosted.getZones(0).getTokens(0).toBuilder().setExposedAreaGuid(oldKey))
                 .putExposedAreaMeta(oldKey, changedHistory).removeExposedAreaMeta(changedKey)).build();
         check(!testPinnedReencoding(source, personal, staleHosted), "unchanged or stale exposure key not a native rekey");
+
+        // The future pursuit profile has its own immutable set of two active transitions.
+        // Test its structural proofs with synthetic areas and independent test-only pins.
+        var pursuitHosted = hosted.toBuilder().setZones(0, hosted.getZones(0).toBuilder()
+                .putExposedAreaMeta(secondKey, originals[1].toBuilder().setPath(originals[1].getPath().toBuilder()
+                        .removeSegments(87)).build())).build();
+        var shapes = Set.of(new PursuitStartupProfile.Shape(88, 86), new PursuitStartupProfile.Shape(88, 87));
+        var pursuitPins = testPursuitPins(source, personal, pursuitHosted, shapes);
+        check(PursuitStartupProfile.activeMatches(source, personal, pursuitHosted, pursuitPins),
+                "exact two-change synthetic pursuit evidence");
+        check(!PursuitStartupProfile.activeMatches(source, personal, hosted, pursuitPins), "different hosted stage");
+        check(!PursuitStartupProfile.activeMatches(source, personal, pursuitHosted, false),
+                "unverified orphan prerequisite cannot grant actual profile");
+        check(!PursuitStartupProfile.activeMatches(source, personal, pursuitHosted, true),
+                "synthetic evidence cannot pass literal pursuit pins");
+        var swapped = pursuitHosted.toBuilder().setZones(0, pursuitHosted.getZones(0).toBuilder()
+                .putExposedAreaMeta(changedKey, pursuitHosted.getZones(0).getExposedAreaMetaMap().get(secondKey))
+                .putExposedAreaMeta(secondKey, pursuitHosted.getZones(0).getExposedAreaMetaMap().get(changedKey))).build();
+        check(!PursuitStartupProfile.activeMatches(source, personal, swapped, pursuitPins), "active areas exchanged");
+        var aliased = pursuitHosted.toBuilder().setZones(0, pursuitHosted.getZones(0).toBuilder()
+                .setTokens(1, pursuitHosted.getZones(0).getTokens(1).toBuilder().setExposedAreaGuid(changedKey))
+                .removeExposedAreaMeta(secondKey)).build();
+        check(!PursuitStartupProfile.activeMatches(source, personal, aliased,
+                testPursuitPins(source, personal, aliased, shapes)), "hosted GUID alias fails even with matching digests");
+        var stale = pursuitHosted.toBuilder().setZones(0, pursuitHosted.getZones(0).toBuilder()
+                .setTokens(0, pursuitHosted.getZones(0).getTokens(0).toBuilder().setExposedAreaGuid(oldKey))
+                .putExposedAreaMeta(oldKey, changedHistory).removeExposedAreaMeta(changedKey)).build();
+        check(!PursuitStartupProfile.activeMatches(source, personal, stale,
+                testPursuitPins(source, personal, stale, shapes)), "old hosted GUID rejected with matching pins");
+        var displaced = pursuitHosted.toBuilder().setZones(0, pursuitHosted.getZones(0).toBuilder()
+                .putExposedAreaMeta(changedKey, paddedHistory(Mapper.map(new Area(new Rectangle2D.Double(1, 0, 1, 1))), 86))).build();
+        check(!PursuitStartupProfile.activeMatches(source, personal, displaced, pursuitPins),
+                "same segment count and area at a different location rejected");
+        String orphanKey = String.format("%032X", 200);
+        var orphanReattached = pursuitHosted.toBuilder().setZones(0, pursuitHosted.getZones(0).toBuilder()
+                .setTokens(3, pursuitHosted.getZones(0).getTokens(3).toBuilder().setExposedAreaGuid(orphanKey))
+                .putExposedAreaMeta(orphanKey, originals[2])).build();
+        check(!HostCopyTransition.verifiedOrphanOmission(source, personal, orphanReattached,
+                HostCopyTransition.orphanDigest(source), 4), "orphan reattachment rejected");
+
+        var globalArea = Mapper.map(new Area(new Rectangle2D.Double(10.125, 20.25, 30.5, 40.125)));
+        var globalSource = source.toBuilder().setZones(0, source.getZones(0).toBuilder().setExposedArea(globalArea)).build();
+        var globalPersonal = personal.toBuilder().setZones(0, personal.getZones(0).toBuilder()
+                .setExposedArea(Mapper.map(Mapper.map(globalArea)))).build();
+        var globalHosted = pursuitHosted.toBuilder().setZones(0, pursuitHosted.getZones(0).toBuilder()
+                .setExposedArea(globalArea)).build();
+        var globalPins = testPursuitPins(globalSource, globalPersonal, globalHosted, shapes);
+        check(PursuitStartupProfile.globalMatches(globalSource, globalPersonal, globalHosted, globalPins),
+                "exact global source and copy presence and DTO pins");
+        var absent = globalHosted.toBuilder().setZones(0, globalHosted.getZones(0).toBuilder().clearExposedArea()).build();
+        check(!PursuitStartupProfile.globalMatches(globalSource, globalPersonal, absent, globalPins), "global presence change");
+        var shiftedGlobal = globalHosted.toBuilder().setZones(0, globalHosted.getZones(0).toBuilder()
+                .setExposedArea(Mapper.map(new Area(new Rectangle2D.Double(11.125, 20.25, 30.5, 40.125))))).build();
+        check(!PursuitStartupProfile.globalMatches(globalSource, globalPersonal, shiftedGlobal,
+                testPursuitPins(globalSource, globalPersonal, shiftedGlobal, shapes)),
+                "equal-area global displacement rejected even with matching stage hashes");
+        var extra = globalHosted.toBuilder().addZones(ZoneDto.newBuilder().setId("unrelated-zone").setExposedArea(globalArea)).build();
+        check(!PursuitStartupProfile.globalMatches(globalSource, globalPersonal, extra, globalPins), "unrelated global geometry introduced");
+    }
+
+    private static PursuitStartupProfile.Pins testPursuitPins(CampaignDto source, CampaignDto personal, CampaignDto hosted,
+                                                            Set<PursuitStartupProfile.Shape> shapes) {
+        return new PursuitStartupProfile.Pins(HostCopyTransition.activeHistoryDigest(source),
+                HostCopyTransition.activeHistoryDigest(personal), HostCopyTransition.activeHistoryDigest(hosted),
+                HostCopyTransition.globalExposureDigest(source), HostCopyTransition.globalExposureDigest(personal),
+                HostCopyTransition.globalExposureDigest(hosted), shapes);
     }
 
     private static AreaDto paddedHistory(AreaDto area, int count) {

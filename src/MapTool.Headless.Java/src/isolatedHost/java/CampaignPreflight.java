@@ -23,15 +23,20 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
-/** Static admission check for the two reviewed, byte-identical disposable fixtures. */
+/** Static admission check for reviewed, byte-identical disposable fixtures. */
 public final class CampaignPreflight {
     private static final String BASIC_SHA256 =
             "34c9be79b41317afe9367223905db6b2e7fce37cbef6c28dea95db27f679091d";
     private static final String PF2E_SHA256 =
             "61db6aa18700cac5bdd63a7e585f1a0fd7ab862df6839f8a894902b5d135dd96";
+    static final String PF2E_PURSUIT_SHA256 =
+            "c99178c802e938eddb5a75940ef7deeda1c49c686dc35c86b9323ee0bae8ef84";
+    private static final String FIXTURE_PROFILE_PROPERTY = "isolated.fixture.profile";
+    private static final String PF2E_PURSUIT_PROFILE = "pf2e-pursuit";
     private static final String ADDON_MD5 = "c6708ef88cbd167a4f45a29d880d75b4";
     private static final String ADDON_NAMESPACE = "ca.pz2e";
     private static final String NEEDS_INIT = "internal:needsInit";
+    private static volatile boolean pursuitVerified;
 
     private CampaignPreflight() {}
 
@@ -52,22 +57,20 @@ public final class CampaignPreflight {
 
     /** Recheck immediately before native load. Never initialize a native MapTool class here. */
     public static String verify(Path campaign) throws IOException {
+        pursuitVerified = false;
         try {
             Path root = Path.of(System.getProperty("isolated.root")).toRealPath();
             require(campaign.toRealPath().startsWith(root), "disposable copy required");
             require(Files.isRegularFile(campaign, LinkOption.NOFOLLOW_LINKS),
                     "regular campaign copy required");
             String name = campaign.getFileName().toString();
-            String expected = switch (name) {
-                case "TestCampaign.cmpgn" -> BASIC_SHA256;
-                case "pf2eTestCampaign.cmpgn" -> PF2E_SHA256;
-                default -> throw new Rejected("unapproved campaign filename");
-            };
+            String expected = reviewedDigest(name, System.getProperty(FIXTURE_PROFILE_PROPERTY));
             require(expected.equals(digest(Files.newInputStream(campaign), "SHA-256")),
                     "campaign byte identity differs from reviewed fixture");
-            validateArchive(campaign, expected.equals(PF2E_SHA256));
+            validateArchive(campaign, name.equals("pf2eTestCampaign.cmpgn"));
             require(expected.equals(digest(Files.newInputStream(campaign), "SHA-256")),
                     "campaign byte identity changed during verification");
+            pursuitVerified = expected.equals(PF2E_PURSUIT_SHA256);
             return expected;
         } catch (Rejected error) {
             throw error;
@@ -75,6 +78,30 @@ public final class CampaignPreflight {
             // An invalid archive or JSON parser exception can otherwise include campaign content.
             throw new Rejected("campaign preflight failed");
         }
+    }
+
+    /** The transition extension can be selected only after this process admitted the exact save. */
+    static boolean verifiedPursuitProfile(boolean pf2e) {
+        String selected = System.getProperty(FIXTURE_PROFILE_PROPERTY);
+        if (selected == null && !pursuitVerified) return false;
+        if (!pf2e || !PF2E_PURSUIT_PROFILE.equals(selected) || !pursuitVerified)
+            throw new IllegalStateException("Pursuit startup transition lacks its preflight profile");
+        return true;
+    }
+
+    // The new pursuit save requires a deliberate launcher selection. An unset property retains
+    // the original two pins; no profile can admit both revisions of the PF2E save.
+    static String reviewedDigest(String name, String profile) throws IOException {
+        if (profile != null) {
+            require(PF2E_PURSUIT_PROFILE.equals(profile), "unapproved fixture profile");
+            require("pf2eTestCampaign.cmpgn".equals(name), "fixture does not match pursuit profile");
+            return PF2E_PURSUIT_SHA256;
+        }
+        return switch (name) {
+            case "TestCampaign.cmpgn" -> BASIC_SHA256;
+            case "pf2eTestCampaign.cmpgn" -> PF2E_SHA256;
+            default -> throw new Rejected("unapproved campaign filename");
+        };
     }
 
     // Separate from the byte-identity check so synthetic archives can exercise the structure gate.

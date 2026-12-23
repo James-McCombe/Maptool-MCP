@@ -1,0 +1,12 @@
+--- a/net/rptools/maptool/model/library/addon/AddOnLibrary.java
++++ b/net/rptools/maptool/model/library/addon/AddOnLibrary.java
+@@ -386,7 +386,8 @@
+ 
+   @Override
+   public CompletableFuture<List<String>> getAllFiles() {
+-    return CompletableFuture.completedFuture(new ArrayList<>(pathAssetMap.keySet()));
++    return CompletableFuture.completedFuture(net.rptools.maptool.headless.PursuitResourceOrder.files(
++        namespace, String.valueOf(assetKey), pathAssetMap.keySet()));
+   }
+ 
+   @Override

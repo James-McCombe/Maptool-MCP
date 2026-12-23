@@ -42,6 +42,7 @@ final class Pf2eEffects implements NativeFixtureClient.Rehearsal {
     private record PanelEffects(int created, int reused) {}
 
     private final List<Write> writes = new ArrayList<>();
+    private final Pf2eFrameEligibility frameEligibility;
     private final Map<String, String> expectedData = new HashMap<>();
     private final Set<String> imported = new HashSet<>();
     private Snapshot initialCampaign;
@@ -56,6 +57,12 @@ final class Pf2eEffects implements NativeFixtureClient.Rehearsal {
     private boolean verified;
     private PanelEffects gmEffects = new PanelEffects(0, 0);
     private PanelEffects campaignEffects = new PanelEffects(0, 0);
+
+    Pf2eEffects() { this(false); }
+
+    Pf2eEffects(boolean captureNativeFrames) {
+        frameEligibility = captureNativeFrames ? new Pf2eFrameEligibility() : null;
+    }
 
     synchronized void begin(DataStoreDto data, Campaign campaign) {
         require(!begun && campaign != null, "begin");
@@ -76,6 +83,7 @@ final class Pf2eEffects implements NativeFixtureClient.Rehearsal {
         require(data.getData(0).getValuesList().stream().anyMatch(value -> value.getName().equals(SOURCES)
                 && nativeJsonShape(value)), "initial-sources");
         initialCampaign = campaign;
+        if (frameEligibility != null) frameEligibility.begin(data);
         begun = true;
     }
 
@@ -85,6 +93,7 @@ final class Pf2eEffects implements NativeFixtureClient.Rehearsal {
                 && expectedProperty(completedWrites, imported, property), "write-order");
         armedProperty = property;
         accepted = false;
+        if (frameEligibility != null) frameEligibility.beforeWrite(type, namespace, property);
     }
 
     @Override public synchronized void acceptWrite(String type, String namespace, GameDataValueDto value) {
@@ -96,11 +105,13 @@ final class Pf2eEffects implements NativeFixtureClient.Rehearsal {
         require(completedWrites != 22 || initialSources.equals(digest), "source-restoration");
         writes.add(new Write(armedProperty, digest));
         expectedData.put(armedProperty, digest);
+        if (frameEligibility != null) frameEligibility.acceptWrite(type, namespace, value);
         accepted = true;
     }
 
     @Override public synchronized void afterWrite() {
         require(begun && !failed && armedProperty != null && accepted, "after-write");
+        if (frameEligibility != null) frameEligibility.afterWrite();
         if (completedWrites >= 1 && completedWrites < 20) imported.add(armedProperty);
         completedWrites++;
         armedProperty = null;
@@ -257,6 +268,11 @@ final class Pf2eEffects implements NativeFixtureClient.Rehearsal {
     }
 
     synchronized List<Write> writes() { return List.copyOf(writes); }
+
+    synchronized JsonObject frameEligibility(DataStoreDto settled) {
+        require(verified && frameEligibility != null, "frame-eligibility");
+        return frameEligibility.finish(settled);
+    }
 
     synchronized JsonObject summary() {
         var result = new JsonObject();

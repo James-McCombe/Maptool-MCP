@@ -75,6 +75,11 @@ try {
             & git apply --no-index "--directory=$buildPath/upstream" $syntheticPatch
             if ($LASTEXITCODE -ne 0) { throw "Synthetic initialization overlay did not apply ($extra)" }
         }
+    } else {
+        # Only the campaign-based staged JVMs may use the reviewed pursuit resource order.
+        $resourceDirectory = if ($Rehearsal) { "$buildPath/upstream" } else { "$buildPath/upstream/src/main/java" }
+        & git apply --no-index "--directory=$resourceDirectory" (Join-Path $hostSource 'resource-order.patch')
+        if ($LASTEXITCODE -ne 0) { throw 'Isolated resource-order overlay did not apply' }
     }
 } finally { Pop-Location }
 $deps = Get-ChildItem -LiteralPath $MapToolApp -File -Filter '*.jar' |

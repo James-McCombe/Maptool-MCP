@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $passiveBuildPaths = @{ JavaHome = $JavaHome; MapToolApp = $MapToolApp; UpstreamSource = $UpstreamSource }
 . (Join-Path $PSScriptRoot 'Invoke-IsolatedCampaign.ps1')
 . (Join-Path $PSScriptRoot 'IsolatedRehearsalReport.ps1')
+. (Join-Path $PSScriptRoot 'PursuitWriterEvidence.ps1')
 
 function Select-IsolatedPairTcpRows([string[]] $Lines, [int] $HostId, [int] $ClientId, [int] $Port) {
     foreach ($line in $Lines) {
@@ -89,8 +90,8 @@ function Assert-IsolatedPairTcpState($Rows, [int] $HostId, [int] $ClientId, [int
     if ($Phase -ceq 'Connected' -and $connections.Count -ne 2) { throw 'The owned TCP pair is not established' }
 }
 
-function Assert-IsolatedPassiveHostEvents($Records, [int] $Maximum) {
-    Assert-IsolatedHostReportHealthy $Records 'pf2eTestCampaign.cmpgn'
+function Assert-IsolatedPassiveHostEvents($Records, [int] $Maximum, [string] $FixtureProfile) {
+    Assert-IsolatedHostReportHealthy $Records 'pf2eTestCampaign.cmpgn' $FixtureProfile
     $prefix = @('starting', 'campaignPreflight', 'initializationFlag', 'loadedBaseline', 'deferredSelfBlocked', 'hostBaseline', 'hostTransition')
     $paired = @('ready', 'admissionArmed', 'clientAdmitted', 'clientDeparted', 'finalBaseline', 'shutdown')
     $seenReady = $false
@@ -165,10 +166,18 @@ function Format-IsolatedConnectionFailure($Failure) {
     $details
 }
 
-function Format-IsolatedOrdinaryProgress($Progress) {
-    $safe = Select-OrdinaryRehearsalFields $Progress @{
+function Format-IsolatedOrdinaryProgress($Progress, [switch] $Pursuit) {
+    $enums = @{
         nativeState = @('PREPARED', 'INITIALIZING', 'READY', 'FAILED', 'STALE')
-    } @('nativeFinished', 'uncertain') @{ armedWrites = 23; wireWrites = 23 }
+    }
+    if ($Pursuit) {
+        $enums['nativePhase'] = @('prepared', 'ordinary initialization preflight', 'register', 'sheets',
+            'data namespace lookup', 'data namespace', 'create data namespace', 'data initial flag', 'data flag',
+            'create data flag', 'needs initialization', 'first initialization required', 'JavaScript context',
+            'onFirstInit JavaScript resource', 'onFirstInit JavaScript', 'onFirstInit MTScript', 'first initialization flag',
+            'onInit JavaScript resource', 'onInit JavaScript', 'onInit MTScript', 'registration event', 'complete')
+    }
+    $safe = Select-OrdinaryRehearsalFields $Progress $enums @('nativeFinished', 'uncertain') @{ armedWrites = 23; wireWrites = 23 }
     if ($Progress -is [pscustomobject] -and $Progress.PSObject.Properties.Name -ccontains 'effects') {
         $effects = Select-OrdinaryRehearsalFields $Progress.effects @{
             failureStage = @('none', 'begin', 'initial-data', 'initial-sources', 'before-write', 'write-order', 'accept-write',
@@ -181,10 +190,17 @@ function Format-IsolatedOrdinaryProgress($Progress) {
         }
         if ($effects.Count) { $safe['effects'] = $effects }
     }
-    if ($safe.Count) { ConvertTo-Json -InputObject $safe -Depth 4 -Compress }
+    if ($Pursuit -and $Progress -is [pscustomobject] -and $Progress.PSObject.Properties.Name -ccontains 'writeEvidence') {
+        $diagnostic = Format-PursuitWriterEvidence $Progress.writeEvidence
+        if ($diagnostic) { $safe['writeEvidence'] = ConvertFrom-Json -InputObject $diagnostic }
+    }
+    if ($safe.Count) {
+        $depth = if ($Pursuit) { 7 } else { 4 }
+        ConvertTo-Json -InputObject $safe -Depth $depth -Compress
+    }
 }
 
-function Format-IsolatedPassiveClientFailure($Failure, [switch] $Ordinary) {
+function Format-IsolatedPassiveClientFailure($Failure, [switch] $Ordinary, [switch] $Pursuit) {
     $stages = @('arguments', 'credentials', 'passive-runtime', 'native-connect', 'passive-baseline', 'archive-transfer',
         'passive-ready', 'observation', 'final-passive-comparison', 'closed')
     if ($Ordinary) { $stages += @('ordinary-grant', 'ordinary-initialization', 'ordinary-effects-verification',
@@ -203,16 +219,16 @@ function Format-IsolatedPassiveClientFailure($Failure, [switch] $Ordinary) {
         if ($details.Count) { $message += ' ' + ($details -join ' ') }
     }
     if ($Ordinary -and $failure.PSObject.Properties.Name -ccontains 'ordinaryProgress') {
-        $progress = Format-IsolatedOrdinaryProgress $failure.ordinaryProgress
+        $progress = Format-IsolatedOrdinaryProgress $failure.ordinaryProgress -Pursuit:$Pursuit
         if ($progress) { $message += " Runner progress $progress" }
     }
     $message
 }
 
-function Assert-IsolatedPassiveClientEvents($Records, [int] $Maximum, [switch] $Ordinary) {
+function Assert-IsolatedPassiveClientEvents($Records, [int] $Maximum, [switch] $Ordinary, [switch] $Pursuit) {
     $expected = if ($Ordinary) { @('ready', 'applied', 'stopped') } else { @('ready', 'stopped') }
     foreach ($failure in @($Records | Where-Object status -ceq 'failed')) {
-        throw (Format-IsolatedPassiveClientFailure $failure -Ordinary:$Ordinary)
+        throw (Format-IsolatedPassiveClientFailure $failure -Ordinary:$Ordinary -Pursuit:$Pursuit)
     }
     if ($Records.Count -gt $Maximum) { throw 'Unexpected premature or duplicate passive observer event' }
     for ($index = 0; $index -lt $Records.Count; $index++) {
@@ -304,7 +320,7 @@ function Invoke-IsolatedPf2ePassive($HostBuild, $ClientBuild, $HostStage, $Clien
         $ready = Wait-IsolatedReady $hostChild $hostReport $HostStage $name
         $port = $ready.Port
         $hostRecords = @(Read-IsolatedHostReport $hostReport)
-        Assert-IsolatedPassiveHostEvents $hostRecords 1
+        Assert-IsolatedPassiveHostEvents $hostRecords 1 $HostStage.FixtureProfile
         $hostReady = Get-IsolatedReportRecord $hostRecords 'ready'
         Assert-IsolatedPassiveReady $hostReady
         Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows $hostId 0 $port) $hostId 0 $port 'Unconnected'
@@ -313,7 +329,7 @@ function Invoke-IsolatedPf2ePassive($HostBuild, $ClientBuild, $HostStage, $Clien
         $clock = [Diagnostics.Stopwatch]::StartNew()
         do {
             $hostRecords = @(Read-IsolatedHostReport $hostReport)
-            Assert-IsolatedPassiveHostEvents $hostRecords 2
+            Assert-IsolatedPassiveHostEvents $hostRecords 2 $HostStage.FixtureProfile
             if ($hostChild.Process.HasExited) { throw 'The host exited before admission was armed' }
             Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows $hostId 0 $port) $hostId 0 $port 'Unconnected'
             if (@($hostRecords | Where-Object type -ceq 'admissionArmed').Count -eq 1) { break }
@@ -333,7 +349,7 @@ function Invoke-IsolatedPf2ePassive($HostBuild, $ClientBuild, $HostStage, $Clien
         do {
             $hostRecords = @(Read-IsolatedHostReport $hostReport)
             $clientRecords = @(Read-IsolatedHostReport $clientReport -RecordProperty status)
-            Assert-IsolatedPassiveHostEvents $hostRecords 3
+            Assert-IsolatedPassiveHostEvents $hostRecords 3 $HostStage.FixtureProfile
             Assert-IsolatedPassiveClientEvents $clientRecords 1
             if ($clientChild.Process.HasExited) {
                 # The last failure record may have been flushed just after the poll read the report.
@@ -355,7 +371,7 @@ function Invoke-IsolatedPf2ePassive($HostBuild, $ClientBuild, $HostStage, $Clien
         do {
             $hostRecords = @(Read-IsolatedHostReport $hostReport)
             $clientRecords = @(Read-IsolatedHostReport $clientReport -RecordProperty status)
-            Assert-IsolatedPassiveHostEvents $hostRecords 3
+            Assert-IsolatedPassiveHostEvents $hostRecords 3 $HostStage.FixtureProfile
             Assert-IsolatedPassiveClientEvents $clientRecords 1
             if ($hostChild.Process.HasExited -or $clientChild.Process.HasExited) { throw 'An owned process exited during passive observation' }
             Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows $hostId $clientId $port) $hostId $clientId $port 'Connected'
@@ -368,7 +384,7 @@ function Invoke-IsolatedPf2ePassive($HostBuild, $ClientBuild, $HostStage, $Clien
         do {
             $hostRecords = @(Read-IsolatedHostReport $hostReport)
             $clientRecords = @(Read-IsolatedHostReport $clientReport -RecordProperty status)
-            Assert-IsolatedPassiveHostEvents $hostRecords 4
+            Assert-IsolatedPassiveHostEvents $hostRecords 4 $HostStage.FixtureProfile
             Assert-IsolatedPassiveClientEvents $clientRecords 2
             if ($hostChild.Process.HasExited) { throw 'The host exited during observer departure' }
             Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows $hostId $clientId $port) $hostId $clientId $port 'Departing'
@@ -390,7 +406,7 @@ function Invoke-IsolatedPf2ePassive($HostBuild, $ClientBuild, $HostStage, $Clien
                 if ($clock.Elapsed.TotalSeconds -ge 15) { throw 'The departed observer still has a live TCP socket' }
                 Start-Sleep -Milliseconds 250
             }
-            Assert-IsolatedPassiveHostEvents @(Read-IsolatedHostReport $hostReport) 4
+            Assert-IsolatedPassiveHostEvents @(Read-IsolatedHostReport $hostReport) 4 $HostStage.FixtureProfile
             if ($hostChild.Process.HasExited) { throw 'The host exited before verified observer TCP closure' }
         } while ($true)
         Write-Host 'Observer exited, its connection closed and host roster returned to one GM.'
@@ -399,11 +415,11 @@ function Invoke-IsolatedPf2ePassive($HostBuild, $ClientBuild, $HostStage, $Clien
         $hostChild.Process.StandardInput.Close()
         $clock.Restart()
         while (!$hostChild.Process.WaitForExit(250)) {
-            Assert-IsolatedPassiveHostEvents @(Read-IsolatedHostReport $hostReport) 6
+            Assert-IsolatedPassiveHostEvents @(Read-IsolatedHostReport $hostReport) 6 $HostStage.FixtureProfile
             if ($clock.Elapsed.TotalSeconds -ge 45) { throw 'Passive host shutdown deadline expired' }
         }
         $hostRecords = @(Read-IsolatedHostReport $hostReport -Complete)
-        Assert-IsolatedPassiveHostEvents $hostRecords 6
+        Assert-IsolatedPassiveHostEvents $hostRecords 6 $HostStage.FixtureProfile
         if ($hostChild.Process.ExitCode -ne 0) { throw 'Passive host shutdown failed' }
         Assert-IsolatedCompletionEvidence $hostRecords $HostStage $name $ready.Baseline
         $shutdown = Get-IsolatedReportRecord $hostRecords 'shutdown'

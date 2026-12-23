@@ -16,6 +16,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.CodedOutputStream;
@@ -76,8 +77,20 @@ final class NativeConnectedFixtureClient extends MapToolClient implements Native
         this(player, new Guard(player, connection, Objects.requireNonNull(fixture), null), expectedGm, (String) null);
     }
 
+    /** Boundaries of one ordinary fixture write; delegate return does not establish server receipt. */
+    enum WriteStage {
+        ARMED, NOTIFICATION_PAIRED, NOTIFICATION_ACCEPTED, ENCODER_ENTERED, FRAME_OBSERVED,
+        EXACT_NOTIFICATION, EXACT_BASELINE, DELEGATE_ENTERED, DELEGATE_RETURNED, COMMAND_RETURNED,
+        SCRIPT_WRITE_COMPLETED
+    }
+
     /** Only the isolated ordinary runner supplies an effect and raw-frame verifier. */
-    record ConnectedRehearsal(PassiveFixture fixture, NativeFixtureClient.Rehearsal effects, Consumer<byte[]> verifyFrame) {
+    record ConnectedRehearsal(PassiveFixture fixture, NativeFixtureClient.Rehearsal effects,
+                              Consumer<byte[]> verifyFrame, BiConsumer<WriteStage, String> observeWrite) {
+        ConnectedRehearsal(PassiveFixture fixture, NativeFixtureClient.Rehearsal effects, Consumer<byte[]> verifyFrame) {
+            this(fixture, effects, verifyFrame, null);
+        }
+
         ConnectedRehearsal {
             Objects.requireNonNull(fixture);
             Objects.requireNonNull(effects);
@@ -361,6 +374,7 @@ final class NativeConnectedFixtureClient extends MapToolClient implements Native
             pendingWrite = new WriteTarget(type, namespace, property);
             writeAccepted = false;
             rehearsalArmedWrites++;
+            observeWrite(WriteStage.ARMED);
         }
 
         synchronized void updateData(ServerCommand nativeCommands, String type, String namespace, GameDataValueDto value) {
@@ -369,11 +383,15 @@ final class NativeConnectedFixtureClient extends MapToolClient implements Native
                     || !new WriteTarget(type, namespace, value.getName()).equals(pendingWrite))
                 throw reject();
             try {
+                observeWrite(WriteStage.NOTIFICATION_PAIRED);
                 rehearsal.effects().acceptWrite(type, namespace, value);
+                observeWrite(WriteStage.NOTIFICATION_ACCEPTED);
                 writeCommand.set(Message.newBuilder().setUpdateDataMsg(UpdateDataMsg.newBuilder()
                         .setType(type).setNamespace(namespace).setValue(value)).build().toByteArray());
+                observeWrite(WriteStage.ENCODER_ENTERED);
                 nativeCommands.updateData(type, namespace, value);
                 if (writeCommand.get() != null || !writeAccepted) throw reject();
+                observeWrite(WriteStage.COMMAND_RETURNED);
             } catch (RuntimeException failure) {
                 throw reject();
             } finally {
@@ -387,7 +405,14 @@ final class NativeConnectedFixtureClient extends MapToolClient implements Native
                 throw reject();
             try { rehearsal.effects().afterWrite(); }
             catch (RuntimeException failure) { throw reject(); }
+            observeWrite(WriteStage.SCRIPT_WRITE_COMPLETED);
             cancelPendingWrite();
+        }
+
+        private void observeWrite(WriteStage stage) {
+            if (rehearsal.observeWrite() == null) return;
+            try { rehearsal.observeWrite().accept(stage, pendingWrite.property()); }
+            catch (RuntimeException failure) { throw reject(); }
         }
 
         synchronized void cancelPendingWrite() {
@@ -410,11 +435,15 @@ final class NativeConnectedFixtureClient extends MapToolClient implements Native
                 if (!Arrays.equals(frame, heartbeatFrame)) {
                     var armedFrame = writeCommand.get();
                     if (armedFrame != null) {
-                        if (rehearsal == null || !rehearsalGranted || closing || pendingWrite == null || writeAccepted
-                                || !Arrays.equals(frame, armedFrame)) throw reject();
+                        if (rehearsal == null || !rehearsalGranted || closing || pendingWrite == null || writeAccepted)
+                            throw reject();
+                        observeWrite(WriteStage.FRAME_OBSERVED);
+                        if (!Arrays.equals(frame, armedFrame)) throw reject();
+                        observeWrite(WriteStage.EXACT_NOTIFICATION);
                         writeCommand.remove();
                         try { rehearsal.verifyFrame().accept(frame.clone()); }
                         catch (RuntimeException failure) { throw reject(); }
+                        observeWrite(WriteStage.EXACT_BASELINE);
                         writeAccepted = true;
                         writeFrame = true;
                     } else {
@@ -424,9 +453,13 @@ final class NativeConnectedFixtureClient extends MapToolClient implements Native
                     }
                 }
             }
+            if (writeFrame) observeWrite(WriteStage.DELEGATE_ENTERED);
             try { delegate.sendMessage(null, frame); }
             catch (RuntimeException failure) { throw reject(); }
-            if (writeFrame) rehearsalWrites++;
+            if (writeFrame) {
+                rehearsalWrites++;
+                observeWrite(WriteStage.DELEGATE_RETURNED);
+            }
         }
 
         private boolean validHandshake(byte[] bytes) {

@@ -2,6 +2,7 @@
 package net.rptools.maptool.headless;
 
 import com.google.gson.Strictness;
+import com.google.gson.JsonParser;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import com.google.protobuf.CodedOutputStream;
@@ -18,6 +19,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
 import net.rptools.maptool.model.gamedata.proto.GameDataValueDto;
+import net.rptools.maptool.model.gamedata.data.DataValue;
 import net.rptools.maptool.server.proto.Message;
 import net.rptools.maptool.server.proto.UpdateDataMsg;
 
@@ -36,6 +38,7 @@ public final class IsolatedPf2eWrites {
     // The host has already run ordinary initialization. Limit this connected test to the
     // exact typed values it supplied, including both writes of the enabled-source list.
     private final Map<String, byte[]> frames = new HashMap<>();
+    private final Map<String, GameDataValueDto> expectedValues = new HashMap<>();
     private final Set<String> imported = new HashSet<>();
     private int count;
     private boolean failed;
@@ -51,6 +54,7 @@ public final class IsolatedPf2eWrites {
         // ServerCommandClientImpl.updateData uses this exact, unchannelled envelope.
         var update = UpdateDataMsg.newBuilder().setType(TYPE).setNamespace(NAMESPACE).setValue(value);
         frames.put(value.getName(), Message.newBuilder().setUpdateDataMsg(update).build().toByteArray());
+        expectedValues.put(value.getName(), value);
     }
 
     static boolean expectedProperty(int count, Set<String> imported, String name) {
@@ -81,6 +85,41 @@ public final class IsolatedPf2eWrites {
     }
 
     public synchronized int count() { return count; }
+
+    /** Bounded metadata about a rejected candidate. JSON equality never grants admission. */
+    public synchronized FrameComparison compare(byte[] bytes, Message message) {
+        if (!message.hasUpdateDataMsg()) return new FrameComparison(null, false, false, false, false, false);
+        var update = message.getUpdateDataMsg();
+        var candidate = update.getValue();
+        var expected = expectedValues.get(candidate.getName());
+        boolean expectedEnvelope = TYPE.equals(update.getType()) && NAMESPACE.equals(update.getNamespace());
+        if (expected == null) return new FrameComparison(null, expectedEnvelope, false, false, false, false);
+        String property = expected.getName();
+        return new FrameComparison(property, expectedEnvelope, expectedProperty(count, imported, property),
+                Arrays.equals(frames.get(property), bytes), expected.equals(candidate),
+                sameJsonContent(expected, candidate));
+    }
+
+    public record FrameComparison(String property, boolean expectedEnvelope, boolean expectedOrder,
+                                  boolean exactFrame, boolean exactNativeValue, boolean jsonContentEqual) {}
+
+    /** The pinned MemoryDataStore replaces the actual DataValue even on a same-value import. */
+    public static boolean verifiedReplacement(DataValue before, DataValue after,
+                                              GameDataValueDto expected, GameDataValueDto observed) {
+        return before != null && after != null && before != after && expected.equals(observed);
+    }
+
+    private static boolean sameJsonContent(GameDataValueDto expected, GameDataValueDto candidate) {
+        if (expected.getValueCase() != candidate.getValueCase() || !nativeJsonShape(candidate)) return false;
+        boolean array = expected.getValueCase() == GameDataValueDto.ValueCase.STRING_VALUE;
+        String left = array ? expected.getStringValue() : expected.getJsonValue();
+        String right = array ? candidate.getStringValue() : candidate.getJsonValue();
+        try {
+            return JsonParser.parseString(left).equals(JsonParser.parseString(right));
+        } catch (RuntimeException invalid) {
+            return false;
+        }
+    }
 
     public synchronized void requireComplete() {
         if (failed || count != WRITE_COUNT || !imported.equals(STATIC_DATA)) {
