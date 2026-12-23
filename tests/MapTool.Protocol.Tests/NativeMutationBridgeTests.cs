@@ -24,7 +24,7 @@ public sealed class NativeMutationBridgeTests
     private static readonly NativeMutationRequest Next = new("advance_initiative", Map, null, null, null, false);
     private static readonly NativeMutationRequest Move = new("move_token", Map, Token, 4, 2, false);
 
-    private static NativeMutationProposal Initiative()
+    internal static NativeMutationProposal Initiative()
     {
         var before = new InitiativeListDto { ZoneId = Map, Current = 0, Round = 1, HideNpc = true };
         before.Tokens.Add(new TokenInitiativeDto { TokenId = Token, State = "fixture-secret", Holding = true });
@@ -55,7 +55,7 @@ public sealed class NativeMutationBridgeTests
 
     private static JsonElement Envelope(object result) => JsonSerializer.SerializeToElement(new { success = true, result });
 
-    private static JsonElement Preparation(NativeMutationProposal proposal)
+    internal static JsonElement Preparation(NativeMutationProposal proposal)
     {
         var result = new Dictionary<string, object>
         {
@@ -77,7 +77,7 @@ public sealed class NativeMutationBridgeTests
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
     }
 
-    private static JsonElement Terminal(NativeMutationProposal proposal, string outcome, string reason, bool reset = false) =>
+    internal static JsonElement Terminal(NativeMutationProposal proposal, string outcome, string reason, bool reset = false) =>
         Envelope(new { id = proposal.Id.ToString("D"), sessionId = proposal.SessionId.ToString("D"), outcome, reason,
             activityCursorReset = reset });
 

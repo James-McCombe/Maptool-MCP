@@ -101,11 +101,11 @@ public static partial class NativeMcpServer
         Console.CancelKeyPress += handler;
         try
         {
-            await RunCoreAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), () =>
+            await RunCoreAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), log =>
             {
                 var start = NativeConsole.CreateStartInfo(targetArgs, out _, enableMcpObserver: true,
                     vanillaCampaignId: campaignId, vanillaMapId: mapId);
-                return start is not null ? new NativeAdapterProcess(start) :
+                return start is not null ? new NativeAdapterProcess(start, null, log) :
                     throw new InvalidOperationException("Native runtime unavailable.");
             }, mutationOptions, cancellation.Token, TimeSpan.FromSeconds(nativeTimeoutSeconds + 60));
             return 0;
@@ -121,7 +121,7 @@ public static partial class NativeMcpServer
 
     public static Task RunAsync(Stream input, Stream output, Func<NativeAdapterProcess> startAdapter,
         CancellationToken cancellationToken = default, TimeSpan? readinessTimeout = null) =>
-        RunCoreAsync(input, output, startAdapter, null, cancellationToken, readinessTimeout);
+        RunCoreAsync(input, output, log => AttachLog(startAdapter(), log), null, cancellationToken, readinessTimeout);
 
     internal static Task RunWithMutationsAsync(Stream input, Stream output, Func<NativeAdapterProcess> startAdapter,
         NativeMutationOptions options, CancellationToken cancellationToken = default, TimeSpan? readinessTimeout = null)
@@ -129,52 +129,26 @@ public static partial class NativeMcpServer
         ArgumentNullException.ThrowIfNull(options);
         if (!IsMutationId(options.CampaignId) || !IsMutationId(options.MapId) || options.RequestOwnerApproval is null)
             throw new ArgumentException("Invalid native mutation options.", nameof(options));
-        return RunCoreAsync(input, output, startAdapter, options, cancellationToken, readinessTimeout);
+        return RunCoreAsync(input, output, log => AttachLog(startAdapter(), log), options, cancellationToken, readinessTimeout);
     }
 
-    private static async Task RunCoreAsync(Stream input, Stream output, Func<NativeAdapterProcess> startAdapter,
+    private static NativeAdapterProcess AttachLog(NativeAdapterProcess adapter, NativeLifecycleLog log)
+    {
+        adapter.AttachLifecycleLog(log);
+        return adapter;
+    }
+
+    private static async Task RunCoreAsync(Stream input, Stream output, Func<NativeLifecycleLog, NativeAdapterProcess> startAdapter,
         NativeMutationOptions? mutationOptions, CancellationToken cancellationToken, TimeSpan? readinessTimeout)
     {
         var readyWithin = readinessTimeout ?? TimeSpan.FromMinutes(2);
         if (readyWithin <= TimeSpan.Zero || readyWithin > TimeSpan.FromMinutes(11))
             throw new ArgumentOutOfRangeException(nameof(readinessTimeout));
         using var sessionEnded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        Task? readinessMonitor = null;
-        int readinessExpired = 0;
-
-        async Task MonitorReadinessAsync(NativeAdapterProcess native)
-        {
-            try { await native.Ready.WaitAsync(readyWithin, sessionEnded.Token); }
-            catch (TimeoutException)
-            {
-                // The child may be stuck before its own initialization timeout starts.
-                // Retire the session immediately; the existing disposal path closes or kills it.
-                Interlocked.Exchange(ref readinessExpired, 1);
-                await native.DisposeAsync();
-            }
-            catch (OperationCanceledException) when (sessionEnded.IsCancellationRequested) { }
-            catch (Exception) { /* A terminal native failure is reported as unavailable. */ }
-        }
-
-        // MCP initialization and tool discovery do not start Java or wait for a campaign.
-        // A failed session stays unavailable for the lifetime of this MCP connection.
-        var adapter = new Lazy<NativeAdapterProcess?>(() =>
-        {
-            try
-            {
-                var native = startAdapter();
-                readinessMonitor = MonitorReadinessAsync(native);
-                return native;
-            }
-            catch (Exception) { return null; }
-        });
-        NativeAdapterProcess? GetAdapter()
-        {
-            var native = adapter.Value;
-            return Volatile.Read(ref readinessExpired) == 0 ? native : null;
-        }
-        Lazy<NativeMutationBridge>? mutationBridge = mutationOptions is null ? null : new(() =>
-            new NativeMutationBridge(GetAdapter() ?? throw new InvalidOperationException("Native runtime unavailable."), mutationOptions));
+        var log = NativeLifecycleLog.Create();
+        log.Write("mcp_session_started", new { });
+        var connections = new McpConnections(() => startAdapter(log), mutationOptions, readyWithin, sessionEnded.Token);
+        using var closeOnCancellation = sessionEnded.Token.Register(() => _ = connections.CloseAsync());
         var options = new McpServerOptions
         {
             ServerInfo = new Implementation { Name = "MapTool", Version = "1.0.0" },
@@ -188,7 +162,10 @@ public static partial class NativeMcpServer
                 {
                     Tools =
                     [
-                        DescribeTool("get_status", "Session | Status", "Read GM session readiness and synchronization. The first valid tool call starts the connection. Poll while state is Connecting.", NoArguments),
+                        DescribeTool("get_status", "Session | Status", "Read connection, authentication, synchronization and cleanup status. The first valid tool call starts the initial connection. Poll while Connecting or synchronizing.", NoArguments),
+                        DescribeConnectionTool("connect_maptool", "Connect to the configured MapTool server. Poll get_status until ready. Repeated calls reuse an active connection.", true),
+                        DescribeConnectionTool("disconnect_maptool", "Close the native MapTool connection and verify cleanup. The MCP host remains available.", true),
+                        DescribeConnectionTool("reconnect_maptool", "Replace the native connection after verified cleanup. Poll get_status for fresh authentication and synchronization.", false),
                         DescribeTool("list_maps", "Session | Maps", "List native maps and IDs for mapId arguments.", NoArguments),
                         DescribeTool("get_encounter", "Session | Initiative", "Read map initiative. current is a zero-based index or -1. Use activityCursor to begin get_recent_activity and refresh after gaps.", EncounterArguments),
                         DescribeTool("get_recent_activity", "History | Map activity", "Read retained map observations with combined filters and non-consuming cursors. Omit after for latest matches. Page with nextCursor and unchanged filters. Property comparisons can be incomplete. Refresh state after a gap.", ActivityArguments),
@@ -207,30 +184,51 @@ public static partial class NativeMcpServer
                         .. (mutationOptions is null ? Array.Empty<Tool>() : MutationTools)
                     ]
                 }),
-                CallToolHandler = (context, cancellation) =>
-                    context.Params?.Name is "advance_initiative" or "move_token" && mutationOptions is not null
-                    ? CallMutationAsync(GetAdapter, mutationBridge!, mutationOptions, context.Params, sessionEnded.Token, cancellation)
-                    : CallAsync(GetAdapter, context.Params, cancellation)
+                CallToolHandler = (context, cancellation) => connections.CallAsync(context.Params, cancellation)
             }
         };
 
         try
         {
-            await using var server = McpServer.Create(new StreamServerTransport(input, output, "MapTool"), options);
-            await server.RunAsync(cancellationToken);
+            var transport = new StreamServerTransport(input, output, "MapTool");
+            await using var server = McpServer.Create(transport, options);
+            var watch = ObserveTransportAsync(transport, sessionEnded, log);
+            try { await server.RunAsync(sessionEnded.Token); }
+            finally
+            {
+                sessionEnded.Cancel();
+                await watch;
+            }
+            log.Write("mcp_run_completed", new { cancellationRequested = cancellationToken.IsCancellationRequested });
+        }
+        catch (Exception)
+        {
+            log.Write("mcp_run_failed", new { cancellationRequested = cancellationToken.IsCancellationRequested });
+            throw;
         }
         finally
         {
+            log.Write("mcp_session_disposal_started", new { adapterStarted = connections.AdapterStarted });
             sessionEnded.Cancel();
-            if (mutationBridge is { IsValueCreated: true }) mutationBridge.Value.Dispose();
-            if (adapter.IsValueCreated && adapter.Value is { } native)
-            {
-                // Wait for the monitor before disposing so cleanup has a single owner.
-                if (readinessMonitor is not null) await readinessMonitor;
-                if (Volatile.Read(ref readinessExpired) == 0) await native.DisposeAsync();
-            }
+            await connections.CloseAsync();
+            log.Write("mcp_session_disposal_completed", new { });
         }
     }
+
+    private static async Task ObserveTransportAsync(StreamServerTransport transport, CancellationTokenSource sessionEnded, NativeLifecycleLog log)
+    {
+        try { await transport.MessageReader.Completion.WaitAsync(sessionEnded.Token); }
+        catch (OperationCanceledException) when (sessionEnded.IsCancellationRequested) { return; }
+        catch (Exception) { /* A faulted transport also ends the host session. */ }
+        log.Write("mcp_transport_closed", new { });
+        sessionEnded.Cancel();
+    }
+
+    private static Tool DescribeConnectionTool(string name, string description, bool idempotent) => new()
+    {
+        Name = name, Title = name, Description = description, InputSchema = NoArguments,
+        Annotations = new ToolAnnotations { ReadOnlyHint = false, DestructiveHint = false, OpenWorldHint = true, IdempotentHint = idempotent }
+    };
 
     private static Tool DescribeTool(string name, string title, string description, JsonElement inputSchema) => new()
     {

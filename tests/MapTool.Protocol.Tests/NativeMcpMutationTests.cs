@@ -9,6 +9,70 @@ namespace MapTool.Protocol.Tests;
 
 public partial class NativeMcpServerTests
 {
+    [TestMethod]
+    public async Task DisconnectRevokesPendingApprovalAndReconnectRequiresNewApproval()
+    {
+        var proposal = NativeMutationBridgeTests.Initiative();
+        int starts = 0, prompts = 0, grants = 0;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateAnswer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = new NativeMutationOptions(proposal.Scope.CampaignId, proposal.Scope.MapId, async (_, _) =>
+        {
+            if (Interlocked.Increment(ref prompts) != 1) return false;
+            entered.TrySetResult();
+            bool approved = await decision.Task;
+            lateAnswer.TrySetResult();
+            return approved;
+        });
+        try
+        {
+            await RunMutationSessionAsync(() =>
+            {
+                var fresh = proposal with { Id = Guid.NewGuid(), SessionId = Guid.NewGuid() };
+                Interlocked.Increment(ref starts);
+                var preparation = NativeMutationBridgeTests.Preparation(fresh).GetProperty("result").GetRawText();
+                var terminal = NativeMutationBridgeTests.Terminal(fresh, "UNSENT", "CANCELLED").GetProperty("result").GetRawText();
+                return new NativeAdapterProcess(Fixture($$$"""
+                    [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+                    while ($line = [Console]::ReadLine()) {
+                        $r = $line | ConvertFrom-Json
+                        switch ($r.operation) {
+                            'get_observer_status' { $result = '{"connected":true,"role":"GM","state":"Connected","synchronizing":false,"passiveRuntimeReady":true,"executionReady":false,"gameDataStatus":"ready","campaign":{"id":"{{{proposal.Scope.CampaignId}}}","name":"fixture","mapCount":1,"landingMapId":"{{{proposal.Scope.MapId}}}"}}' | ConvertFrom-Json }
+                            'prepare_mutation' { $result = '{{{preparation}}}' | ConvertFrom-Json }
+                            'cancel_mutation' { $result = '{{{terminal}}}' | ConvertFrom-Json }
+                            'approve_mutation' { [Console]::WriteLine('{"event":"fixture_grant","data":{}}'); exit 1 }
+                            'shutdown' { $result = @{accepted=$true} }
+                            default { exit 1 }
+                        }
+                        [Console]::WriteLine((@{id=$r.id;success=$true;result=$result} | ConvertTo-Json -Compress -Depth 12))
+                        if ($r.operation -eq 'shutdown') { [Console]::WriteLine('{"event":"disconnected","data":{"transportAlive":false}}'); break }
+                    }
+                    """), e => { if (e.GetProperty("event").GetString() == "fixture_grant") Interlocked.Increment(ref grants); });
+            }, options, async (client, token) =>
+            {
+                await AwaitConnectedAsync(client, token);
+                var args = new Dictionary<string, object?> { ["mapId"] = proposal.Scope.MapId, ["previewOnly"] = false };
+                var pending = client.CallToolAsync("advance_initiative", args, cancellationToken: token).AsTask();
+                await entered.Task.WaitAsync(token);
+                var disconnected = Success(await client.CallToolAsync("disconnect_maptool", cancellationToken: token));
+                Assert.AreEqual("Disconnected", disconnected.GetProperty("state").GetString());
+                var first = await pending;
+                Assert.AreEqual("unsent", first.StructuredContent!.Value.GetProperty("outcome").GetString());
+                Success(await client.CallToolAsync("reconnect_maptool", cancellationToken: token));
+                await AwaitConnectedAsync(client, token);
+                decision.TrySetResult(true);
+                await lateAnswer.Task.WaitAsync(token);
+                var second = await client.CallToolAsync("advance_initiative", args, cancellationToken: token);
+                Assert.AreEqual("unsent", second.StructuredContent!.Value.GetProperty("outcome").GetString());
+                Assert.AreEqual(2, prompts);
+                Assert.AreEqual(2, starts);
+                Assert.AreEqual(0, grants);
+            });
+        }
+        finally { decision.TrySetResult(false); }
+    }
+
     private const string MutationCampaignId = "00000000000000000000000000000001";
     private const string MutationMapId = "00000000000000000000000000000002";
     private const string MutationTokenId = "00000000000000000000000000000003";
@@ -109,7 +173,7 @@ public partial class NativeMcpServerTests
         }, async (client, token) =>
         {
             var tools = await client.ListToolsAsync(cancellationToken: token);
-            Assert.HasCount(18, tools);
+            Assert.HasCount(21, tools);
             var advance = tools.Single(tool => tool.Name == "advance_initiative");
             var move = tools.Single(tool => tool.Name == "move_token");
             foreach (var tool in new[] { advance, move })
@@ -120,7 +184,7 @@ public partial class NativeMcpServerTests
                 Assert.IsFalse(tool.JsonSchema.GetProperty("additionalProperties").GetBoolean());
                 Assert.IsTrue(tool.JsonSchema.GetProperty("properties").GetProperty("previewOnly").GetProperty("default").GetBoolean());
             }
-            Assert.IsTrue(tools.Where(tool => tool.Name is not ("advance_initiative" or "move_token"))
+            Assert.IsTrue(tools.Where(tool => tool.Name is not ("advance_initiative" or "move_token" or "connect_maptool" or "disconnect_maptool" or "reconnect_maptool"))
                 .All(tool => tool.ProtocolTool.Annotations?.ReadOnlyHint == true));
             Assert.Contains("preview", client.ServerInstructions!);
             var guides = await client.ListResourcesAsync(cancellationToken: token);

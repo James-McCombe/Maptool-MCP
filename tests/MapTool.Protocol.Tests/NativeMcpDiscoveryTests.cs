@@ -27,12 +27,13 @@ public partial class NativeMcpServerTests
             foreach (var tool in tools)
             {
                 Assert.IsFalse(string.IsNullOrWhiteSpace(tool.ProtocolTool.Title));
-                Assert.IsTrue(tool.ProtocolTool.Annotations?.ReadOnlyHint == true);
-                Assert.IsTrue(tool.ProtocolTool.Annotations?.IdempotentHint == true);
+                bool lifecycle = tool.Name is "connect_maptool" or "disconnect_maptool" or "reconnect_maptool";
+                Assert.AreEqual(!lifecycle, tool.ProtocolTool.Annotations?.ReadOnlyHint);
+                Assert.AreEqual(tool.Name != "reconnect_maptool", tool.ProtocolTool.Annotations?.IdempotentHint);
                 Assert.IsTrue(tool.ProtocolTool.Annotations?.DestructiveHint == false);
-                Assert.IsTrue(tool.ProtocolTool.Annotations?.OpenWorldHint == false);
+                Assert.AreEqual(lifecycle, tool.ProtocolTool.Annotations?.OpenWorldHint);
             }
-            Assert.IsTrue(tools.Sum(tool => tool.ProtocolTool.Description?.Length ?? 0) < 3000);
+            Assert.IsTrue(tools.Sum(tool => tool.ProtocolTool.Description?.Length ?? 0) < 3600);
 
             var resources = await client.ListResourcesAsync(cancellationToken: token);
             CollectionAssert.AreEquivalent(new[] { "maptool://guide/session", "maptool://guide/spatial",
@@ -85,22 +86,24 @@ public partial class NativeMcpServerTests
 
             // Every published example must pass the actual call validator. Deliberately fail
             // native startup so no tool can access an external campaign during this check.
+            int expectedStarts = 0;
             foreach (var example in examples)
             {
                 var result = await client.CallToolAsync(example.Tool, example.Args, cancellationToken: token);
-                if (example.Tool == "get_status")
+                if (example.Tool is "connect_maptool" or "reconnect_maptool") expectedStarts++;
+                if (example.Tool is "get_status" or "connect_maptool" or "disconnect_maptool" or "reconnect_maptool")
                     Assert.AreEqual("Disconnected", Success(result).GetProperty("state").GetString());
                 else
                 {
                     Error(result);
                     Assert.AreEqual("Native runtime is unavailable.", ((TextContentBlock)result.Content.Single()).Text);
                 }
-                Assert.AreEqual(1, Volatile.Read(ref starts));
+                Assert.AreEqual(expectedStarts, Volatile.Read(ref starts));
             }
             await client.ListResourcesAsync(cancellationToken: token);
             await client.ReadResourceAsync("maptool://guide/session", cancellationToken: token);
-            Assert.AreEqual(1, Volatile.Read(ref starts));
+            Assert.AreEqual(2, Volatile.Read(ref starts));
         });
-        Assert.AreEqual(1, starts);
+        Assert.AreEqual(2, starts);
     }
 }

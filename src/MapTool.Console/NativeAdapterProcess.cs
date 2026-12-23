@@ -14,6 +14,13 @@ internal sealed class NativeMutationApprovalNotSentException(CancellationToken t
 public sealed class NativeAdapterProcess : IAsyncDisposable
 {
     private readonly Process process;
+    private readonly int processId;
+    private readonly string adapterInstanceId = Guid.NewGuid().ToString("N");
+    internal NativeLifecycleLog? LifecycleLog { get; private set; }
+    private bool shutdownRequestSent;
+    private bool shutdownAcknowledged;
+    private bool nativeDisconnected;
+    private bool processExitObserved;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> pending = new();
     private readonly SemaphoreSlim writer = new(1);
     private readonly List<Task> cancellationWrites = [];
@@ -29,9 +36,19 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     internal int ProcessId => process.Id;
     public Task Completion => reader;
     public Task Ready => ready.Task;
+    internal string? CleanupOutcome { get; private set; }
+    internal bool CleanupVerified { get; private set; }
+    internal bool? ProcessRunning
+    {
+        get { try { return !process.HasExited; } catch (InvalidOperationException) { return processExitObserved ? false : null; } }
+    }
 
     public NativeAdapterProcess(ProcessStartInfo startInfo, Action<JsonElement>? onEvent = null)
+        : this(startInfo, onEvent, null) { }
+
+    internal NativeAdapterProcess(ProcessStartInfo startInfo, Action<JsonElement>? onEvent, NativeLifecycleLog? lifecycleLog)
     {
+        LifecycleLog = lifecycleLog;
         startInfo.UseShellExecute = false;
         startInfo.RedirectStandardInput = true;
         startInfo.RedirectStandardOutput = true;
@@ -41,9 +58,35 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
         startInfo.StandardErrorEncoding = Encoding.UTF8;
         EventReceived = onEvent;
         process = Process.Start(startInfo) ?? throw new InvalidOperationException("Adapter failed to start.");
+        processId = process.Id;
+        if (lifecycleLog is not null) LogLifecycle("adapter_started", new { });
         eventDelivery = DeliverEventsAsync();
         reader = ReadAsync();
         diagnostics = DrainDiagnosticsAsync();
+    }
+
+    internal void AttachLifecycleLog(NativeLifecycleLog log)
+    {
+        LifecycleLog = log;
+        LogLifecycle("adapter_started", new { });
+    }
+
+    private void LogLifecycle(string name, object details)
+    {
+        if (LifecycleLog is { } log)
+        {
+            log.Write(name, details, adapterInstanceId, processId);
+            return;
+        }
+        WriteLifecycleStderr(JsonSerializer.Serialize(new { component = "maptool_lifecycle", timestamp = DateTimeOffset.UtcNow, @event = name, details }));
+    }
+
+    internal static void WriteLifecycleStderr(string record)
+    {
+        // Only fixed lifecycle names and explicitly selected metadata belong here.
+        try { System.Console.Error.WriteLine(record); }
+        catch (IOException) { /* Diagnostic output must not prevent cleanup. */ }
+        catch (ObjectDisposedException) { }
     }
 
     private async Task DrainDiagnosticsAsync()
@@ -77,6 +120,14 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
                 var message = document.RootElement.Clone();
                 if (message.TryGetProperty("event", out var name))
                 {
+                    if (name.GetString() == "disconnected")
+                    {
+                        bool? transportAlive = message.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object &&
+                            data.TryGetProperty("transportAlive", out var alive) && alive.ValueKind is JsonValueKind.True or JsonValueKind.False
+                            ? alive.GetBoolean() : null;
+                        nativeDisconnected = transportAlive == false;
+                        LogLifecycle("native_disconnected", new { pid = processId, transportAlive });
+                    }
                     events.Writer.TryWrite(message);
                     if (name.GetString() == "ready") ready.TrySetResult();
                     continue;
@@ -127,6 +178,11 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
             if (terminalFailure is { } failure) throw new IOException("Adapter is unavailable.", failure);
             await SendRequestAsync(id, operation, parameters, cancellationToken);
             sent = true;
+            if (operation == "shutdown")
+            {
+                shutdownRequestSent = true;
+                LogLifecycle("java_shutdown_request_sent", new { pid = processId });
+            }
             if (approvalRequestKey is not null)
             {
                 // Cancellation before the approval frame is sent stops it. After the frame is sent,
@@ -254,7 +310,9 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     public async Task ShutdownAsync(CancellationToken cancellationToken)
     {
         var response = await RequestAsync("shutdown", null, cancellationToken);
-        if (!response.GetProperty("success").GetBoolean())
+        shutdownAcknowledged = response.GetProperty("success").GetBoolean();
+        LogLifecycle("java_shutdown_acknowledgment", new { pid = processId, success = shutdownAcknowledged });
+        if (!shutdownAcknowledged)
             throw new IOException("Adapter rejected shutdown.");
         await process.WaitForExitAsync(cancellationToken);
         await reader.WaitAsync(cancellationToken);
@@ -264,47 +322,93 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        var elapsed = Stopwatch.StartNew();
+        bool deadlineReached = false, fallbackInvoked = false, shutdownFailed = false, completed = false;
+        bool childAlreadyExited = false;
+        Task? shutdown = null;
+        int? exitCode = null;
+        LogLifecycle("adapter_disposal_started", new { pid = processId });
         lock (cancellationWrites) disposing = true;
         try
         {
-            if (!process.HasExited)
-            {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                try
-                {
-                    if (ready.Task.IsCompletedSuccessfully && !reader.IsCompleted)
-                        await ShutdownAsync(timeout.Token);
-                    process.StandardInput.Close();
-                    await process.WaitForExitAsync(timeout.Token);
-                }
-                catch (Exception)
-                {
-                    if (!process.HasExited) process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync();
-                }
-            }
-            try { await reader; } catch (Exception) { }
-            await diagnostics;
-            await eventDelivery.WaitAsync(TimeSpan.FromSeconds(10));
-        }
-        finally
-        {
-            // Close the pipe itself to release any write still in flight, even if the
-            // writer could not complete its flush after child termination.
             try
             {
-                if (cancellationWrites.Any(task => !task.IsCompleted))
-                    process.StandardInput.BaseStream?.Dispose();
+                childAlreadyExited = process.HasExited;
+                if (!childAlreadyExited)
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    using var deadlineLog = timeout.Token.Register(() => LogLifecycle("adapter_disposal_deadline_reached", new { pid = processId, seconds = 10 }));
+                    try
+                    {
+                        if (ready.Task.IsCompletedSuccessfully && !reader.IsCompleted)
+                        {
+                            shutdown = ShutdownAsync(timeout.Token);
+                            await shutdown.WaitAsync(timeout.Token);
+                        }
+                        process.StandardInput.Close();
+                        await process.WaitForExitAsync(timeout.Token);
+                    }
+                    catch (Exception)
+                    {
+                        shutdownFailed = true;
+                        if (!process.HasExited)
+                        {
+                            fallbackInvoked = true;
+                            LogLifecycle("java_process_tree_fallback_invoked", new { pid = processId, deadlineReached = timeout.IsCancellationRequested });
+                            process.Kill(entireProcessTree: true);
+                        }
+                        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                    }
+                    finally { deadlineReached = timeout.IsCancellationRequested; }
+                }
+                exitCode = process.ExitCode;
+                processExitObserved = true;
+                LogLifecycle("java_process_exited", new { pid = processId, exitCode });
+                if (shutdown is not null)
+                {
+                    try { await shutdown.WaitAsync(TimeSpan.FromSeconds(10)); }
+                    catch (Exception) when (shutdown.IsCompleted) { }
+                }
+                try { await reader.WaitAsync(TimeSpan.FromSeconds(10)); } catch (Exception) when (reader.IsCompleted) { }
+                await diagnostics.WaitAsync(TimeSpan.FromSeconds(10));
+                await eventDelivery.WaitAsync(TimeSpan.FromSeconds(10));
             }
             finally
             {
-                try { process.Dispose(); }
+                // Close the pipe itself to release any write still in flight, even if the
+                // writer could not complete its flush after child termination.
+                try
+                {
+                    if (cancellationWrites.Any(task => !task.IsCompleted))
+                        process.StandardInput.BaseStream?.Dispose();
+                }
                 finally
                 {
-                    await Task.WhenAll(cancellationWrites);
-                    writer.Dispose();
+                    try { process.Dispose(); }
+                    finally
+                    {
+                        await Task.WhenAll(cancellationWrites).WaitAsync(TimeSpan.FromSeconds(10));
+                        writer.Dispose();
+                    }
                 }
             }
+            completed = true;
+        }
+        finally
+        {
+            LogLifecycle("adapter_readers_completed", new { pid = processId, stdout = reader.Status.ToString(), stderr = diagnostics.Status.ToString(), events = eventDelivery.Status.ToString() });
+            string outcome = !completed || !reader.IsCompletedSuccessfully || !diagnostics.IsCompletedSuccessfully || !eventDelivery.IsCompletedSuccessfully
+                ? "incomplete_cleanup"
+                : fallbackInvoked ? (deadlineReached ? "timeout_fallback" : "forced_termination")
+                : !shutdownRequestSent && childAlreadyExited ? "unexpected_child_exit"
+                : shutdownRequestSent && !shutdownAcknowledged ? "shutdown_unacknowledged"
+                : shutdownAcknowledged && !nativeDisconnected ? "native_disconnection_unconfirmed"
+                : shutdownFailed || deadlineReached ? "shutdown_failed"
+                : shutdownAcknowledged && nativeDisconnected && exitCode == 0 ? "graceful_shutdown" : "shutdown_unconfirmed";
+            CleanupOutcome = outcome;
+            CleanupVerified = completed && exitCode.HasValue && reader.IsCompletedSuccessfully &&
+                diagnostics.IsCompletedSuccessfully && eventDelivery.IsCompletedSuccessfully;
+            LogLifecycle("adapter_cleanup_complete", new { pid = processId, outcome, elapsedMs = elapsed.ElapsedMilliseconds, exitCode, deadlineReached, fallbackInvoked, shutdownRequestSent, shutdownAcknowledged, nativeDisconnected });
         }
     }
 }

@@ -665,7 +665,7 @@ internal static partial class Program
     {
         stage = "discovery";
         var tools = await client.ListToolsAsync(cancellationToken: token);
-        Require(tools.Count == 18 && tools.Any(tool => tool.Name == "advance_initiative") && tools.Any(tool => tool.Name == "move_token"));
+        Require(tools.Count == 21 && tools.Any(tool => tool.Name == "advance_initiative") && tools.Any(tool => tool.Name == "move_token"));
         stage = "native_ready";
         using (var ready = CancellationTokenSource.CreateLinkedTokenSource(token))
         {

@@ -127,7 +127,7 @@ public static partial class NativeMcpServer
     }
 
     private static async ValueTask<CallToolResult> CallMutationAsync(Func<NativeAdapterProcess?> getAdapter,
-        Lazy<NativeMutationBridge> bridge, NativeMutationOptions options, CallToolRequestParams? call,
+        Func<NativeAdapterProcess, NativeMutationBridge> bridge, NativeMutationOptions options, CallToolRequestParams? call,
         CancellationToken sessionCancellation, CancellationToken callerCancellation)
     {
         if (!TryReadMutationRequest(call, options, out var request))
@@ -141,7 +141,7 @@ public static partial class NativeMcpServer
             return Unavailable(call!.Name, "Connecting");
 
         NativeMutationBridge coordinator;
-        try { coordinator = bridge.Value; }
+        try { coordinator = bridge(native); }
         catch (Exception) { return Error("Native mutation authorization is unavailable."); }
 
         JsonElement result;

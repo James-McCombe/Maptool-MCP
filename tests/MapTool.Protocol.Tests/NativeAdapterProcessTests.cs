@@ -9,6 +9,151 @@ namespace MapTool.Protocol.Tests;
 [TestClass]
 public class NativeAdapterProcessTests
 {
+    [TestMethod]
+    public async Task ConcurrentLifecycleRecordsRemainReadable()
+    {
+        var log = NativeLifecycleLog.Create();
+        var writes = Enumerable.Range(0, 16).Select(index => Task.Run(() =>
+            log.Write("fixture_event", new { index }, "fixture-adapter", 123))).ToArray();
+        await Task.WhenAll(writes);
+        var records = File.ReadLines(log.Path).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+        Assert.HasCount(16, records);
+        Assert.HasCount(16, records.Select(r => r.GetProperty("details").GetProperty("index").GetInt32()).Distinct());
+        Assert.IsTrue(records.All(r => r.GetProperty("hostSessionId").GetString() == log.HostSessionId));
+    }
+
+    [TestMethod]
+    public async Task UnavailableLifecycleFileDoesNotPreventCleanup()
+    {
+        var path = NativeLifecycleLog.Create().Path;
+        Directory.CreateDirectory(path); // A directory cannot be opened as an append-only file.
+        var log = new NativeLifecycleLog(path, Guid.NewGuid().ToString("N"), Environment.ProcessId);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var adapter = new NativeAdapterProcess(Fixture("""
+            [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+            $r = [Console]::ReadLine() | ConvertFrom-Json
+            [Console]::WriteLine((@{id=$r.id;success=$true;result=@{accepted=$true}} | ConvertTo-Json -Compress))
+            [Console]::WriteLine('{"event":"disconnected","data":{"transportAlive":false}}')
+            """), null, log);
+        await using (adapter) { await adapter.Ready.WaitAsync(deadline.Token); }
+        Assert.IsTrue(adapter.CleanupVerified);
+        Assert.AreEqual("graceful_shutdown", adapter.CleanupOutcome);
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    [DataRow("graceful_shutdown", false)]
+    [DataRow("timeout_fallback", false)]
+    [DataRow("unexpected_child_exit", false)]
+    [DataRow("shutdown_unacknowledged", true)]
+    [DataRow("native_disconnection_unconfirmed", false)]
+    [DataRow("forced_termination", false)]
+    [DataRow("incomplete_cleanup", false)]
+    public async Task DisposalReportsObservedLifecycle(string expectedOutcome, bool requestBeforeDisposal)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var capture = new StringWriter();
+        var previousError = Console.Error;
+        var log = NativeLifecycleLog.Create();
+        var body = expectedOutcome switch
+        {
+            "graceful_shutdown" => """
+                [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+                $r = [Console]::ReadLine() | ConvertFrom-Json
+                if ($r.operation -ne 'shutdown') { exit 1 }
+                [Console]::WriteLine((@{id=$r.id;success=$true;result=@{accepted=$true}} | ConvertTo-Json -Compress))
+                [Console]::WriteLine('{"event":"disconnected","data":{"transportAlive":false,"private":"secret-fixture"}}')
+                """,
+            "timeout_fallback" => """
+                [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+                $null = [Console]::ReadLine()
+                Start-Sleep -Seconds 60
+                """,
+            "shutdown_unacknowledged" => """
+                [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+                $r = [Console]::ReadLine() | ConvertFrom-Json
+                if ($r.operation -ne 'shutdown') { exit 1 }
+                """,
+            "native_disconnection_unconfirmed" => """
+                [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+                $r = [Console]::ReadLine() | ConvertFrom-Json
+                if ($r.operation -ne 'shutdown') { exit 1 }
+                [Console]::WriteLine((@{id=$r.id;success=$true;result=@{accepted=$true}} | ConvertTo-Json -Compress))
+                """,
+            "forced_termination" => """
+                [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+                $r = [Console]::ReadLine() | ConvertFrom-Json
+                [Console]::WriteLine((@{id=$r.id;success=$false;error=@{code='rejected'}} | ConvertTo-Json -Compress))
+                Start-Sleep -Seconds 60
+                """,
+            "incomplete_cleanup" => """
+                [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+                $null = [Console]::ReadLine()
+                [Console]::WriteLine('not-json')
+                Start-Sleep -Seconds 60
+                """,
+            _ => "exit 1"
+        };
+        try
+        {
+            Console.SetError(capture);
+            var start = Fixture(body);
+            start.Environment.Remove("MAPTOOL_GM_PASSWORD");
+            var adapter = new NativeAdapterProcess(start, null, log);
+            await using (adapter)
+            {
+                if (expectedOutcome == "unexpected_child_exit" || requestBeforeDisposal)
+                {
+                    if (requestBeforeDisposal)
+                    {
+                        await adapter.Ready.WaitAsync(deadline.Token);
+                        await Assert.ThrowsExactlyAsync<IOException>(() => adapter.ShutdownAsync(deadline.Token));
+                    }
+                    else await Assert.ThrowsExactlyAsync<IOException>(() => adapter.Ready.WaitAsync(deadline.Token));
+                    try
+                    {
+                        using var child = Process.GetProcessById(adapter.ProcessId);
+                        await child.WaitForExitAsync(deadline.Token);
+                    }
+                    catch (ArgumentException) { }
+                }
+                else await adapter.Ready.WaitAsync(deadline.Token);
+            }
+        }
+        finally { Console.SetError(previousError); }
+
+        var records = capture.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+        JsonElement Record(string name) => records.Single(r => r.GetProperty("event").GetString() == name).GetProperty("details");
+        var result = Record("adapter_cleanup_complete");
+        Assert.AreEqual(expectedOutcome, result.GetProperty("outcome").GetString());
+        Assert.IsTrue(result.GetProperty("elapsedMs").GetInt64() >= 0);
+        Assert.AreEqual("RanToCompletion", Record("adapter_readers_completed").GetProperty("events").GetString());
+        Assert.AreEqual(expectedOutcome is "timeout_fallback" or "forced_termination" or "incomplete_cleanup", result.GetProperty("fallbackInvoked").GetBoolean());
+        Assert.AreEqual(expectedOutcome == "timeout_fallback", result.GetProperty("deadlineReached").GetBoolean());
+        Assert.AreEqual(expectedOutcome != "unexpected_child_exit", result.GetProperty("shutdownRequestSent").GetBoolean());
+        Assert.AreEqual(expectedOutcome is "graceful_shutdown" or "native_disconnection_unconfirmed", result.GetProperty("shutdownAcknowledged").GetBoolean());
+        Assert.AreEqual(expectedOutcome == "graceful_shutdown", result.GetProperty("nativeDisconnected").GetBoolean());
+        _ = Record("adapter_disposal_started");
+        _ = Record("java_process_exited");
+        if (expectedOutcome == "graceful_shutdown")
+        {
+            Assert.AreEqual(0, result.GetProperty("exitCode").GetInt32());
+            _ = Record("java_shutdown_request_sent");
+            Assert.IsTrue(Record("java_shutdown_acknowledgment").GetProperty("success").GetBoolean());
+            Assert.IsFalse(Record("native_disconnected").GetProperty("transportAlive").GetBoolean());
+        }
+        Assert.IsFalse(capture.ToString().Contains("secret-fixture", StringComparison.Ordinal));
+        var persisted = File.ReadAllText(log.Path);
+        Assert.DoesNotContain("secret-fixture", persisted);
+        var durable = File.ReadLines(log.Path).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+        Assert.AreEqual(records.Length, durable.Length);
+        Assert.IsTrue(durable.All(r => r.GetProperty("hostSessionId").GetString() == log.HostSessionId));
+        Assert.HasCount(1, durable.Select(r => r.GetProperty("adapterInstanceId").GetString()).Distinct());
+        Assert.AreEqual(expectedOutcome, durable.Single(r => r.GetProperty("event").GetString() == "adapter_cleanup_complete")
+            .GetProperty("details").GetProperty("outcome").GetString());
+    }
+
     private static ProcessStartInfo Fixture(string body)
     {
         var start = new ProcessStartInfo("powershell.exe");

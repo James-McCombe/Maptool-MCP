@@ -16,6 +16,26 @@ public partial class NativeMcpServerTests
 {
     private const string PrivateMarker = "fixture-private-diagnostic";
 
+    [TestMethod]
+    [DoNotParallelize]
+    public async Task StdioSessionCompletionReportsLifecycleOnStandardError()
+    {
+        using var capture = new StringWriter();
+        var previousError = Console.Error;
+        try
+        {
+            Console.SetError(capture);
+            await RunSessionAsync(() => throw new InvalidOperationException("Unexpected adapter startup."),
+                async (client, token) => { _ = await client.ListToolsAsync(cancellationToken: token); });
+        }
+        finally { Console.SetError(previousError); }
+        var records = capture.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+        Assert.IsTrue(records.Any(r => r.GetProperty("event").GetString() == "mcp_run_completed"));
+        Assert.IsFalse(records.Single(r => r.GetProperty("event").GetString() == "mcp_session_disposal_started")
+            .GetProperty("details").GetProperty("adapterStarted").GetBoolean());
+    }
+
     private static ProcessStartInfo Fixture(string body)
     {
         var start = new ProcessStartInfo("powershell.exe");
@@ -82,6 +102,144 @@ public partial class NativeMcpServerTests
         }
     }
 
+    private static async Task<JsonElement> AwaitConnectionStateAsync(McpClient client, string state, CancellationToken token)
+    {
+        while (true)
+        {
+            var status = Success(await client.CallToolAsync("get_status", cancellationToken: token));
+            if (status.GetProperty("state").GetString() == state) return status;
+            await Task.Delay(25, token);
+        }
+    }
+
+    [TestMethod]
+    public async Task ExplicitConnectionLifecycleRetiresOldRequestsAndReusesHost()
+    {
+        int starts = 0;
+        var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        NativeAdapterProcess? previous = null;
+        await RunSessionAsync(() =>
+        {
+            if (previous is not null) Assert.IsTrue(previous.CleanupVerified);
+            int generation = Interlocked.Increment(ref starts);
+            return previous = new NativeAdapterProcess(Fixture($$$"""
+                [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+                $statusReads = 0
+                while ($line = [Console]::ReadLine()) {
+                    $r = $line | ConvertFrom-Json
+                    if ($r.operation -eq 'get_observer_status') {
+                        $result = '{"connected":true,"role":"GM","state":"Connected","synchronizing":false,"passiveRuntimeReady":true,"executionReady":false,"gameDataStatus":"ready","campaign":{"id":"campaign-{{{generation}}}","name":"Fixture","mapCount":0,"landingMapId":""}}' | ConvertFrom-Json
+                        $statusReads++
+                        if ({{{generation}}} -gt 1 -and $statusReads -eq 1) { $result.synchronizing = $true; $result.campaign = $null }
+                    } elseif ($r.operation -eq 'list_maps') {
+                        [Console]::WriteLine('{"event":"fixture_read_started","data":{},"version":1}')
+                        Start-Sleep -Milliseconds 500
+                        $result = @()
+                    } elseif ($r.operation -eq 'shutdown') {
+                        Start-Sleep -Milliseconds 500
+                        $result = @{accepted=$true}
+                    } else { exit 1 }
+                    [Console]::WriteLine((@{id=$r.id;success=$true;result=$result} | ConvertTo-Json -Compress -Depth 8))
+                    if ($r.operation -eq 'shutdown') {
+                        [Console]::WriteLine('{"event":"disconnected","data":{"transportAlive":false},"version":1}')
+                        break
+                    }
+                }
+                """), e => { if (e.GetProperty("event").GetString() == "fixture_read_started") readStarted.TrySetResult(); });
+        }, async (client, token) =>
+        {
+            Error(await client.CallToolAsync("connect_maptool", new Dictionary<string, object?> { ["host"] = "ignored" }, cancellationToken: token));
+            Assert.AreEqual(0, starts);
+            Success(await client.CallToolAsync("disconnect_maptool", cancellationToken: token));
+            Error(await client.CallToolAsync("list_maps", cancellationToken: token));
+            Assert.AreEqual(0, starts);
+            Success(await client.CallToolAsync("connect_maptool", cancellationToken: token));
+            var status = await AwaitConnectedAsync(client, token);
+            Assert.IsTrue(status.GetProperty("connectionReady").GetBoolean());
+            Assert.AreEqual("campaign-1", status.GetProperty("campaign").GetProperty("id").GetString());
+            Success(await client.CallToolAsync("connect_maptool", cancellationToken: token));
+            Assert.AreEqual(1, starts);
+            var read = client.CallToolAsync("list_maps", cancellationToken: token).AsTask();
+            await readStarted.Task.WaitAsync(token);
+            var disconnect = client.CallToolAsync("disconnect_maptool", cancellationToken: token).AsTask();
+            await AwaitConnectionStateAsync(client, "Disconnecting", token);
+            Error(await client.CallToolAsync("list_maps", cancellationToken: token));
+            Error(await client.CallToolAsync("reconnect_maptool", cancellationToken: token));
+            Error(await read);
+            status = Success(await disconnect);
+            Assert.AreEqual("Disconnected", status.GetProperty("state").GetString());
+            Assert.IsFalse(status.GetProperty("adapterRunning").GetBoolean());
+            Assert.AreEqual("graceful_shutdown", status.GetProperty("lastCleanup").GetString());
+            Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
+            Error(await client.CallToolAsync("list_maps", cancellationToken: token));
+            Assert.AreEqual(1, starts);
+            status = Success(await client.CallToolAsync("reconnect_maptool", cancellationToken: token));
+            bool observedSynchronization = false;
+            while (!status.GetProperty("connectionReady").GetBoolean())
+            {
+                Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
+                observedSynchronization |= status.GetProperty("state").GetString() == "Synchronizing";
+                await Task.Delay(25, token);
+                status = Success(await client.CallToolAsync("get_status", cancellationToken: token));
+            }
+            Assert.IsTrue(observedSynchronization);
+            Assert.AreEqual("campaign-2", status.GetProperty("campaign").GetProperty("id").GetString());
+            Assert.AreEqual(2, starts);
+            status = Success(await client.CallToolAsync("reconnect_maptool", cancellationToken: token));
+            while (!status.GetProperty("connectionReady").GetBoolean())
+            {
+                await Task.Delay(25, token);
+                status = Success(await client.CallToolAsync("get_status", cancellationToken: token));
+            }
+            Assert.AreEqual("campaign-3", status.GetProperty("campaign").GetProperty("id").GetString());
+            Assert.AreEqual(3, starts);
+        });
+        Assert.IsTrue(previous!.CleanupVerified);
+        var log = previous.LifecycleLog!;
+        var records = File.ReadLines(log.Path).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+        Assert.IsTrue(records.All(r => r.GetProperty("hostSessionId").GetString() == log.HostSessionId));
+        var adapters = records.Where(r => r.GetProperty("event").GetString() == "adapter_started").ToArray();
+        Assert.HasCount(3, adapters);
+        Assert.HasCount(3, adapters.Select(r => r.GetProperty("adapterInstanceId").GetString()).Distinct());
+        Assert.HasCount(3, records.Where(r => r.GetProperty("event").GetString() == "adapter_cleanup_complete"));
+        Assert.IsTrue(records.Any(r => r.GetProperty("event").GetString() == "mcp_session_disposal_completed"));
+        Assert.DoesNotContain(PrivateMarker, File.ReadAllText(log.Path));
+    }
+
+    [TestMethod]
+    public async Task IncompleteAdapterCleanupBlocksReplacement()
+    {
+        int starts = 0;
+        await RunSessionAsync(() =>
+        {
+            Interlocked.Increment(ref starts);
+            return new NativeAdapterProcess(Fixture("""
+                [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
+                while ($line = [Console]::ReadLine()) {
+                    $r = $line | ConvertFrom-Json
+                    if ($r.operation -eq 'get_observer_status') {
+                        $result = '{"connected":true,"role":"GM","state":"Connected","synchronizing":false,"passiveRuntimeReady":true,"executionReady":false,"gameDataStatus":"ready","campaign":{"id":"fixture","name":"Fixture","mapCount":0,"landingMapId":""}}' | ConvertFrom-Json
+                        [Console]::WriteLine((@{id=$r.id;success=$true;result=$result} | ConvertTo-Json -Compress -Depth 8))
+                    } else {
+                        [Console]::WriteLine('not-json')
+                        break
+                    }
+                }
+                """));
+        }, async (client, token) =>
+        {
+            await AwaitConnectedAsync(client, token);
+            Error(await client.CallToolAsync("list_maps", cancellationToken: token));
+            var status = await AwaitConnectionStateAsync(client, "Faulted", token);
+            Assert.AreEqual("incomplete_cleanup", status.GetProperty("lastCleanup").GetString());
+            Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
+            Error(await client.CallToolAsync("connect_maptool", cancellationToken: token));
+            Error(await client.CallToolAsync("reconnect_maptool", cancellationToken: token));
+            Error(await client.CallToolAsync("list_maps", cancellationToken: token));
+            Assert.AreEqual(1, starts);
+        });
+    }
+
     [TestMethod]
     public async Task DiscoversOnlyReadOnlyToolsAndRejectsInvalidArgumentsBeforeStartingAdapter()
     {
@@ -93,14 +251,14 @@ public partial class NativeMcpServerTests
         }, async (client, token) =>
         {
             var tools = await client.ListToolsAsync(cancellationToken: token);
-            CollectionAssert.AreEquivalent(new[] { "get_status", "list_maps", "get_encounter", "list_tokens", "get_token",
+            CollectionAssert.AreEquivalent(new[] { "get_status", "connect_maptool", "disconnect_maptool", "reconnect_maptool", "list_maps", "get_encounter", "list_tokens", "get_token",
                 "list_token_macros", "inspect_token_macro", "get_recent_activity", "get_recent_chat", "get_map_geometry", "get_token_footprint",
                 "get_distance", "find_tokens_in_area", "check_movement_segment", "get_vision_context", "preview_movement_path" },
                 tools.Select(tool => tool.Name).ToArray());
             foreach (var tool in tools)
             {
                 Assert.IsFalse(tool.JsonSchema.GetProperty("additionalProperties").GetBoolean());
-                Assert.IsTrue(tool.ProtocolTool.Annotations?.ReadOnlyHint == true);
+                Assert.AreEqual(tool.Name is not ("connect_maptool" or "disconnect_maptool" or "reconnect_maptool"), tool.ProtocolTool.Annotations?.ReadOnlyHint);
             }
             var forgedApproval = new Dictionary<string, object?> { ["mapId"] = "map-fixture", ["approved"] = true };
             Error(await client.CallToolAsync("get_encounter", forgedApproval, cancellationToken: token));
@@ -586,7 +744,7 @@ public partial class NativeMcpServerTests
             Assert.IsFalse(status.GetProperty("connected").GetBoolean());
             Assert.IsNotNull(adapter);
             await adapter.Completion.WaitAsync(token);
-            status = Success(await client.CallToolAsync("get_status", cancellationToken: token));
+            status = await AwaitConnectionStateAsync(client, "Disconnected", token);
             Assert.AreEqual("Disconnected", status.GetProperty("state").GetString());
             Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
             Error(await client.CallToolAsync("list_maps", cancellationToken: token));
@@ -617,7 +775,7 @@ public partial class NativeMcpServerTests
         {
             await AwaitConnectedAsync(client, token);
             Error(await client.CallToolAsync("list_maps", cancellationToken: token));
-            var status = Success(await client.CallToolAsync("get_status", cancellationToken: token));
+            var status = await AwaitConnectionStateAsync(client, "Disconnected", token);
             Assert.IsFalse(status.GetProperty("connected").GetBoolean());
             Assert.AreEqual("Disconnected", status.GetProperty("state").GetString());
             Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
@@ -631,6 +789,9 @@ public partial class NativeMcpServerTests
             Error(await client.CallToolAsync("list_token_macros", TokenArguments(), cancellationToken: token));
             Error(await client.CallToolAsync("inspect_token_macro", MacroArguments(), cancellationToken: token));
             Assert.AreEqual(1, Volatile.Read(ref starts));
+            Success(await client.CallToolAsync("reconnect_maptool", cancellationToken: token));
+            await AwaitConnectedAsync(client, token);
+            Assert.AreEqual(2, Volatile.Read(ref starts));
         });
     }
 
