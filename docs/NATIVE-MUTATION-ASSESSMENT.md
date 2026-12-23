@@ -324,10 +324,260 @@ values produce a notification. Semantic JSON equivalence cannot authorize
 different bytes. The late case injects a command after completion, without
 claiming to reproduce a timing race.
 
-The hosted datastore trial still uses a top-level script. The two proofs
+The original hosted Datastore trial uses a top-level script. The two proofs
 leave connected ordinary callback completion unverified. The 6C.3D outcome
 remains unknown and that work remains paused. Neither proof enables
-framework campaigns for production movement or initiative writes.
+framework campaigns for production movement or initiative writes. The
+[later handoff test](#synthetic-callback-and-delivery-checks) connects
+these stages while keeping their execution permissions separate.
+
+## Framework readiness for a two-round pursuit (MVP 2H.7)
+
+**Keep the framework writer closed.** The native pathfinder can plan this
+pursuit. The initiating client still needs verified registration, callback
+completion and permission for each affected object and recipient. A correct
+landing or initiative index cannot establish those effects.
+
+### Saved baseline and linked actors
+
+Bounded, read-only ZIP, XML and JSON inspection matched the private 2H.6
+save and embedded add-on with the earlier framework archive. The save's
+SHA-256 differs from the older [isolated host pin](../src/MapTool.Headless.Java/src/isolatedHost/java/CampaignPreflight.java).
+The pin was preserved. Revalidate the changed file, startup transitions,
+asset and data identities, and expected hosted state before accepting a new
+fixture. MapTool did not load the supplied save.
+
+- One add-on, a single native Boolean false `internal:needsInit` and
+  the ordinary callback declarations were present. The campaign also has
+  macro buttons and a library token. All five initiative actors use
+  `PZ2E_Character`. The saved order, first turn of round 2, absent holds,
+  positions, grid and speed inputs matched the prior replay.
+- The target has fog enabled and 88 token entries including 83 objects.
+  The count fits the existing 128-entry movement limit. The 16 MiB zone and
+  1 MiB per-token limits apply to serialized native messages. Archive and
+  XML sizes cannot establish eligibility. Measure the real representations,
+  check lossless token round trips and recheck the server's movement and fog
+  policies when authorized.
+- All five actors had empty condition and effect records. For the PC, the
+  saved action counter was zero while the three-action state was on. The
+  earlier GM-led observation saw the framework reset the counter to three
+  on receiving initiative. Verify properties and state markers separately.
+  The generic MCP has no rule that resets actions.
+- Resolving `myID` and `pcTokens` against native GUIDs showed that the
+  pursued PC points to a master on another map. The master lists a different
+  copy on a third map and omits the pursued copy. Preserve those references.
+  A later trial must account for all three tokens and their maps if that
+  state-update branch runs. The saved links alone do not prove delivery.
+
+### Static callback dependencies and native compatibility
+
+The following findings trace the matched PF2E 0.16.0 archive, its
+corresponding local source, pinned MapTool 1.18.9 and the current
+[overlay](../src/MapTool.Headless.Java/native-stage-one.patch). The
+additional framework entries examined matched the archive after line-ending
+normalization. This is source evidence of reachable paths and native
+dependencies. No framework callback was executed.
+
+- **Registration.** The archive's `events.json` declares
+  `onTokenMove`, `onInitiativeChange` and `onMouseOver`, with no
+  initiative-request veto in this add-on. Other libraries can provide vetoes
+  or additional handlers. `library/mtscript/public/onInit.mts` (lines 1–28)
+  creates a named JS context, registers MTScript aliases and evaluates JS
+  scripts. These registries are local to the executing client. Lines 40–46
+  also write shared data, update macro panels and schedule a UI callback.
+  The host's prior initialization cannot initialize the headless JVM.
+  The [lifecycle investigation](HEADLESS-RUNTIME-INVESTIGATION.md#pf2e-registration-and-effects)
+  identifies no verified registration-only entry point. Our ordinary
+  initialization rehearsal requires a present native Boolean false
+  first-init flag and its own reviewed effects and authorization.
+- **Movement.** `onTokenMove.mts` queries the initiating client's inventory
+  frame for the moved token and conditionally invokes the registered
+  `view_inventory`. The overlay's `MacroDialogFunctions` rejects
+  `isFrameVisible` in headless mode before evaluating the native predicate.
+  This is a concrete compatibility blocker even for an unopened inventory.
+  A future fix can be limited to a proven frame-visibility query in the
+  headless process. The inventory function itself (under
+  `library/public/script/Inventory/view_inventory.js`, lines 59–105)
+  reads inventory, theme data and ground items on the current map and
+  builds a `frame5` with interactive forms. With no action argument the
+  equip, pickup and drop branches do not run. Their invocation and the form
+  callbacks would need separate authority. Captured HTML containing forms
+  currently blocks readiness in
+  [NativePresentation](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativePresentation.java).
+- **Initiative.** `onInitiativeChange.mts` (lines 4–18) calls
+  `isLibraryLoaded` and the registered JS round-begin function on each
+  increasing round, including the two wraps in this pursuit. The round
+  function is empty in the matched archive. The MTScript callback also
+  optionally invokes the DateTime library to advance time. It invokes
+  `Initiative/on_turn_begin.js` for a new initiative token with
+  `PZ2E_Character` property type. The latter announces initiative,
+  calculates regeneration/fast healing, may perform a recovery roll and
+  change HP or conditions, handles stunned and slowed, sets action/reaction
+  states, expires effects, and resets remaining actions, reactions and
+  attacks. Effect expiry (`Effect/expire_effect_test.js`, lines 3–69)
+  scans all relevant current-map actors, so the writable set can exceed
+  the acting token. `Helper/states.js` (lines 3–56) can follow a PC's
+  `myID` and fan out state changes via `pcTokens` to other maps.
+  Conditional health/condition and effect helpers can synchronize linked
+  tokens including properties, names and auras through
+  `PC/update_my_tokens.js` and `PC/update_pc_token.js`.
+  `Effect/toggle_named_effect.js` can also change attack macros and
+  effect data. In particular,
+  `Health/recovery_check.js` and `Health/zero_hp.js` can reach initiative
+  edits, a native input request or removal of a dead actor.
+- **Context and native setters.** The overlay already adapts JS token
+  lookup, current-map tests, enumeration and MTScript token lookup through
+  [NativeContext](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativeContext.java).
+  [JSAPIMTScript](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/script/javascript/api/JSAPIMTScript.java#L40-L118)
+  uses the active bridge's resolver, token and native trust context.
+  Native [JSAPIToken.setProperty and setState](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/script/javascript/api/JSAPIToken.java#L199-L297)
+  change the local token first and then call
+  `ServerCommandClientImpl.updateTokenProperty(Token, ...)`.
+  The latter obtains the map from `Token.getZoneRenderer()` before
+  encoding an update. Neither this renderer lookup nor that native
+  sender has been adapted in the overlay. A callback reaching either
+  setter can therefore fail after changing the local model, before
+  dispatch. This is independent of the initialization transport failure.
+  Reuse the native
+  [explicit-map sender](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ServerCommandClientImpl.java#L235-L262),
+  [token update semantics](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/Token.java#L2707-L2732)
+  and authoritative verification in a future proof. The isolated pit
+  test's full-token publication does not prove this property-delta path.
+  Effect expiry can call `toggle_named_effect`, which reads
+  `getInitiativeToken`, `getInitiative` and `getInitiativeRound`. The
+  pinned `CurrentInitiativeFunction`, `TokenInitFunction` and
+  `InitiativeRoundFunction` retain renderer dependencies. If adapted,
+  their reads during the native commit callback must observe the old
+  initiative state, since [native Next](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java#L288-L309)
+  calls the hook before changing the list's current entry or round.
+- **Chat, visibility and deferred effects.** The turn-start announcement
+  reads add-on glossary/theme data via `Helper/addon_data.js`.
+  `Helper/get_token_visible.js` tests current-map membership and calls
+  `getVisible`. Pinned
+  [TokenVisibleFunction](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/functions/TokenVisibleFunction.java#L56-L75)
+  checks native trust, the token's visibility flag and owner-only
+  eligibility of the executing player. `AppUtil.playerOwns` grants GMs
+  ownership for this check. The framework's off-current-map branch
+  returns true without this visibility check. This cannot establish
+  per-player visibility through fog, other vision restrictions or the actual recipient's
+  ownership. If the framework's visibility predicate is false,
+  `Display/chat_display.js` returns HTML locally. When true it sends
+  player and GM messages separately unless the content is GM-only. Native
+  `JSAPIChat.broadcastTo` delegates to
+  [MapTool.addGlobalMessage](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/MapTool.java#L817-L896).
+  The overlay captures locally eligible chat presentation before the
+  native send but does not replace the native outbound chat command.
+  The pinned [server forwards](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/server/ServerMessageHandler.java#L109-L132)
+  `MESSAGE_MSG` to other clients, which perform audience filtering.
+  Error handlers in these scripts can
+  broadcast private values and return before completing mechanical work.
+  Proof must check recipients, successful return and effects independently,
+  including native errors and framework-caught failures. Condition or
+  HP changes can invoke `updateUI.mts`, which requests an all-client
+  `execLink`. `toggle_named_effect` can fetch an effect's `fileURL`
+  through the REST helper and schedule a DateTime event if that add-on
+  is loaded. These are possible effect branches, contingent
+  on the actual data. The
+  [NativeDispatch](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativeDispatch.java)
+  initialization guard does not authorize or observe arbitrary gameplay
+  dispatch. The existing ordinary-init rehearsal withholds its single
+  deferred UI request and leaves execution readiness false.
+
+The native [movement/fog path](#fog-and-context-dependencies) also remains
+a separate compatibility boundary.
+Prior desktop observation of geometrical sight or existing exposure does
+not establish the fog settings or effects of the next move. The current
+[vanilla mutation admission](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativeMutationIpc.java)
+requires an unchanged empty add-on advertisement, absence of macros and
+library tokens, and a fog-free target. Initialization success alone cannot
+enable this scope for a real framework. Direct native token/initiative DTO
+updates bypass the initiating-client callbacks.
+
+### Synthetic callback and delivery checks
+
+The [isolated launcher](../src/MapTool.Headless.Java/README.md#framework-readiness-for-a-two-round-pursuit-mvp-2h7)
+keeps callback execution and connected publication in separate JVMs.
+The socket-free ordinary `onInit` produced one native datastore update
+and withheld the deferred UI call. After producer cleanup, the supervisor
+passed the exact synthetic frame over stdin. The connected writer accepted
+only that fixture, decoded its typed value and applied it through the
+native datastore. The new notification and encoded frame matched. The
+loopback host received and imported the update, and a fresh passive client
+imported the same value after the writer left. This verifies the handoff.
+Connected callback execution still needs separate proof and authority.
+
+Two offline probes illustrate why callback completion needs its own evidence.
+
+- A [synthetic movement handler](../src/MapTool.Headless.Java/src/test/java/net/rptools/maptool/headless/NativeGameplayMovementTests.java)
+  queried `isFrameVisible` before setting a veto. Native polling returned
+  **no veto** after the query failed. The probe caught the unsupported
+  interaction and local parser error, with no movement or publication.
+- The [direct setter probe](../src/MapTool.Headless.Java/src/isolatedRehearsal/java/SyntheticTokenDeltaTests.java)
+  called the Java methods behind `JSAPIToken.setProperty` and `setState`
+  on a detached, owned token. Each changed the local token and failed in
+  `Token.getZoneRenderer()` before any send. A separate capture-only
+  client using the explicit-map overload encoded both expected deltas.
+  It had no socket or receiver. Host application, peer delivery and
+  reconciliation of a partial local change remain unverified.
+
+### Synthetic first-write diagnostics
+
+The [eight offline cases](../src/MapTool.Headless.Java/src/isolatedRehearsal/java/SyntheticFirstWriteTests.java)
+use an invented one-write library in fresh, socket-free JVMs. Only the field
+names and namespace required by the existing `Pf2eEffects` and
+`IsolatedPf2eWrites` contracts are shared with the framework. The test
+checks native value conversion, a local write, its notification, the stock
+encoder and a capture sink. It compares the following four counters in
+the order used by the historical investigation.
+
+| Synthetic case | Armed | Effect accepted | Capture returned | Write completed |
+| --- | ---: | ---: | ---: | ---: |
+| Exact expected bytes | 1 | 1 | 1 | 1 |
+| Unapproved property target | 0 | 0 | 0 | 0 |
+| Incompatible value type | 1 | 0 | 0 | 0 |
+| Equivalent object with reordered keys | 1 | 1 | 0 | 0 |
+| Changed object value | 1 | 1 | 0 | 0 |
+| Encoded value differs from the accepted notification | 1 | 1 | 0 | 0 |
+| Injected failure before encoding | 1 | 1 | 0 | 0 |
+| Injected failure after delegate entry | 1 | 1 | 0 | 0 |
+
+The capture-return column models the point at which the connected guard
+increments its wire count. No network write occurs in these cases. An
+existing JSON object rejects incompatible array text during native
+conversion, before notification. A reordered object survives conversion
+and compares equal as JSON, yet the exact frame guard rejects it after
+the local change. A changed value fails at that same guard. The delegate
+failure reached the capture sink after both exact comparisons passed.
+
+Five cases share the [6C.3D counters](HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d).
+They establish possible mechanisms only. Any future connected diagnostic
+should distinguish notification pairing, exact baseline equality, delegate
+entry, return, host receipt and import. Keep comparison of typed values
+diagnostic only. Retain exact frame checks and report bounded stage evidence
+without property contents. The historical cause and server outcome remain
+unknown.
+
+### Review boundary
+
+Use the exact target campaign, library identities, callback set, selected
+map, token types, linked tokens, conditions/effects, movement policy, fog,
+and relevant data as the inputs to the first real-framework proof. Keep
+offline and connected initialization, gameplay hook execution, chat and
+peer execution, and campaign mutation authority distinct. First verify
+callback context and completion, property-delta encoding and readback,
+allowed writes on every affected object, visibility/recipient behavior,
+and the absence or explicit handling of deferred work. Later live
+authorization must identify the disposable campaign, allowed operations,
+callback effects, recipients and observation window, with individual
+approval and authoritative checks before and after each write. Reconcile
+the host and fresh observer independently. An error, unexpected interaction
+or effect, changed baseline, or uncertain result stops further writes.
+Any recovery requires new owner authorization after authoritative
+reconciliation. No further connected PF2E initialization, compatibility
+upgrade, production callback admission or live pursuit is authorized by
+these source findings. A separately authorized upstream compatibility
+assessment remains a prerequisite for substantial runtime or overlay
+development under [the reuse policy](REUSE-ASSESSMENT.md).
 
 ## Reuse trade-off
 

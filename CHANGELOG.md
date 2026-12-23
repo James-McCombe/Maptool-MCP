@@ -1,5 +1,37 @@
 # Milestone history and validation
 
+## MVP 2H.7 framework readiness
+
+The [readiness assessment](docs/NATIVE-MUTATION-ASSESSMENT.md#framework-readiness-for-a-two-round-pursuit-mvp-2h7)
+traces the saved encounter, linked actors and framework callbacks by
+read-only archive inspection. The save matches the 2H.6 replay and differs
+from the older host pin. The pin, runtime overlay, MCP tools and production
+authorization remain unchanged.
+
+- The [isolated Callback trial](src/MapTool.Headless.Java/README.md#framework-readiness-for-a-two-round-pursuit-mvp-2h7)
+  transferred one socket-free synthetic initializer result to a separate
+  native writer. The host and fresh observer verified the change. The
+  original Datastore trial also passed. The respective host data checks
+  took 1,837 and 2,161 ms. Both runs verified process, TCP and stage cleanup.
+- Five of eight synthetic first-write cases reproduced the historical
+  counters through different mechanisms. The cause and server outcome
+  of 6C.3D remain unknown. No PF2E initialization was attempted.
+- Native movement polling returned no veto on a rejected frame query.
+  Detached token property and state setters changed local data before
+  renderer failure. The explicit-map overload encoded both expected
+  updates into an offline capture sink. These findings block reliance on
+  a veto result or local state alone for framework gameplay.
+- Release build passed with zero warnings or errors. All 485 .NET tests
+  passed with no skips. The integrated Java suite passed, including 40
+  offline gameplay checks. The isolated campaign suite passed all 34
+  synthetic Java cases and the staging and launcher checks. Each hosted
+  profile also passed 23 offline Java checks, supervisor assertions and
+  seven focused .NET tests.
+
+No personal server, real framework execution, campaign changes or GM
+validation were involved. The pursuit remains gated on compatibility
+and separate authorization.
+
 ## MVP 2H.6 two-round pursuit
 
 The [pursuit proof](docs/NATIVE-MUTATION-ASSESSMENT.md#isolated-two-round-pursuit-mvp-2h6)

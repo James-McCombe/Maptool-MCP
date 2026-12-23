@@ -77,6 +77,10 @@ The integrated Java `Test` action includes the Java cases only. A standalone
 isolated approval rows as skipped. The four vanilla rows cover preview and
 execution for movement and initiative. The isolated cases cover the full
 sequence, conflicting readback and a partial write.
+The synthetic movement frame-query case checks that the native
+`isFrameVisible` rejection blocks callback readiness even when native veto
+polling returns no veto. It also verifies the local parser error and
+unchanged model and outbound publication state.
 No server, campaign file or credentials are needed.
 
 The offline tests use native model, transport and socket-free registration
@@ -231,8 +235,10 @@ fixture behavior, and runs four vanilla MCP callback-boundary cases plus
 three C# synthetic approval cases. Seven additional socket-free cases run a
 fixed synthetic ordinary callback through the native datastore encoder.
 They check changed and identical values, a wrong target, reordered JSON,
-duplicate and late attempts and a simulated dispatch failure. Restore the
-isolated driver dependencies first.
+duplicate and late attempts and a simulated dispatch failure. Socket-free
+callback transfer checks exercise the canonical handoff and its completion
+evidence and reject malformed controls, wrong roles, altered frames and
+premature completion. Restore the isolated driver dependencies first.
 
 ```powershell
 dotnet restore .\tests\MapTool.IsolatedEncounter\MapTool.IsolatedEncounter.csproj --locked-mode
@@ -240,8 +246,10 @@ dotnet restore .\tests\MapTool.IsolatedEncounter\MapTool.IsolatedEncounter.cspro
 ```
 
 For a separately authorized synthetic host run, add `-HostValidation` and
-select `-Trial Gameplay`, `Datastore` or `Both`. This uses a fresh disposable
-synthetic host, writer and late observer. The Gameplay trial runs five native
+select `-Trial Gameplay`, `Datastore`, `Both` or `Callback`. The default
+`Both` runs Gameplay and Datastore. Callback requires its own explicit trial
+selection. Each trial uses a fresh disposable synthetic host, writer and
+late observer. The Gameplay trial runs five native
 frames across four individual synthetic approvals. A fixed handler in the
 writer's local library vetoes the first move after one property effect.
 Reset clears the path and retains the effect. The next move records the
@@ -253,8 +261,8 @@ The Datastore trial changes one synthetic JSON value. It checks native
 asynchronous notification, exact frame, dispatch, native delegate return and
 script completion as separate evidence, then compares the imported value at
 the fresh observer. This does not establish first-initialization behavior,
-independent server persistence or the outcome of 6C.3D. Neither profile
-tests the desktop initiative panel or requires personal campaign data.
+independent server persistence or the outcome of 6C.3D. None of these
+trials tests the desktop initiative panel or requires personal campaign data.
 See the [2H assessment](../../docs/NATIVE-MUTATION-ASSESSMENT.md#isolated-mcp-gameplay-and-datastore-validation)
 and [validation record](../../CHANGELOG.md#mvp-2h4-and-2h5-isolated-synthetic-validation).
 
@@ -278,6 +286,41 @@ credential. Each synthetic approval applies to one operation.
 The [pursuit assessment](../../docs/NATIVE-MUTATION-ASSESSMENT.md#isolated-two-round-pursuit-mvp-2h6)
 describes the movement policy, the separate offline replay and the limits
 of the callback tests.
+
+## Framework readiness for a two-round pursuit (MVP 2H.7)
+
+For a separately authorized Callback trial on a disposable synthetic host,
+use the pinned paths and isolated driver prerequisites above.
+
+```powershell
+.\src\MapTool.Headless.Java\Test-IsolatedGameplay.ps1 @native -HostValidation -Trial Callback
+```
+
+A socket-free ordinary callback produces one exact native datastore update
+frame. The producer exits, its TCP cleanup is checked and its isolated files
+are removed before hosting starts. The supervisor validates the canonical
+synthetic frame and passes it in memory over stdin to a separately guarded
+writer after host and writer readiness. The writer independently validates the
+frame and applies its JSON using the native default datastore API. The host
+checks exact publication and native import, and a fresh passive observer
+checks the changed data after writer departure. The connected writer has no
+library execution grant. All inputs are fixed synthetic data.
+
+The following offline command also runs eight synthetic first-write cases
+under the native rehearsal guards. They cover identical bytes, permuted
+object members, changed values, wrong native type, wrong target, notification
+mismatch, pre-delegate failure and delegate failure. The offline suite also
+checks the direct native token setter and explicit-map sender boundary under
+the same socket-free guard. This synthetic diagnostic exercises the native
+methods without real framework callbacks or network delivery.
+
+```powershell
+.\src\MapTool.Headless.Java\Test-IsolatedCampaign.ps1 @native
+```
+
+These commands use no real campaign and leave the 6C.3D connected outcome
+unknown. See the [2H.7 framework readiness assessment](../../docs/NATIVE-MUTATION-ASSESSMENT.md#framework-readiness-for-a-two-round-pursuit-mvp-2h7)
+for the callback dependencies and outstanding compatibility boundaries.
 
 ## Isolated native pathfinding proof
 
