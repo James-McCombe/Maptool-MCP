@@ -1,5 +1,39 @@
 # Milestone history and validation
 
+## MVP 2H.12-R1–R3 isolated framework validation
+
+The owner [paused regression testing](docs/MVP-2H.12-HANDOFF.md) on
+23 December 2026. The separate Gameplay profile stopped before writer
+admission. Datastore, Callback and Ordinary remain unverified in this pass.
+
+MapTool 1.18.9 remains the baseline. Production writes still require a
+vanilla session. There was no connected PF2E execution, player observation
+or new stock-host comparison. The older 6C.3D outcome remains uncertain.
+
+- Two [adaptive order proofs](docs/NATIVE-FRAMEWORK-COMPATIBILITY.md#offline-adaptive-order-proof-mvp-2h12-r1)
+  used different datastore and image dictionary bytes. Each native producer
+  supplied one target to two fresh offline consumers. Both consumers derived
+  the same profile for their target. Each process matched all 23 writes.
+  The results were `offlineQualified=true` and `eligible=false`. The runs
+  took about 249 and 252 seconds including preparation. The fixed pair also
+  matched all 23 writes in about 161 seconds. The first adaptive attempt
+  exposed an object/string overlap, now handled using the verified native
+  merge behavior.
+- The [restricted pursuit](docs/NATIVE-MUTATION-ASSESSMENT.md#restricted-synthetic-pursuit-mvp-2h12-r2-and-r3)
+  passed 36 offline Java cases, including 11 specific to the new profile.
+  Review corrected the movement callback order before fog exposure. An
+  injected callback failure left only the initial token update.
+- The generated host verified both startup imports in 2,211 ms. Startup
+  through prechecks took 3,358 ms. One persistent MCP writer completed ten
+  moves and ten Next operations with individual test grants from round 2
+  through the start of round 4. The 20 operations took 35.16 seconds
+  including supervisor checks. Minimum, average and maximum MCP times were
+  132, 177 and 338 ms for moves and 95, 135 and 234 ms for Next.
+- All 148 gameplay messages matched, including 102 token deltas, six fog
+  messages and 20 chat messages. The hosting GM received ten chat events
+  after filtering. A fresh passive observer matched the three maps and
+  datastore. Process exit, TCP closure and disposable stage cleanup passed.
+
 ## MVP 2H.10–12 Drann Quays readiness
 
 This checkpoint keeps MapTool 1.18.9. The [runtime investigation](docs/HEADLESS-RUNTIME-INVESTIGATION.md#drann-quays-pursuit-readiness)

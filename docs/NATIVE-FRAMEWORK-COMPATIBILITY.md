@@ -376,7 +376,11 @@ datastore conversion. The local develop bridge still uses `HashMap`
 JavaScript JSON member order.
 
 Static examination of the four reviewed language files found string
-leaves and no conflicting scalar values. All 24 modeled merge orders
+leaves and no conflicting scalar values. The R1 check also identified a
+single key shared by an object and a nonempty string. In
+`Helper/merge_dict.js`, `mergeDeep` 7–29 recurses when both operands are
+objects and assigns incoming strings. An existing nonempty string survives
+an incoming object, so the string wins in either order. All 24 modeled merge orders
 produced the same semantic glossary. Modeling the pinned bridge's string
 hash and map iteration, followed by compact JSON serialization, identified
 two language resource orders reproducing the saved native glossary JSON
@@ -443,11 +447,83 @@ These observations are consistent with ordering differences but do not
 identify the original traversal or prove ordering was the only difference.
 No live update was sent. The fixed profile cannot qualify this host.
 
-One future option is to test a host-derived order against an independent
-offline native producer. It would need its own compatibility review,
-bounded validation of every input, unchanged script traversal, fresh
-exact-frame proof and authority for the intended host. A fresh GM reload
+The [R1 rehearsal](#offline-adaptive-order-proof-mvp-2h12-r1) tests this
+approach against an independent offline producer. A stock session still
+requires its own exact comparison and authorization. A fresh GM reload
 can change resource order. A previously measured order cannot authorize
 the next session. Even exact equality leaves the [stock host's import
 verification limit](HEADLESS-RUNTIME-INVESTIGATION.md#drann-quays-pursuit-readiness)
 unresolved.
+
+## Isolated compatibility decision (MVP 2H.12-R1–R3)
+
+**Retain 1.18.9 for the following isolated work.** This pre-implementation
+review at `35cff77` confirmed the [pinned checkout](#comparison-boundary)
+and clean inspected sources, the [application JAR digest](../third_party/maptool/1.18.9/provenance.md)
+and the presence of 14 relevant native classes. All seven protocol schema
+hashes matched across the checkout, JAR and repository. These static checks
+do not establish source-to-binary equivalence. The review reused the fixed
+develop comparison and involved no build, execution or campaign access.
+
+**R1 — Adaptive resource order.** Reuse the [three verified resource subsets](#isolated-deterministic-resource-profile-mvp-2h10b)
+and native encoders. Bind any candidate to the supplied offline datastore
+DTO and verified library. Require a complete, unique mapping of image keys
+to PNG paths. For each four-file subset, at most 24 orders need examination.
+The JavaScript bridge's `HashMap` conversion can give several orders the
+same output. A reproducible candidate cannot identify the host's original
+traversal. Reject invalid or unmatched inputs and preserve every other slot,
+including scripts. A modeled match alone cannot qualify startup. Keep
+independent fresh-process checks of all 23 exact native frames and the
+complete settled store. Never rewrite outbound JSON to match a target.
+
+**R2 — Restricted authorization tests.** Keep startup and individual gameplay
+grants separate. Bind them to the acting client, campaign generation,
+framework identity and reviewed effects. Require terminal registration and
+independent import evidence before gameplay. Pinned
+`server/ServerMessageHandler.java` 109–132
+relays data and chat. `client/ClientMessageHandler.java` 451–458 imports
+without replying. `server/ServerHandshake.java` 321–330 exports values
+without import history. Distinguishing every equal-value replacement from a
+skipped write requires a witness at the importer. Keep synthetic evidence
+isolated from production grants.
+
+**R3 — Generated synthetic MCP integration.** Extend the [linked fixture](NATIVE-MUTATION-ASSESSMENT.md#linked-synthetic-registration-and-writes-mvp-2h10)
+to retain registration through callbacks, movement, fog and initiative on
+one persistent client. Map writes queue on the EDT while `GetZone` can
+overtake them (server handler 280–286, 331–345, 396–405, 607–625, 811–815).
+Check ordered effects and complete receiver-specific map projections,
+including global exposure, addressed history and unrelated entries
+(`model/Zone.java` 2327–2337). Sequential reads cannot certify an atomic
+multi-map change. Check chat envelopes and audience separately from
+delivery or display. Stop on partial, stale or uncertain evidence.
+
+**Cost.** Adapting these fixtures is moderate work. A small sorting
+backport cannot reproduce arbitrary existing host orders. A matched
+[develop upgrade](NATIVE-MUTATION-ASSESSMENT.md#build-and-protocol) requires
+substantial wire, overlay and lifecycle revalidation. Its server-owned store
+still cannot attest desktop imports. Independent serializers or fog engines
+would add parity work. No upstream code, dependency or production overlay
+change is needed for this decision.
+
+### Offline adaptive order proof (MVP 2H.12-R1)
+
+The [launcher](../src/MapTool.Headless.Java/Invoke-PursuitFrameEligibility.ps1)
+uses a fresh native producer with its original resource enumeration. It
+passes the same bounded, digest-checked datastore packet privately to two
+fresh JVMs. Neither consumer receives the producer's resource order.
+Each [derives a candidate](../src/MapTool.Headless.Java/src/isolatedRehearsal/java/Pf2eAdaptiveResourceOrder.java)
+from the target image dictionary and the pinned archive. Both four-file
+searches use the native JavaScript bridge and datastore conversion to
+select the first exact candidate. Only the three reviewed subsets can move.
+
+Each consumer imports the target, runs the ordinary initializer and must
+preserve the complete settled store. Qualification requires a different PNG
+order from the fixed profile, two matching derived profiles, registration
+and all 23 exact native writes in each process, including both enabled-source
+writes. The profile fingerprint binds the archive, path membership, subset
+orders and target digest. The observed and derived fingerprints can differ
+because multiple orders can produce identical native values.
+
+The [offline report](../src/MapTool.Headless.Java/PursuitFrameEligibility.ps1)
+keeps `eligible=false` even when `offlineQualified=true`. No historical
+stock snapshot is replayed. No desktop import is inferred from this result.

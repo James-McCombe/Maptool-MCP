@@ -471,6 +471,18 @@ cannot distinguish repeated equal-value imports from an unchanged baseline.
 The ordinary connected adapter grants neither initialization nor gameplay
 on a framework campaign.
 
+The [adaptive order check](NATIVE-FRAMEWORK-COMPATIBILITY.md#isolated-compatibility-decision-mvp-2h12-r1r3)
+hands the same private native datastore snapshot to two fresh offline
+consumers. Each derives and tests its own candidate order. The result can
+set `offlineQualified` only. It cannot satisfy the connected startup gate.
+
+In the [restricted synthetic pursuit](NATIVE-MUTATION-ASSESSMENT.md#restricted-synthetic-pursuit-mvp-2h12-r2-and-r3),
+the test driver compares each proposal with the generated host's independent
+expectations before granting one operation. This covers the linked tokens,
+fog history key and chat audiences alongside the move or turn. The host
+checks the effects before the next grant. This authority exists only in the
+isolated test build. The production writer still requires a vanilla session.
+
 ## Human authority and incremental development
 
 - Preserve human GM authority to inspect, interrupt, correct and override AI

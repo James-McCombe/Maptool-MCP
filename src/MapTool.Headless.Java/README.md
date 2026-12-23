@@ -855,7 +855,13 @@ and requires both pursuit switches.
 
 The first command compares 23 native writes across fresh processes using
 the [staged resource order](../../docs/NATIVE-FRAMEWORK-COMPATIBILITY.md#isolated-deterministic-resource-profile-mvp-2h10b).
-Adding `-NativeResourceOrder` is diagnostic only. A separately authorized
+Adding `-AdaptiveResourceOrder` runs a producer with native resource ordering
+and hands its settled datastore privately to two fresh offline processes.
+Each derives a candidate order and checks the native writes against that
+same target. Inspect `offlineQualified` in the returned JSON. An exit code
+of zero also allows a completed comparison with mismatches. The adaptive
+result always has `eligible=false`. `-NativeResourceOrder` remains
+diagnostic only. A separately authorized
 `Invoke-IsolatedPf2eOrdinary.ps1 @native -PursuitProfile` invocation runs a
 new proof internally and checks the new host and writer before granting
 one isolated ordinary initialization. No saved report grants execution.
@@ -865,8 +871,12 @@ authorization and the later single-attempt authorization cannot be reused.
 `Test-IsolatedCampaign.ps1` includes the five synthetic evidence suites.
 The separate [linked multi-map trial](../../docs/NATIVE-MUTATION-ASSESSMENT.md#linked-synthetic-registration-and-writes-mvp-2h10)
 uses generated data. `Test-IsolatedEncounter.ps1 @native -Linked` runs
-offline checks. Add `-HostValidation` for the authorized synthetic
-loopback trial.
+offline checks. `Test-IsolatedEncounter.ps1 @native -Restricted` runs the
+restricted synthetic schedule offline. Add `-HostValidation` only with
+explicit authorization for the generated synthetic loopback host trial.
+Production, personal campaigns and connected PF2E play remain outside this trial.
+See the [isolated compatibility decision](../../docs/NATIVE-FRAMEWORK-COMPATIBILITY.md#isolated-compatibility-decision-mvp-2h12-r1r3)
+and the [restricted synthetic pursuit](../../docs/NATIVE-MUTATION-ASSESSMENT.md#restricted-synthetic-pursuit-mvp-2h12-r2-and-r3).
 
 ## Connected PF2E ordinary initialization (6C.3D)
 

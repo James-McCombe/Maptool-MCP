@@ -755,6 +755,34 @@ Next took 274 ms. Both trials verified process exit and TCP closure.
 Automatic approvals remain confined to generated fixtures. For the actual
 PF2E archive, see the separate [resource order assessment](NATIVE-FRAMEWORK-COMPATIBILITY.md#resource-enumeration-and-exact-ordinary-frames).
 
+## Restricted synthetic pursuit (MVP 2H.12-R2 and R3)
+
+The [test launcher](../src/MapTool.Headless.Java/README.md#isolated-pursuit-rehearsal-mvp-2h)
+selects a generated library and three generated maps. The driver binds the
+host's expected effects before initialization. Two ordered datastore imports
+and retained registration must be confirmed before the first gameplay grant.
+The driver previews and separately approves each move and Next on the same
+MCP connection. C# checks the actor, typed effects, fog identity and chat
+recipients against the host schedule. The Java writer rechecks the three
+maps, approved target and native route before dispatch.
+
+Over two rounds `RestrictedFixture` expects 148 gameplay messages. Ten
+moves publish full tokens with path history. On each PC move the movement
+callback must succeed before the three fog commands. The ten advances
+include 48 state writes and 30 counter writes on the encounter map, 12
+state writes on the master and 12 on the linked copy. The decoy receives
+none. Each advance also sends NOTGM then GM chat and one initiative
+update. Equal assignments count even when the final map digest stays equal.
+
+`RestrictedHostEvidence` and `RestrictedEncounterEvidence.ps1` compare
+ordered receipts, hosting-GM presentation and receiver-specific state.
+The detached fog expectation is specific to the generated one-cell,
+unobstructed daylight case. The writer uses native `ZoneView`. The fresh
+observer checks settled state after the writer leaves. This supplies no
+player display evidence. An unexpected prefix stops further publication.
+Neither this test nor [offline resource-order qualification](NATIVE-FRAMEWORK-COMPATIBILITY.md#isolated-compatibility-decision-mvp-2h12-r1r3)
+opens a production framework writer.
+
 ## Reuse trade-off
 
 Adapting pinned primitives is moderate work and avoids another protocol stack or pathfinder. A client-only backport cannot change server ordering. A matched upgrade is substantially larger and leaves callbacks coupled to the UI. Upstream `ServerMessageHandlerModelThreadTest` covers map and label events. `InitiativeListTest` covers current-entry handling during edits. Reuse these patterns and add direct write/read cases. A dedicated server still needs independent verification because `InitiativeList.getZone()` can consult the global client campaign. Verify licensing and provenance before adapting external material.
