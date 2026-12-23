@@ -1,5 +1,50 @@
 # Milestone history and validation
 
+## MVP 2H.9 combined synthetic initialization and pursuit
+
+The [combined trial](docs/NATIVE-MUTATION-ASSESSMENT.md#combined-synthetic-initialization-and-pursuit-mvp-2h9)
+used one persistent MCP writer for ordinary initialization and two rounds
+of gameplay on MapTool 1.18.9. The supervisor released gameplay only after
+the writer completed initialization and the host verified the one expected
+datastore import. A premature Next and a denied move left gameplay unchanged.
+A fresh preview confirmed the baseline before the first approved move.
+
+- All 20 individually approved actions passed. The registered JavaScript
+  function returned 30 ordered gameplay receipts. The host verified 31
+  writes in total, covering initialization, ten moves, ten callback updates
+  and ten initiative advances. After the writer left, a fresh passive observer
+  confirmed the final round 4 map and datastore with zero writes.
+- Initialization through host verification took 2,156 ms in the first
+  trial. Confirmation and gameplay prechecks brought the total to 3,291 ms.
+  The 20 approved operations took 32.34 seconds including host checks.
+  Individual MCP driver timings ranged from 56 to 309 ms (median 101 ms).
+- A repeat on the same builds as the Framework regression confirmed
+  initialization in 2,088 ms and finished prechecks at 3,168 ms. The
+  combined pursuit took 31.96 seconds (driver median 85 ms). The earlier
+  Framework profile took 36.06 seconds (driver median 260 ms). Most of
+  the measured difference was in Next. The two profiles use different
+  handlers, so these samples do not establish a general speedup. Both
+  combined trials verified process exit, TCP closure and run file removal.
+- All eight socket-free combined cases passed, including lost registration
+  and failed datastore and token update sends. The offline combined profile
+  passed all 18 Java cases and the supervisor checks. The integrated Java
+  suite passed, including the 47 offline gameplay cases. The staging suite
+  passed 34 synthetic cases and launcher checks.
+- The Release build reported zero warnings and errors. All 485 .NET tests
+  passed with zero skips, including all seven IPC cases. The separate
+  gameplay regression passed 28 Java cases and the seven focused IPC checks.
+- The existing Ordinary, Gameplay, Datastore and Callback trials passed.
+  The standalone vanilla trial verified one advance and one move. The
+  default, Chase and Framework encounters each verified ten advances
+  and ten moves. Framework also verified the ten expected callback
+  updates. All eight earlier profiles passed fresh passive verification,
+  process and TCP closure checks and temporary stage cleanup.
+
+The fixtures use generated data and isolated test permissions. Production
+approvals and the pinned runtime overlay are unchanged. No actual PF2E
+framework or personal campaign was used. The 6C.3D outcome remains
+uncertain and the trial stays paused.
+
 ## MVP 2H.8 synthetic framework compatibility
 
 The [source assessment](docs/NATIVE-FRAMEWORK-COMPATIBILITY.md) retained
@@ -32,8 +77,9 @@ used separate generated fixtures.
   Datastore and Callback verified their respective writes. Chase and the
   default vanilla encounter each verified all 20 operations.
 
-Actual PF2E initialization remains paused at 6C.3D. Automatic fog exposure,
-linked actors and combined initialization and gameplay remain unverified.
+At the 2H.8 checkpoint, automatic fog exposure, linked actors and combined
+initialization and gameplay remained unverified. The [2H.9 trial](#mvp-2h9-combined-synthetic-initialization-and-pursuit)
+subsequently covered the combination with a generated add-on only.
 No real framework, campaign file, personal server or GM session was used.
 
 ## MVP 2H.7 framework readiness

@@ -441,9 +441,18 @@ fixture-specific permissions, independent host observations and fresh join
 checks. Its test approval mechanism is outside the production console's
 interactive authorization path.
 
-The [synthetic framework trials](NATIVE-MUTATION-ASSESSMENT.md#synthetic-framework-compatibility-mvp-2h8)
-use separate clients for ordinary initialization and for gameplay. The
-shared native overlay supplies selected-map initiative reads and a closed
+The [2H.8 fixtures](NATIVE-MUTATION-ASSESSMENT.md#synthetic-framework-compatibility-mvp-2h8)
+isolate ordinary initialization and gameplay in separate clients. The
+[combined fixture](NATIVE-MUTATION-ASSESSMENT.md#combined-synthetic-initialization-and-pursuit-mvp-2h9)
+uses one writer for both. It retires the one-time initialization grant
+while retaining the exact registered library and its JavaScript state.
+The supervisor requires independent host confirmation of the datastore
+write before enabling individual gameplay requests. An authoritative map
+refresh must preserve that registration. Loss of registration or a change
+of campaign invalidates the writer. These controls exist only in the isolated
+build. The production adapter keeps its empty add-on requirement for mutations.
+
+The shared native overlay supplies selected-map initiative reads and a closed
 frame query. Headless JavaScript string property and Boolean state changes require a
 single-use grant bound to the exact client, campaign generation, map, token,
 typed value and model thread. Only isolated fixtures issue these grants.

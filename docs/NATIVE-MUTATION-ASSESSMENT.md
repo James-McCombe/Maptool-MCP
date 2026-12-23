@@ -645,15 +645,87 @@ A fresh read-only client verifies the final map at the first entry of round
 4. There is no independent intermediate host snapshot between the two
 messages in a Next. Connected partial delivery remains unproven.
 
-### Remaining gates
+### Remaining gates at the 2H.8 boundary
 
-Connecting these two proofs requires a reviewed lifecycle and effect list
-for the same client. Before any real-framework trial, requalify the changed
+Connecting these two proofs required a reviewed lifecycle and effect list
+for the same client, the subject of [2H.9](#combined-synthetic-initialization-and-pursuit-mvp-2h9).
+Before any real-framework trial, requalify the changed
 snapshot and account for linked actors, multi-object updates, actual fog
 policy, callback order, recipients, deferred work and failure recovery.
 The historical [6C.3D outcome](HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d)
 remains uncertain. These trials confer no authority to retry it, execute a
 real framework, automate production approval or mutate a campaign.
+
+## Combined synthetic initialization and pursuit (MVP 2H.9)
+
+The [combined profile](../src/MapTool.Headless.Java/README.md#combined-synthetic-initialization-and-pursuit-mvp-2h9)
+runs ordinary initialization and the pursuit on a single persistent writer
+connection. It reuses the pinned MapTool 1.18.9 asset preparation,
+registration, native MTScript and JavaScript dispatch, movement and
+initiative transitions, and the 2H.8 transport and effect restrictions.
+The host advertises one generated [add-on archive](../src/MapTool.Headless.Java/src/isolatedMutation/common/CombinedFixture.java)
+with first initialization explicitly disabled. The writer receives the bytes locally.
+The initializer registers a JavaScript closure, calls it once from MTScript
+and writes one fixed datastore property. Subsequent native movement,
+initiative request and initiative change events call that same closure
+through MTScript. The closure counts calls and checks phase and round in
+order. The writer verifies each receipt against the expected phase, actor,
+round and counter. The commit path uses the native JavaScript token API
+to apply one string property or Boolean state change to the incoming actor.
+
+[CombinedInitialization](../src/MapTool.Headless.Java/src/isolatedMutation/client/CombinedInitialization.java)
+scopes admission to the exact archive, isolated GM writer, campaign object
+and generation, roster, selected map and authoritative baseline. The staged
+[execution patch](../src/MapTool.Headless.Java/src/isolatedMutation/client/ordinary-execution.patch)
+retires the single initialization authorization after local completion
+while retaining the registered library. The
+[transport](../src/MapTool.Headless.Java/src/isolatedMutation/client/IsolatedFrameworkPursuitTransport.java)
+requires separate confirmation of server import before enabling gameplay.
+[Callback admission](../src/MapTool.Headless.Java/src/isolatedMutation/client/FrameworkPursuitCallbacks.java)
+rechecks library identity, event targets and handler bodies after map reads.
+The execution patch and
+[adapter patch](../src/MapTool.Headless.Java/src/isolatedMutation/client/combined-adapter.patch)
+introduce conditional authority only in the staged isolated builds.
+The production vanilla-only guards and general execution lock remain in
+force. No upstream dependency or source revision changes.
+
+The [MCP driver](../tests/MapTool.IsolatedEncounter/Program.cs) has two
+isolated startup gates for the host-armed data write and independent host
+confirmation of import. It then uses the established per-operation approval
+path in [PursuitFixture](../tests/MapTool.IsolatedEncounter/PursuitFixture.cs).
+The prechecks include a rejected early Next and a denied move followed by
+an authoritative preview with no gameplay effects or callback advances.
+The [host](../src/MapTool.Headless.Java/src/isolatedMutation/host/IsolatedHost.java)
+expects one data message followed by ten pairs of moves and initiative
+advances. Each advance sends the incoming actor update before the initiative
+list. The host checks receipt and datastore import, then compares its server
+and desktop models after each operation. It verifies the datastore and
+unrelated campaign state remain unchanged throughout the pursuit. The writer
+checks the registered function's response at each callback and reads its
+native datastore again before shutdown. After the writer departs, a
+[fresh passive observer](../src/MapTool.Headless.Java/src/isolatedMutation/client/IsolatedEncounterClient.java)
+checks the final round 4 map and datastore without writing or executing the library.
+
+The [socket-free cases](../src/MapTool.Headless.Java/src/isolatedMutation/client/IsolatedCombinedTests.java)
+check that gameplay remains unavailable before confirmation. They cover
+duplicate initialization attempts, stale campaign generation, lost
+registration, repeated data messages and injected transport failures.
+If sending the startup write fails after dispatch begins, initialization
+remains uncertain and gameplay stays blocked. If the local token setter
+runs and sending its update fails, the writer stops without sending the
+initiative list. The token update remains uncertain. The confirmed startup
+write and earlier verified move retain their separate results. These tests
+provide no atomic rollback guarantee. Partial delivery on a real connection
+remains untested.
+
+This exercise uses an invented fixed library, five generated actors and
+a fog-free map. Real PF2E initialization, first initialization, remote asset
+download, deferred UI work, linked actors, multi-object updates, recipients
+and real-framework movement exposure remain separate gates. Any extension
+requires reviewed lifecycle, effects, authority and recovery evidence for
+the intended framework and snapshot. The historical 6C.3D uncertain outcome
+and pause remain in effect, with the existing authorization boundaries and
+upstream assessment prerequisites for further substantial runtime work.
 
 ## Reuse trade-off
 

@@ -354,6 +354,31 @@ Both profiles use fixed inputs and test-only permissions. See the
 [proof boundaries](../../docs/NATIVE-MUTATION-ASSESSMENT.md#synthetic-framework-compatibility-mvp-2h8)
 before interpreting the results. Connected PF2E initialization remains paused.
 
+## Combined synthetic initialization and pursuit (MVP 2H.9)
+
+The combined profile is a separate opt-in trial. It joins synthetic add-on
+initialization and framework pursuit in one isolated run. It is mutually
+exclusive with `-Chase` and `-Framework`, and does not replace the separate
+2H.8 trials above.
+
+```powershell
+.\src\MapTool.Headless.Java\Test-IsolatedEncounter.ps1 @native -Combined
+.\src\MapTool.Headless.Java\Test-IsolatedEncounter.ps1 @native -HostValidation -Combined
+```
+
+Use the pinned Java 21, MapTool 1.18.9 JAR and upstream source prerequisites
+above, with the restored isolated driver dependencies. The launcher prepares
+the generated synthetic add-on locally. Startup registers a JavaScript
+closure. MTScript invokes that closure and makes one separate ordinary
+initialization data write. The host verifies the imported write, separately
+from the client's registration state. One MCP writer then performs 20
+individual actions, with a grant for each action and no reconnect. After that
+writer departs, a fresh separate passive observer joins to inspect the state.
+
+This profile uses only generated disposable synthetic data, with no player,
+real PF2E campaign, 6C.3D trial, campaign files or external access. See the
+[combined trial boundaries](../../docs/NATIVE-MUTATION-ASSESSMENT.md#combined-synthetic-initialization-and-pursuit-mvp-2h9).
+
 ## Isolated native pathfinding proof
 
 The isolated pathfinding test launcher requires the pinned standalone

@@ -10,7 +10,10 @@ and applies the [approved architecture](ARCHITECTURE.md#native-client-functional
 Connected PF2E initialization is paused at [6C.3D](#connected-pf2e-ordinary-initialization-6c3d).
 The [2H.8 synthetic trials](NATIVE-MUTATION-ASSESSMENT.md#synthetic-framework-compatibility-mvp-2h8)
 exercise a generated initializer and a separate local gameplay library.
-They leave the earlier PF2E outcome unresolved.
+The [2H.9 combined trial](NATIVE-MUTATION-ASSESSMENT.md#combined-synthetic-initialization-and-pursuit-mvp-2h9)
+uses the registered function from one generated initializer for movement
+and initiative callbacks on the same writer. This evidence is confined to
+the synthetic fixture. The earlier PF2E outcome remains unresolved.
 The ordinary adapter remains passive and has no general initialization
 or macro execution IPC. The [accepted read-only MCP checkpoint](../BACKLOG.md#current-checkpoint)
 uses the persistent C#/Java architecture independently of this investigation.

@@ -33,10 +33,11 @@ passed. [Connected ordinary initialization](docs/HEADLESS-RUNTIME-INVESTIGATION.
 stopped on the first outbound update. The outcome is uncertain and fresh
 passive verification remains outstanding. The approved attempt is spent.
 
-Two [isolated synthetic trials](docs/NATIVE-MUTATION-ASSESSMENT.md#synthetic-framework-compatibility-mvp-2h8)
-verified an ordinary initializer's datastore write and a two-round MCP
-pursuit with local movement and initiative callbacks. Production mutations
-remain limited to explicitly authorized vanilla sessions.
+The [isolated test profiles](src/MapTool.Headless.Java/README.md#combined-synthetic-initialization-and-pursuit-mvp-2h9)
+can exercise ordinary add-on initialization and two rounds of movement and
+initiative on one persistent MCP writer. These trials use generated data
+and test-only permissions. Production mutations remain limited to explicitly
+authorized vanilla sessions.
 
 | Mode | Established capabilities |
 | --- | --- |
