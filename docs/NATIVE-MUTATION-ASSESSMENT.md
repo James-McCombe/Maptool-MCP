@@ -1,14 +1,18 @@
 # Native movement and initiative assessment (MVP 2A)
 
-## Decision for owner review
+## Original MVP 2A decision
 
 Keep MapTool 1.18.9 and one persistent Java GM client managed by the C# MCP application. Start with an offline authorization and verification proof, then one initiative advance in a known vanilla fixture. Keep the 16-tool observer read-only by default. Neither version provides a complete headless replacement for desktop movement and framework callbacks.
+
+The [MVP 2F readiness checkpoint](../CHANGELOG.md#mvp-2f-persistent-vanilla-encounter-readiness)
+records the subsequent isolated MCP trials. The [framework assessment](#framework-compatibility-research-mvp-2g)
+below covers the remaining callback and fog risks. Live owner validation is pending.
 
 ## Evidence
 
 Local main was `16920c1`. The [1.18.9 checkout](https://github.com/RPTools/maptool/tree/0016acbddd8958a588caa0c8faaee862420251e9) and application JAR SHA-256 matched the [pathfinding assessment](NATIVE-PATHFINDING.md#reuse-decision). The [fixed develop snapshot](https://github.com/RPTools/maptool/tree/4b9450efb946528609d43d5d239c302e99178159) came from the GitHub source archive with a matching revision comment. Java references below are relative to `net/rptools/maptool`.
 
-This isolated comparison used static inspection, schema compilation and patch checks. The earlier cross-compilation results are historical. No application build, runtime test, desktop access or campaign interaction was performed. The earlier Drann Quays round used desktop controls with read-only MCP observation. Headless writes remain unverified.
+This isolated comparison used static inspection, schema compilation and patch checks. The earlier cross-compilation results are historical. No application build, runtime test, desktop access or campaign interaction was performed. The earlier Drann Quays round used desktop controls with read-only MCP observation. At this 2A checkpoint, headless writes remained unverified.
 
 ### Build and protocol
 
@@ -58,8 +62,9 @@ Reuse [native A*](NATIVE-PATHFINDING.md#persistent-gm-observer) and prove lossle
 
 1. **2B, offline safeguards.** Reuse the [legacy verification contract](PROTOCOL.md#mutation-verification-cancellation-and-uncertain-outcomes) and [Java reconciliation](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativeEvents.java). Bind trusted human approval outside agent arguments to one GM session, campaign generation, map, exact operation, target, expected state, proposed change and expiry. Reject replay. Refresh before proposing and after approval, revalidate permissions and inputs, then permit one send. Serialize refreshes without blocking model events. Repeat only bounded reads if the old baseline persists. Stop on unexpected changes or ambiguity. Preserve verified results across cancellation. Track possible transmission independently of the caller's request lifetime. Report cursor resets explicitly when map replacement clears activity.
 2. **2C and 2D, separate synthetic proofs.** Exercise Next before movement. Reuse [initiative edge cases](../tests/MapTool.Protocol.Tests/InitiativeAdvancementTests.cs), scripted native transport and MCP fixtures. Cover empty and single lists, negative initialization, duplicate entries, holds, stale requests, cancellation, delayed application, unsolicited replacements, disconnect and heartbeat continuity. Test policy changes during approval and reject stale or unknown policy. Keep Next independent of movement. Return compact outcomes with details on demand.
-3. **2E and 2F, separate approvals.** Use the disposable vanilla host first. Compare the sender's result with the host and a fresh join, including movement history. Then seek authorization for exact live operations with GM observation. No automated restoration. Check both GM and player at major releases.
-4. **2G and 2H, separate framework decision.** Deny unknown or hook-dependent cases until veto, fog, completion and other effects can be demonstrated. Keep [6C.3D](HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d) paused. Require separate authorization for a PF2E round.
+3. **2E and 2F.1–8, vanilla readiness.** Use the disposable vanilla host first. Compare the sender's result with the host and a fresh join, including movement history. Establish default read-only operation, explicit vanilla single-writer opt-in, trusted approval for each exact change and bounded mutation verification.
+4. **2F.9, separate live authorization.** Seek approval for exact operations on an identified live campaign with GM observation. Check both GM and player at major releases. Do not restore automatically.
+5. **2G, read-only framework research.** Investigate hooks, vetoes, fog, callback completion and other effects against pinned source and existing evidence. Keep [6C.3D](HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d) paused. Hook-dependent operations remain ineligible pending separate execution and verification approval in 2H.
 
 ## MVP 2E: synthetic-only validation
 
@@ -80,6 +85,98 @@ refresh cannot conceal missing history. This [single-writer result](../CHANGELOG
 does not establish atomicity, desktop callback behavior or framework safety.
 See the [launcher instructions](../src/MapTool.Headless.Java/README.md#isolated-synthetic-native-mutation-validation-mvp-2e)
 for the separate hosting authorization.
+
+## Framework compatibility research (MVP 2G)
+
+This assessment inspected the pinned 1.18.9 source and existing project
+evidence. No code changes, framework archives, campaign data, builds,
+runtime tests or macro invocations were involved.
+
+### Initiative hooks and movement vetoes
+
+- [InitiativeList.nextInitiative](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java#L288-L309)
+  computes the new round and index, polls `onInitiativeChangeRequest` and
+  invokes `onInitiativeChange` before changing either value. The veto path
+  calls every eligible handler even when an earlier one denies the change.
+  The event arguments include old and new round, index, initiative value,
+  holding status, token ID and direction. Finishing the unit of work can
+  send an unchanged list even after a veto. See [the callback methods](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java#L652-L784)
+  and [unit of work handling](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/InitiativeList.java#L394-L429).
+- [ZoneRenderer.commitMoveSelectionSet](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/renderer/ZoneRenderer.java#L369-L495)
+  derives the token path, updates movement history and anchor, then sends
+  `putToken` before polling `onTokenMove` for each visible token on an eligible
+  layer. For multiple eligible tokens it separately polls `onMultipleTokensMove`.
+  [TokenMoveFunctions](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/functions/TokenMoveFunctions.java#L427-L470)
+  invokes only the first legacy handler, supplying the path JSON, token context,
+  `tokens.moveCount` and `tokens.denyMove`. The [multi-token hook](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/functions/TokenMoveFunctions.java#L542-L585)
+  supplies token IDs. The selected handler order is unspecified.
+  [denyMovement](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/renderer/ZoneRenderer.java#L503-L526)
+  relocates the token to its first path point, writes the position twice,
+  clears the path and submits another full update. A veto can therefore
+  produce observable movement and a subsequent restoration, with arbitrary
+  callback effects still present.
+- [EventMacroUtil](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/util/EventMacroUtil.java#L87-L123)
+  initializes the veto variable to zero and checks a `BigDecimal` value
+  converted to integer one. Its [event dispatch](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/util/EventMacroUtil.java#L163-L218)
+  returns the resolver after catching abort, assertion, parser and library
+  retrieval failures. Native execution can proceed after errors. A compatible
+  headless operation would need explicit failure and completion evidence in
+  addition to the veto result. Direct DTO assimilation in
+  [ClientMessageHandler](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ClientMessageHandler.java#L253-L267)
+  and [PutToken handling](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ClientMessageHandler.java#L949-L958)
+  does not invoke these initiating-client hooks.
+
+### Fog and context dependencies
+
+[PointerTool.TokenDragOp](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/tool/PointerTool.java#L1743-L1753)
+can expose fog at a waypoint before movement commit and exposes fog again
+after commit. [Its exposure method](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/tool/PointerTool.java#L1864-L1909)
+depends on native ownership, selection, GM role and policy. [FogUtil](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/FogUtil.java#L188-L275)
+uses the renderer's `PlayerView`, native visibility calculation and sight
+checks. [exposeLastPath](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/ui/zone/FogUtil.java#L357-L445)
+unions visible areas along the path and sends separate fog and exposed-area
+history updates. A token position rollback cannot establish that fog or
+other effects were reversed.
+
+The [initiative script entry point](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/functions/MiscInitiativeFunction.java#L69-L83)
+and [movement distance functions](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/client/functions/TokenMoveFunctions.java#L473-L519)
+still depend on the current renderer. Native library event targets combine
+add-ons and library tokens asynchronously through a `HashSet` in
+[LibraryManager.getLegacyEventTargets](https://github.com/RPTools/maptool/blob/0016acbddd8958a588caa0c8faaee862420251e9/src/main/java/net/rptools/maptool/model/library/LibraryManager.java#L369-L384).
+The [upstream assessment](REUSE-UPSTREAM.md) records a change in namespace
+comparison. Duplicate dispatch and handler ordering require dedicated
+synthetic coverage. Passive discovery cannot prove that a working, fully
+initialized framework has no matching handlers.
+
+### Verification boundary and possible next steps
+
+[6C.3C](HEADLESS-RUNTIME-INVESTIGATION.md#offline-pf2e-ordinary-initialization-6c3c)
+verified offline initialization writes and withheld a deferred UI request.
+[6C.3D](HEADLESS-RUNTIME-INVESTIGATION.md#connected-pf2e-ordinary-initialization-6c3d)
+reported one armed and one accepted write, zero wire writes, zero completed
+writes and a stale state. The host reported a departure failure and no fresh
+observer ran. The cause and authoritative outcome remain unknown. Those
+results establish neither connected framework readiness nor reliable
+completion of movement or initiative hooks.
+
+Subject to separate authorization, the smallest follow-up would be an offline
+synthetic initiative event fixture. Reuse native event argument construction,
+the existing [NativeContext](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativeContext.java),
+[NativeExecution](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativeExecution.java)
+callback observation and [NativeDispatch](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativeDispatch.java)
+tracking where their controlled initialization scope can be safely adapted.
+Check no handler, multiple veto handlers including handlers after a denial,
+correct old and new arguments and client map context, aborts and parser
+failures, deferred calls, and locally observed effects. Require completion
+evidence and explicit authorization for any permitted callback effects.
+
+Later isolated tests would compare the authoritative host and fresh observer,
+including initiative state, affected token state, datastore changes and
+execution requests. Movement and fog need separate synthetic validation of
+the exact ordered effects, veto recovery, ownership and historical exposure.
+Matching initiative or token DTOs alone cannot establish framework completion.
+No live experiment, framework support or change to the existing execution
+authorization boundary is authorized by these findings.
 
 ## Reuse trade-off
 
