@@ -14,10 +14,10 @@ import java.util.List;
 public final class PursuitResourceOrder {
     private static final String NAMESPACE = "ca.pz2e";
     private static final String ASSET_MD5 = "c6708ef88cbd167a4f45a29d880d75b4";
-    private static final String ALL_PATHS_SHA256 = "db73ebdd5abe3599323533bc8a6b6209c768548a006d21720420fbbac477ee4b";
-    private static final String PNG_PATHS_SHA256 = "d1daa9c49c88950b705a70a7b86cc966010a13ce666eb9cc77ba182b3bd8f418";
-    private static final String LANGUAGE_PATHS_SHA256 = "3a7d7652e93ebf23ab2b22b2443e689ace13ebfdc8e0a649a7b6a202c6db23e9";
-    private static final String THEME_PATHS_SHA256 = "0f530fa6db5f2b7339dcd9dc8d699c6626b1f37207574e5cac95ec87678fa7e2";
+    static final String ALL_PATHS_SHA256 = "db73ebdd5abe3599323533bc8a6b6209c768548a006d21720420fbbac477ee4b";
+    static final String PNG_PATHS_SHA256 = "d1daa9c49c88950b705a70a7b86cc966010a13ce666eb9cc77ba182b3bd8f418";
+    static final String LANGUAGE_PATHS_SHA256 = "3a7d7652e93ebf23ab2b22b2443e689ace13ebfdc8e0a649a7b6a202c6db23e9";
+    static final String THEME_PATHS_SHA256 = "0f530fa6db5f2b7339dcd9dc8d699c6626b1f37207574e5cac95ec87678fa7e2";
 
     // Reviewed saved image_dict member order as indexes into the sorted pinned PNG path set.
     // The language order likewise reproduces the reviewed saved glossary in the static model.
@@ -27,10 +27,45 @@ public final class PursuitResourceOrder {
     private static final int[] LANGUAGE_ORDER = {2,1,0,3};
     private static final int[] THEME_ORDER = {0,1,2,3};
     private static Boolean observedStable;
+    private static boolean adaptiveTarget;
+    private static Order adaptiveDerived;
+    private static Order observedAdaptive;
+
+    record Order(List<Integer> png, List<Integer> languages, List<Integer> themes) {
+        Order {
+            png = checkedOrder(png, 83);
+            languages = checkedOrder(languages, 4);
+            themes = checkedOrder(themes, 4);
+        }
+
+        private static List<Integer> checkedOrder(List<Integer> order, int count) {
+            require(order.size() == count && new HashSet<>(order).size() == count
+                    && order.stream().allMatch(i -> i != null && i >= 0 && i < count));
+            return List.copyOf(order);
+        }
+
+        String fingerprint(String archiveSha256, String targetDataSha256) {
+            require(archiveSha256.matches("[0-9a-f]{64}") && targetDataSha256.matches("[0-9a-f]{64}"));
+            try {
+                String binding = "pf2e-pursuit-adaptive-v1\n" + NAMESPACE + "\n" + ASSET_MD5 + "\n"
+                        + archiveSha256 + "\n" + ALL_PATHS_SHA256 + "\n" + targetDataSha256 + "\n"
+                        + png + "\n" + languages + "\n" + themes + "\n";
+                return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                        .digest(binding.getBytes(StandardCharsets.US_ASCII)));
+            } catch (NoSuchAlgorithmException impossible) {
+                throw new IllegalStateException("Pursuit resource digest unavailable", impossible);
+            }
+        }
+
+        boolean alternateToFixed() {
+            // Require an actual alternate image-member order, not an equivalent language permutation.
+            return !png.equals(java.util.Arrays.stream(PNG_ORDER).boxed().toList());
+        }
+    }
 
     private PursuitResourceOrder() {}
 
-    public static List<String> files(String namespace, String assetMd5, Collection<String> nativePaths) {
+    public static synchronized List<String> files(String namespace, String assetMd5, Collection<String> nativePaths) {
         var original = new ArrayList<>(nativePaths);
         if (!"pf2e-pursuit".equals(System.getProperty("isolated.fixture.profile")) || !NAMESPACE.equals(namespace)) return original;
         String mode = System.getProperty("isolated.mode");
@@ -49,11 +84,58 @@ public final class PursuitResourceOrder {
 
         String diagnostic = System.getProperty("isolated.pursuit.nativeResourceOrder");
         require(diagnostic == null || "true".equals(diagnostic));
+        if (adaptiveTarget || adaptiveDerived != null) {
+            require("offline".equals(mode) && diagnostic == null);
+            var order = adaptiveTarget ? new Order(indices(original, png), indices(original, languages), indices(original, themes))
+                    : adaptiveDerived;
+            require(observedAdaptive == null || observedAdaptive.equals(order));
+            observedAdaptive = order;
+            // Adaptive evidence deliberately remains ineligible for the legacy connected proof.
+            observe(false);
+            if (adaptiveTarget) return original;
+            return reorderSlots(original, applyOrder(png, order.png()), applyOrder(languages, order.languages()),
+                    applyOrder(themes, order.themes()));
+        }
         boolean stable = diagnostic == null;
         observe(stable);
         if (!stable) return original;
         return reorderSlots(original, applyPermutation(png, PNG_ORDER), applyPermutation(languages, LANGUAGE_ORDER),
                 applyPermutation(themes, THEME_ORDER));
+    }
+
+    static synchronized void beginAdaptiveTarget() {
+        requireAdaptiveSetup();
+        adaptiveTarget = true;
+    }
+
+    static synchronized void beginAdaptiveDerived(Order order) {
+        requireAdaptiveSetup();
+        require(order != null);
+        adaptiveDerived = order;
+    }
+
+    private static void requireAdaptiveSetup() {
+        IsolatedNetworkGuard.requireMode("offline");
+        require("pf2e-pursuit".equals(System.getProperty("isolated.fixture.profile"))
+                && System.getProperty("isolated.pursuit.nativeResourceOrder") == null
+                && !adaptiveTarget && adaptiveDerived == null && observedStable == null && observedAdaptive == null);
+    }
+
+    static synchronized Order adaptiveOrderObserved(boolean target) {
+        require(target == adaptiveTarget && (target || adaptiveDerived != null) && observedAdaptive != null);
+        return observedAdaptive;
+    }
+
+    static List<Integer> fixedPngOrder() {
+        return java.util.Arrays.stream(PNG_ORDER).boxed().toList();
+    }
+
+    private static List<Integer> indices(List<String> original, List<String> sorted) {
+        return original.stream().filter(sorted::contains).map(sorted::indexOf).toList();
+    }
+
+    private static List<String> applyOrder(List<String> sorted, List<Integer> order) {
+        return applyPermutation(sorted, order.stream().mapToInt(Integer::intValue).toArray());
     }
 
     private static synchronized void observe(boolean stable) {

@@ -6,11 +6,17 @@ import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import net.rptools.maptool.client.functions.MacroJavaScriptBridge;
+import net.rptools.maptool.model.gamedata.DataStoreManager;
+import net.rptools.maptool.model.gamedata.MTScriptDataConversion;
 import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
 import net.rptools.maptool.model.gamedata.proto.GameDataDto;
 import net.rptools.maptool.model.gamedata.proto.GameDataValueDto;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Value;
 
-/** Invented values test exact comparisons and private transfer without any native execution. */
+/** Synthetic inputs test native value conversion and private transfer without framework callback execution. */
 final class Pf2eFrameEligibilityTests {
     private static final String IMAGE = "image_dict";
     private static final String SOURCES = IsolatedPf2eWrites.SOURCES;
@@ -20,6 +26,8 @@ final class Pf2eFrameEligibilityTests {
 
     static void run() {
         checkResourceOrder();
+        try { checkAdaptiveOrder(); }
+        catch (Exception failure) { throw new AssertionError("Synthetic adaptive order check failed", failure); }
         var ascending = order(false);
         var first = data(ascending);
         var reordered = replace(first, json(IMAGE, "{\"beta\":2,\"alpha\":1}"));
@@ -55,6 +63,107 @@ final class Pf2eFrameEligibilityTests {
                 first.getData(0).toBuilder().addValues(json("extra", "{}"))).build()));
         try { checkTransfer(first, reordered); }
         catch (Exception failure) { throw new AssertionError("Synthetic transfer check failed", failure); }
+    }
+
+    private static void checkAdaptiveOrder() throws Exception {
+        var fixed = PursuitResourceOrder.fixedPngOrder();
+        var png = new ArrayList<>(fixed);
+        java.util.Collections.swap(png, 0, 1);
+        var baseline = new PursuitResourceOrder.Order(fixed, List.of(0, 1, 2, 3), List.of(0, 1, 2, 3));
+        var alternate = new PursuitResourceOrder.Order(png, List.of(0, 1, 2, 3), List.of(0, 1, 2, 3));
+        String archive = "a".repeat(64), target = "b".repeat(64);
+        check(!baseline.alternateToFixed() && alternate.alternateToFixed()
+                && !baseline.fingerprint(archive, target).equals(alternate.fingerprint(archive, target)),
+                "Alternate PNG order is independently fingerprinted");
+        check(!alternate.fingerprint(archive, target).equals(alternate.fingerprint(archive, "c".repeat(64)))
+                && !alternate.fingerprint(archive, target).equals(alternate.fingerprint("c".repeat(64), target)),
+                "Profile fingerprint is bound to its archive and target data");
+        png.set(0, png.get(1));
+        check(alternate.alternateToFixed() && alternate.png().stream().distinct().count() == 83, "Profile is immutable");
+        rejects(() -> new PursuitResourceOrder.Order(png, List.of(0, 1, 2, 3), List.of(0, 1, 2, 3)));
+        rejects(() -> new PursuitResourceOrder.Order(fixed, List.of(0, 1, 2, 4), List.of(0, 1, 2, 3)));
+        checkAdaptiveModeRejections(alternate);
+
+        var paths = List.of("public/icons/alpha.png", "public/icons/beta.png");
+        String first = "\"alpha\":\"lib://ca.pz2e/icons/alpha.png\"";
+        String second = "\"beta\":\"lib://ca.pz2e/icons/beta.png\"";
+        String reversed = "{" + second + "," + first + "}";
+        check(Pf2eAdaptiveResourceOrder.imageOrder(json(IMAGE, reversed), paths).equals(List.of(1, 0)),
+                "Image permutation comes from named native member order");
+        rejects(() -> Pf2eAdaptiveResourceOrder.imageOrder(json(IMAGE, "{" + first + "}"), paths));
+        rejects(() -> Pf2eAdaptiveResourceOrder.imageOrder(json(IMAGE, "{" + first + "," + first + "," + second + "}"), paths));
+        rejects(() -> Pf2eAdaptiveResourceOrder.imageOrder(json(IMAGE, reversed.replace("icons/beta", "other/beta")), paths));
+        rejects(() -> Pf2eAdaptiveResourceOrder.imageOrder(json(IMAGE, reversed + " "), paths));
+        rejects(() -> Pf2eAdaptiveResourceOrder.imageOrder(json(IMAGE, reversed), List.of(paths.getFirst(), paths.getFirst())));
+
+        rejects(() -> Pf2eAdaptiveResourceOrder.strictObject("{\"outer\":{\"key\":\"one\",\"key\":\"two\"}}"));
+        rejects(() -> Pf2eAdaptiveResourceOrder.strictObject("{\"key\":1}"));
+        rejects(() -> Pf2eAdaptiveResourceOrder.strictObject("{\"key\":[]}"));
+        rejects(() -> Pf2eAdaptiveResourceOrder.strictObject("{\"key\":\"value\"}{}"));
+        check(Pf2eAdaptiveResourceOrder.strictObject("{\"k\":".repeat(31) + "{}" + "}".repeat(31)).has("k"),
+                "Maximum reviewed object nesting is permitted");
+        rejects(() -> Pf2eAdaptiveResourceOrder.strictObject("{\"k\":".repeat(32) + "{}" + "}".repeat(32)));
+        rejects(() -> Pf2eAdaptiveResourceOrder.strictObject("{\"key\":\"" + "x".repeat(4 * 1024 * 1024) + "\"}"));
+        var permutations = Pf2eAdaptiveResourceOrder.permutations();
+        check(permutations.size() == 24 && permutations.stream().distinct().count() == 24,
+                "Every four-resource candidate is bounded and distinct");
+
+        // Java HashMap collision keys permit multiple traversal orders without changing content.
+        // Obtain the alternate target from the pinned bridge, then run target-only selection.
+        var languages = List.of(Pf2eAdaptiveResourceOrder.strictObject("{\"Aa\":\"a\",\"shared\":{\"same\":\"v\"}}"),
+                Pf2eAdaptiveResourceOrder.strictObject("{\"BB\":\"b\",\"shared\":{\"same\":\"v\"}}"),
+                Pf2eAdaptiveResourceOrder.strictObject("{\"10\":\"ten\"}"),
+                Pf2eAdaptiveResourceOrder.strictObject("{\"2\":\"two\"}"));
+        var themes = List.of(Pf2eAdaptiveResourceOrder.strictObject("{\"themeName\":\"Aa\",\"value\":\"a\"}"),
+                Pf2eAdaptiveResourceOrder.strictObject("{\"themeName\":\"BB\",\"value\":\"b\"}"),
+                Pf2eAdaptiveResourceOrder.strictObject("{\"themeName\":\"third\",\"value\":\"c\"}"),
+                Pf2eAdaptiveResourceOrder.strictObject("{\"themeName\":\"fourth\",\"value\":\"d\"}"));
+        rejects(() -> Pf2eAdaptiveResourceOrder.aggregate(List.of(languages.getFirst(),
+                Pf2eAdaptiveResourceOrder.strictObject("{\"Aa\":\"different\"}")), List.of(0, 1), false));
+        var overlapping = List.of(Pf2eAdaptiveResourceOrder.strictObject("{\"shared\":{\"child\":\"value\"}}"),
+                Pf2eAdaptiveResourceOrder.strictObject("{\"shared\":\"text\"}"));
+        check(Pf2eAdaptiveResourceOrder.aggregate(overlapping, List.of(0, 1), false).equals(overlapping.getLast())
+                && Pf2eAdaptiveResourceOrder.aggregate(overlapping, List.of(1, 0), false).equals(overlapping.getLast()),
+                "Reviewed nonempty string wins the object overlap in both directions");
+        rejects(() -> Pf2eAdaptiveResourceOrder.aggregate(List.of(overlapping.getFirst(),
+                Pf2eAdaptiveResourceOrder.strictObject("{\"shared\":\"\"}")), List.of(0, 1), false));
+        rejects(() -> Pf2eAdaptiveResourceOrder.aggregate(List.of(themes.getFirst(), themes.getFirst()), List.of(0, 1), true));
+        try (var context = Context.newBuilder("js").allowAllAccess(false).build()) {
+            var parse = context.eval("js", "JSON.parse");
+            var order = List.of(1, 0, 2, 3);
+            var glossary = nativeTarget("pz2e_glossary", parse.execute(Pf2eAdaptiveResourceOrder.aggregate(languages, order, false).toString()));
+            var theme = nativeTarget("pz2e_themes", parse.execute(Pf2eAdaptiveResourceOrder.aggregate(themes, order, true).toString()));
+            check(Pf2eAdaptiveResourceOrder.candidate(languages, glossary, parse, false).equals(order)
+                    && Pf2eAdaptiveResourceOrder.candidate(themes, theme, parse, true).equals(order),
+                    "Finite native conversion finds the alternate exact candidates");
+            rejects(() -> Pf2eAdaptiveResourceOrder.candidate(languages,
+                    glossary.toBuilder().setJsonValue(glossary.getJsonValue() + " ").build(), parse, false));
+        }
+    }
+
+    private static void checkAdaptiveModeRejections(PursuitResourceOrder.Order order) {
+        String profile = "isolated.fixture.profile", diagnostic = "isolated.pursuit.nativeResourceOrder";
+        String priorProfile = System.getProperty(profile), priorDiagnostic = System.getProperty(diagnostic);
+        try {
+            System.clearProperty(profile);
+            rejects(PursuitResourceOrder::beginAdaptiveTarget);
+            rejects(() -> PursuitResourceOrder.beginAdaptiveDerived(order));
+            System.setProperty(profile, "pf2e-pursuit");
+            System.setProperty(diagnostic, "true");
+            rejects(PursuitResourceOrder::beginAdaptiveTarget);
+            rejects(() -> PursuitResourceOrder.beginAdaptiveDerived(order));
+        } finally {
+            if (priorProfile == null) System.clearProperty(profile);
+            else System.setProperty(profile, priorProfile);
+            if (priorDiagnostic == null) System.clearProperty(diagnostic);
+            else System.setProperty(diagnostic, priorDiagnostic);
+        }
+    }
+
+    private static GameDataValueDto nativeTarget(String name, Value object) throws Exception {
+        Object converted = MacroJavaScriptBridge.getInstance().JavaScriptToMTScriptType(object);
+        var value = new MTScriptDataConversion().parseMTScriptString(name, converted);
+        return new DataStoreManager().getDefaultDataStoreForRemoteUpdate().toDto(value).get(5, TimeUnit.SECONDS);
     }
 
     private static void checkResourceOrder() {

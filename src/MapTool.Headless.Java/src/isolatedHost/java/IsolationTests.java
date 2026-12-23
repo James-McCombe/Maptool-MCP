@@ -9,6 +9,7 @@ import java.net.ProxySelector;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.prefs.Preferences;
 
 /** Exercise startup policy without opening a listener, dialing or loading MapTool. */
@@ -25,6 +26,12 @@ public final class IsolationTests {
         deny(() -> guard.checkListen(51234));
         deny(() -> guard.checkExec("cmd.exe"));
         deny(() -> guard.checkPermission(new RuntimePermission("setSecurityManager")));
+        if (!"offline".equals(mode)) {
+            var order = new PursuitResourceOrder.Order(PursuitResourceOrder.fixedPngOrder(),
+                    List.of(0, 1, 2, 3), List.of(0, 1, 2, 3));
+            deny(PursuitResourceOrder::beginAdaptiveTarget);
+            deny(() -> PursuitResourceOrder.beginAdaptiveDerived(order));
+        }
         deny(() -> guard.checkWrite("../outside"));
         deny(() -> guard.checkWrite("test.CMPGN"));
         deny(() -> guard.checkWrite("<<ALL FILES>>"));

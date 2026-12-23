@@ -9,10 +9,10 @@ function Assert-FrameTestRejected([scriptblock] $Action) {
     throw 'Invalid offline frame proof was accepted'
 }
 
-function Read-FrameTestReport([string] $Json, [int] $ExitCode) {
+function Read-FrameTestReport([string] $Json, [int] $ExitCode, [switch] $Adaptive) {
     # The ordinary report classifier runs without StrictMode in the real launcher.
     Set-StrictMode -Off
-    ConvertFrom-PursuitFrameReport $Json $ExitCode
+    ConvertFrom-PursuitFrameReport $Json $ExitCode -Adaptive:$Adaptive
 }
 
 function New-FrameTestEvidence([string] $InputDigest, [string] $SettledDigest, [switch] $Reverse) {
@@ -121,5 +121,119 @@ Assert-FrameTestRejected { Get-IsolatedOrdinaryEligibleDigest $good }
 $good.consumer = $second
 $good.expectedHostDataSha256 = $c
 Assert-FrameTestRejected { Get-IsolatedOrdinaryEligibleDigest $good }
+
+function New-AdaptiveFrameTestEvidence([string] $Kind, [string] $InputDigest, [string] $SettledDigest, [string] $ProfileDigest) {
+    $evidence = New-FrameTestEvidence $InputDigest $SettledDigest
+    $evidence.stableResourceOrder = $false
+    $target = if ($Kind -ceq 'native-target') { $SettledDigest } else { $InputDigest }
+    $evidence | Add-Member -NotePropertyName adaptation -NotePropertyValue ([pscustomobject]@{
+        kind = $Kind; targetDataSha256 = $target; profileSha256 = $ProfileDigest; alternateToFixed = $true })
+    $evidence
+}
+
+$adaptiveProducer = New-AdaptiveFrameTestEvidence 'native-target' $a $b $a
+$adaptiveOne = New-AdaptiveFrameTestEvidence 'derived-target' $b $b $c
+$adaptiveTwo = New-AdaptiveFrameTestEvidence 'derived-target' $b $b $c
+$proof = Compare-AdaptivePursuitFrameEligibility $adaptiveProducer $adaptiveOne $adaptiveTwo
+Assert-FrameTest ($proof.offlineQualified -and !$proof.eligible -and $proof.completeExactProof -and $proof.targetDataSha256 -ceq $b) 'Two fresh adaptive proofs have an exact private target'
+Assert-FrameTestRejected { Get-IsolatedOrdinaryEligibleDigest $proof }
+Assert-FrameTestRejected { Compare-PursuitFrameEligibility $adaptiveProducer $adaptiveOne }
+$ordinaryRecord.frameEligibility = $adaptiveOne
+$adaptiveJson = ConvertTo-Json -InputObject $ordinaryRecord -Depth 8 -Compress
+Assert-FrameTestRejected { Read-FrameTestReport $adaptiveJson 0 }
+Assert-FrameTest ((Read-FrameTestReport $adaptiveJson 0 -Adaptive).adaptation.kind -ceq 'derived-target') 'Explicit adaptive parser accepts bounded report'
+$adaptiveFailure = [pscustomobject]@{ mode = 'ordinary-initialization'; outcome = 'failed'; stage = 'adaptive-resource-order'
+    failure = [pscustomobject]@{ phase = 'other'; class = 'java.lang.IllegalStateException'
+        firstApplicationFrame = 'net.rptools.maptool.headless.Pf2eAdaptiveResourceOrder#candidate'
+        firstApplicationLine = 154; message = 'private-candidate-value' }; privateDto = 'private-datastore' }
+$adaptiveFailureText = try { Read-FrameTestReport (ConvertTo-Json -InputObject $adaptiveFailure -Depth 8 -Compress) 1 -Adaptive }
+    catch { $_.Exception.Message }
+Assert-FrameTest ($adaptiveFailureText -cmatch 'Ordinary rehearsal stopped without verified completion' -and
+    $adaptiveFailureText -cmatch '"stage":"adaptive-resource-order"' -and
+    $adaptiveFailureText -cmatch '"firstApplicationFrame":"net\.rptools\.maptool\.headless\.Pf2eAdaptiveResourceOrder#candidate"' -and
+    $adaptiveFailureText -cmatch '"firstApplicationLine":154' -and $adaptiveFailureText -cnotmatch 'private-|privateDto') `
+    'Adaptive diagnostic retains only the verified stage, type and source symbol'
+foreach ($method in @('merge', 'aggregate')) {
+    $adaptiveFailure.failure.firstApplicationFrame = "net.rptools.maptool.headless.Pf2eAdaptiveResourceOrder#$method"
+    $failureText = try { Read-FrameTestReport (ConvertTo-Json -InputObject $adaptiveFailure -Depth 8 -Compress) 1 -Adaptive }
+        catch { $_.Exception.Message }
+    Assert-FrameTest ($failureText.Contains($adaptiveFailure.failure.firstApplicationFrame) -and
+        $failureText -cnotmatch 'private-candidate-value|private-datastore') 'Resource merge diagnostics stay bounded'
+}
+$adaptiveFailure.failure.firstApplicationFrame = 'net.rptools.maptool.headless.Pf2eAdaptiveResourceOrder#privateSymbol'
+$adaptiveFailureText = try { Read-FrameTestReport (ConvertTo-Json -InputObject $adaptiveFailure -Depth 8 -Compress) 1 -Adaptive }
+    catch { $_.Exception.Message }
+Assert-FrameTest ($adaptiveFailureText -cmatch '"stage":"adaptive-resource-order"' -and
+    $adaptiveFailureText -cnotmatch 'privateSymbol|firstApplicationLine|private-candidate-value|private-datastore') `
+    'Unrecognized adaptive symbols and their line numbers stay private'
+$adaptiveFailure.failure.firstApplicationFrame = 'net.rptools.maptool.headless.PursuitResourceOrder#require'
+$adaptiveFailure.failure.firstApplicationLine = 100001
+$adaptiveFailureText = try { Read-FrameTestReport (ConvertTo-Json -InputObject $adaptiveFailure -Depth 8 -Compress) 0 -Adaptive }
+    catch { $_.Exception.Message }
+Assert-FrameTest ($adaptiveFailureText -cmatch 'Ordinary rehearsal stopped without verified completion' -and
+    $adaptiveFailureText -cmatch '"firstApplicationFrame":"net\.rptools\.maptool\.headless\.PursuitResourceOrder#require"' -and
+    $adaptiveFailureText -cnotmatch 'firstApplicationLine|private-candidate-value|private-datastore') `
+    'Adapter helper diagnostics remain bounded and cannot qualify a failure with zero exit code'
+$bad = New-AdaptiveFrameTestEvidence 'derived-target' $b $b $c
+$bad.adaptation.profileSha256 = $a
+Assert-FrameTest (!(Compare-AdaptivePursuitFrameEligibility $adaptiveProducer $adaptiveOne $bad).offlineQualified) 'Consumer profiles must match'
+$bad = New-AdaptiveFrameTestEvidence 'derived-target' $b $b $c
+$bad.adaptation.alternateToFixed = $false
+Assert-FrameTest (!(Compare-AdaptivePursuitFrameEligibility $adaptiveProducer $adaptiveOne $bad).offlineQualified) 'Alternate order evidence required'
+$bad = New-AdaptiveFrameTestEvidence 'derived-target' $b $c $c
+Assert-FrameTest (!(Compare-AdaptivePursuitFrameEligibility $adaptiveProducer $adaptiveOne $bad).offlineQualified) 'Second consumer must preserve target'
+$bad = New-AdaptiveFrameTestEvidence 'derived-target' $a $a $c
+Assert-FrameTest (!(Compare-AdaptivePursuitFrameEligibility $adaptiveProducer $adaptiveOne $bad).offlineQualified) 'Both consumers must import producer target'
+$bad = New-AdaptiveFrameTestEvidence 'derived-target' $b $b $c
+$bad.frames[22].actualFrameSha256 = $c; $bad.frames[22].exact = $false; $bad.allExact = $false
+Assert-FrameTest (!(Compare-AdaptivePursuitFrameEligibility $adaptiveProducer $adaptiveOne $bad).offlineQualified) 'Second restoration frame must independently match'
+$bad = New-AdaptiveFrameTestEvidence 'derived-target' $b $b $c
+$bad.adaptation.targetDataSha256 = $c
+Assert-FrameTestRejected { ConvertTo-ValidatedAdaptivePursuitFrameEligibility $bad }
+$bad = New-AdaptiveFrameTestEvidence 'derived-target' $b $b $c
+$bad.stableResourceOrder = $true
+Assert-FrameTestRejected { ConvertTo-ValidatedAdaptivePursuitFrameEligibility $bad }
+Assert-FrameTestRejected { Compare-AdaptivePursuitFrameEligibility $adaptiveProducer $adaptiveOne $adaptiveProducer }
+
+# Synthetic packet tests cover exact private byte boundaries, cap, binding, hash and clearing.
+$dto = [byte[]]@(11, 22, 33)
+$header = [byte[]]::new(108)
+[Array]::Copy([byte[]]@(80, 70, 50, 69, 0, 0, 0, 1, 0, 0, 0, 3), $header, 12)
+for ($i = 12; $i -lt 44; $i++) { $header[$i] = 170 }
+for ($i = 44; $i -lt 76; $i++) { $header[$i] = 187 }
+$hasher = [Security.Cryptography.SHA256]::Create()
+try { [Array]::Copy($hasher.ComputeHash($dto), 0, $header, 76, 32) } finally { $hasher.Dispose() }
+$packetBytes = [byte[]]($header + $dto)
+function Read-SyntheticPursuitPacket([byte[]] $Bytes, [string] $Binding) {
+    $stream = [IO.MemoryStream]::new($Bytes)
+    try { Read-PursuitPrivatePacket $stream $Binding 1000 } finally { $stream.Dispose() }
+}
+$packet = Read-SyntheticPursuitPacket $packetBytes $a
+Assert-FrameTest ($packet.TargetDataSha256 -ceq $b -and [BitConverter]::ToString($packet.Payload) -ceq '0B-16-21') 'Exact private DTO packet captured'
+Clear-PursuitPrivatePacket $packet
+Assert-FrameTest (@($packet.Payload | Where-Object { $_ -ne 0 }).Count -eq 0 -and @($packet.Header | Where-Object { $_ -ne 0 }).Count -eq 0) 'Private packet cleared'
+Assert-FrameTestRejected { Read-SyntheticPursuitPacket $packetBytes $c }
+Assert-FrameTestRejected { Read-SyntheticPursuitPacket ([byte[]]($packetBytes + 0)) $a }
+Assert-FrameTestRejected { Read-SyntheticPursuitPacket ([byte[]]$packetBytes[0..109]) $a }
+$badPacket = [byte[]]$packetBytes.Clone(); $badPacket[110] = 0
+Assert-FrameTestRejected { Read-SyntheticPursuitPacket $badPacket $a }
+$badPacket = [byte[]]$packetBytes.Clone(); $badPacket[8] = 127
+Assert-FrameTestRejected { Read-SyntheticPursuitPacket $badPacket $a }
+
+# Simulate an in-flight read completing as the owned producer exits.
+$pending = [pscustomobject]@{ HasExited = $false; Buffer = $null; Completion = [Threading.Tasks.TaskCompletionSource[int]]::new() }
+$pending | Add-Member -MemberType ScriptMethod -Name ReadAsync -Value {
+    param($bytes, $offset, $count)
+    $this.Buffer = $bytes
+    return $this.Completion.Task
+}
+$pending | Add-Member -MemberType ScriptMethod -Name Kill -Value {
+    $this.HasExited = $true
+    $this.Buffer[0] = 99
+    $this.Completion.SetResult(1)
+}
+$pending | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { return $this.HasExited }
+Assert-FrameTestRejected { Read-PursuitPrivatePacket $pending $a 0 ([pscustomobject]@{ Process = $pending }) }
+Assert-FrameTest ($pending.HasExited -and $pending.Completion.Task.IsCompleted -and $pending.Buffer[0] -eq 0) 'Timed-out read drained before private buffer cleanup'
 
 Write-Host 'PASS pursuit cross-process frame eligibility validation'

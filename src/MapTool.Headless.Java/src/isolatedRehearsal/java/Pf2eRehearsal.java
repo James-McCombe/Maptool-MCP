@@ -69,6 +69,8 @@ public final class Pf2eRehearsal {
     private static boolean pursuit;
     private static boolean campaignDtoRoundTrip;
     private static String transfer;
+    private static boolean adaptiveTransfer;
+    private static String adaptiveTargetDataSha256;
     private static DataStoreDto transferData;
     private static volatile Pf2ePursuit gameplay;
     private static long processDeadline;
@@ -86,9 +88,11 @@ public final class Pf2eRehearsal {
             campaignDtoRoundTrip = args.length == 3 && "pursuit-dto".equals(args[2]);
             pursuit = campaignDtoRoundTrip || (args.length == 3 && PURSUIT_MODE.equals(args[2]));
             if (args.length == 4) {
-                require(ORDINARY_MODE.equals(args[2]) && Set.of("producer", "consumer").contains(args[3])
+                require(ORDINARY_MODE.equals(args[2]) && Set.of("producer", "consumer", "adaptive-producer", "adaptive-consumer").contains(args[3])
                         && System.console() == null);
-                transfer = args[3];
+                adaptiveTransfer = args[3].startsWith("adaptive-");
+                require(!adaptiveTransfer || System.getProperty("isolated.pursuit.nativeResourceOrder") == null);
+                transfer = adaptiveTransfer ? args[3].substring("adaptive-".length()) : args[3];
             }
             require((args.length == 2 || (args.length == 3 && (ORDINARY_MODE.equals(args[2]) || pursuit))
                     || transfer != null) && ((!pursuit && transfer == null)
@@ -197,7 +201,18 @@ public final class Pf2eRehearsal {
         if (pursuit || transfer != null) require(NativeConnectedFixtureClient.PF2E_ARCHIVE_SHA256.equals(
                 NativeConnectedFixtureClient.sha256(archive)));
         CampaignPreflight.verify(path);
-        if ("consumer".equals(transfer)) data = Pf2eFrameTransfer.read(System.in, data);
+        if ("consumer".equals(transfer)) {
+            var saved = data;
+            data = Pf2eFrameTransfer.read(System.in, saved);
+            if (adaptiveTransfer) {
+                stage = "adaptive-resource-order";
+                adaptiveTargetDataSha256 = IsolatedPf2eWrites.normalizedDigest(data);
+                PursuitResourceOrder.beginAdaptiveDerived(Pf2eAdaptiveResourceOrder.derive(archive, saved, data));
+            }
+        } else if (adaptiveTransfer) {
+            require("producer".equals(transfer));
+            PursuitResourceOrder.beginAdaptiveTarget();
+        }
 
         stage = "passive-campaign-install";
         var packedReceiver = campaignDtoRoundTrip ? persisted.campaign : null;
@@ -373,7 +388,11 @@ public final class Pf2eRehearsal {
                     new NativeAddOns.Reference(NAMESPACE, VERSION, ASSET)));
             effects.verify(after, campaign);
             requirePursuitMap(client);
-            if (transfer != null) frames.set(effects.frameEligibility(after));
+            if (transfer != null) {
+                var evidence = effects.frameEligibility(after);
+                if (adaptiveTransfer) addAdaptiveEvidence(evidence, "producer".equals(transfer));
+                frames.set(evidence);
+            }
         });
 
         var summary = ordinaryProgress("unexpected-result");
@@ -424,6 +443,21 @@ public final class Pf2eRehearsal {
         summary.addProperty("outcome", pursuit ? "pursuit-complete" : "ordinary-complete");
         summary.addProperty("stage", "complete");
         return summary;
+    }
+
+    private static void addAdaptiveEvidence(JsonObject evidence, boolean target) {
+        var order = PursuitResourceOrder.adaptiveOrderObserved(target);
+        String input = evidence.get("inputDataSha256").getAsString();
+        String settled = evidence.get("settledDataSha256").getAsString();
+        require(!evidence.get("stableResourceOrder").getAsBoolean() && evidence.get("allExact").getAsBoolean()
+                && (target || (input.equals(settled) && input.equals(adaptiveTargetDataSha256))));
+        String targetDataSha256 = target ? settled : input;
+        var adaptation = new JsonObject();
+        adaptation.addProperty("kind", target ? "native-target" : "derived-target");
+        adaptation.addProperty("targetDataSha256", targetDataSha256);
+        adaptation.addProperty("profileSha256", order.fingerprint(NativeConnectedFixtureClient.PF2E_ARCHIVE_SHA256, targetDataSha256));
+        adaptation.addProperty("alternateToFixed", order.alternateToFixed());
+        evidence.add("adaptation", adaptation);
     }
 
     private static void requirePursuitMap(NativeFixtureClient client) {
@@ -582,6 +616,7 @@ public final class Pf2eRehearsal {
                     || frame.getClassName().equals(Pf2eTurns.class.getName())
                     || frame.getClassName().equals(Pf2eMovement.class.getName())
                     || frame.getClassName().equals(Pf2eFog.class.getName())
+                    || frame.getClassName().equals(Pf2eAdaptiveResourceOrder.class.getName())
                     || frame.getClassName().equals(Pf2eMaskBudget.class.getName())))
                 continue;
             diagnostic.addProperty("firstApplicationFrame", frame.getClassName() + "#" + frame.getMethodName());

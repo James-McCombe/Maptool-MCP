@@ -93,7 +93,7 @@ function ConvertFrom-OrdinaryRehearsalReport([string] $Json, [int] $ExitCode, [s
         mode = $mode
         outcome = @($success, 'unexpected-result', 'failed', 'uncertain-timeout', 'preparation-timeout', 'preparation-failed')
         stage = @('guard', 'archive-preflight', 'passive-runtime', 'packed-campaign-read', 'passive-campaign-install',
-            'static-library-preparation', 'ordinary-effects-baseline', 'ordinary-initialization',
+            'adaptive-resource-order', 'static-library-preparation', 'ordinary-effects-baseline', 'ordinary-initialization',
             'ordinary-effects-verification', 'pursuit', 'ordinary-cleanup', 'complete')
         nativeState = @('PREPARED', 'INITIALIZING', 'READY', 'FAILED', 'STALE')
         callbackPhase = $phases
@@ -122,6 +122,17 @@ function ConvertFrom-OrdinaryRehearsalReport([string] $Json, [int] $ExitCode, [s
         'net.rptools.maptool.headless.Pf2eEffects#verify', 'net.rptools.maptool.headless.NativeExecution#requirePrerequisites',
         'net.rptools.maptool.headless.NativeExecution#requireRuntimeContext', 'net.rptools.maptool.headless.NativeDispatch#dispatch',
         'net.rptools.maptool.headless.IsolatedNetworkGuard#checkPermission', 'net.rptools.maptool.headless.CampaignPreflight#verify')
+    if (!$PursuitGameplay) {
+        foreach ($method in @('Pf2eAdaptiveResourceOrder#require', 'Pf2eAdaptiveResourceOrder#derive',
+                'Pf2eAdaptiveResourceOrder#resources', 'Pf2eAdaptiveResourceOrder#imageOrder', 'Pf2eAdaptiveResourceOrder#candidate',
+                'Pf2eAdaptiveResourceOrder#aggregate', 'Pf2eAdaptiveResourceOrder#merge',
+                'Pf2eAdaptiveResourceOrder#strictObject', 'Pf2eAdaptiveResourceOrder#object', 'Pf2eAdaptiveResourceOrder#nativeValue',
+                'PursuitResourceOrder#require', 'PursuitResourceOrder$Order#checkedOrder', 'PursuitResourceOrder#requireAdaptiveSetup',
+                'PursuitResourceOrder#adaptiveOrderObserved', 'Pf2eRehearsal#addAdaptiveEvidence',
+                'Pf2eFrameTransfer#require', 'Pf2eFrameTransfer#read', 'Pf2eFrameTransfer#verifyTransition')) {
+            $frames += "net.rptools.maptool.headless.$method"
+        }
+    }
     if ($PursuitGameplay) {
         foreach ($method in @('Pf2ePursuit#begin', 'Pf2ePursuit#context', 'Pf2ePursuit#perform', 'Pf2ePursuit#verify',
                 'Pf2ePursuit#move', 'Pf2ePursuit#advance', 'Pf2ePursuit#requireCallback', 'Pf2ePursuit#message',

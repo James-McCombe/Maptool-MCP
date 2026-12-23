@@ -106,6 +106,14 @@ public final class Pf2eRehearsalTests {
         check(ordinaryDiagnostic.get("firstApplicationLine").getAsInt() == 2
                 && !ordinaryDiagnostic.toString().contains(secret), "ordinary diagnostic captures safe location only");
         failure.setStackTrace(new StackTraceElement[] {
+                new StackTraceElement(Pf2eAdaptiveResourceOrder.class.getName(), "require", secret, 1),
+                new StackTraceElement(Pf2eAdaptiveResourceOrder.class.getName(), "imageOrder", secret, 2)
+        });
+        var adaptiveDiagnostic = Pf2eRehearsal.ordinaryFailureDiagnostic(failure, PHASE);
+        check(adaptiveDiagnostic.get("firstApplicationFrame").getAsString().equals(Pf2eAdaptiveResourceOrder.class.getName() + "#imageOrder")
+                && adaptiveDiagnostic.get("firstApplicationLine").getAsInt() == 2
+                && !adaptiveDiagnostic.toString().contains(secret), "adaptive diagnostic identifies the caller without sensitive source details");
+        failure.setStackTrace(new StackTraceElement[] {
                 new StackTraceElement("net.rptools." + "x".repeat(200), "origin", secret, 1)
         });
         var unknown = Pf2eRehearsal.failureDiagnostic(failure, secret);
