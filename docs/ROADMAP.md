@@ -4,54 +4,106 @@ Future directions and exploratory ideas require separate owner approval before i
 
 ## Project Vision
 
-MapTool MCP gives AI clients access to MapTool across game systems, from
-vanilla campaigns to campaigns using community frameworks. It
-maintains a persistent headless native client session that responds to incoming
-events and exposes authorized, AI-requested tools. MapTool remains authoritative
-for campaign state and execution. The console and read-only MCP observer are
-available today.
+MapTool MCP is a generic, game-system-independent API that translates native
+MapTool capabilities into discoverable, reusable MCP tools for AI models and
+applications. It works with vanilla MapTool and with installations that have
+optional frameworks. MapTool remains authoritative for campaign state and
+execution.
 
-Robo-GM is a separate prospective product with the long-term objective of
-allowing a human GM to participate as a player while an AI GM manages
-encounters, NPCs, narrative and game mechanics under human supervision.
-Event orchestration, specialized agents, encounter generation and campaign
-memory are also independent future projects that may consume MapTool MCP.
+MapTool MCP provides capabilities. Consumers decide when and why to use them.
+It is not a Robo-GM, combat engine or game-system rules implementation.
+Robo-GM, combat and NPC decision-making, event listening, world history and
+optional rules assistance are possible consumers of the same generic API.
+They do not define the MCP product or establish a fixed implementation
+milestone.
 
-### Progressive AI Delegation
+## Enduring Design Principles
 
-1. **GM Assistant:** Retrieve game state and execute explicitly requested operations.
-2. **Combat Assistant:** Recommend creature actions and tactics for human approval.
-3. **Combat Controller:** Execute creature turns and manage initiative under supervision.
-4. **Encounter GM:** Manage creature awareness, reinforcements and environmental interactions.
-5. **Virtual GM:** Run prepared adventures, encounters, NPC interactions and campaign narrative.
+### Push awareness, pull detail
 
-Each stage should provide independently useful functionality.
+The native client maintains campaign state independently of consumer activity.
+Consumers receive compact, ordered awareness signals and retrieve relevant
+details on demand. Avoid placing complete campaign snapshots or large token
+objects in AI context for a small state change. Detect missed events and use
+authoritative refreshes when required. A map with hundreds of tokens should
+not send all token data merely because one token moved.
 
-## Near-term Client Priorities
+### Reuse before rebuilding
 
-The natural development direction, subject to separate owner approval, is:
+Before implementing a capability, inspect MapTool's native functionality,
+existing MCP and Java code, and compatible external projects and libraries.
+Consider adaptation, backporting and reuse before an independent
+implementation. Preserve source provenance, licensing and attribution.
 
-1. Macro discovery and inspection (implemented and owner-validated in 7.1).
-2. Native runtime, local selection and button inspection through 7.2g.2,
-   followed by archive discovery, passive services and synthetic execution
-   through Increment 5. General execution in 7.2 remains open.
-3. Read-only MCP observation, selective creature inspection and bounded
-   encounter activity polling (MVP 1A–1C, accepted). Independent spatial
-   inspection (MVP 1D, partially verified) and bounded square-grid GM
-   movement preview (MVP 1D.4A–D, accepted),
-   then focused activity filtering, stored property comparisons and recent chat
-   (MVP 1E, accepted), followed by
-   standard tool metadata and static guide resources (MVP 1F, accepted).
-4. Macro execution and authoritative verification, following owner approval of the implementation approach.
-5. Additional focused queries and operations as requirements emerge.
-6. Advanced capability discovery and registry beyond standard MCP listing and static guides.
-7. Reusable AI skills and specialized integrations.
+### Generic capabilities before game-specific behaviour
 
-See the [read-only MCP observer](../README.md#read-only-mcp-observer-mvp-1a)
-for the current interface and the [runtime investigation](HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition)
-for unresolved native execution requirements. The validated fixture path
-does not establish real-framework readiness. Further development requires
-owner approval.
+Core MCP capabilities must remain useful with vanilla MapTool and no
+game-system framework. PF2E, D&D, Savage Worlds and other frameworks are
+optional integrations. Keep their rules, macros, callbacks and mechanics out
+of generic operations unless a capability explicitly depends on an optional
+integration.
+
+### Model-independent consumers
+
+Different models and applications use the same discoverable capabilities.
+The MCP does not need to know whether a request comes from the main
+orchestrator, a combat agent, an NPC agent or another application. The MCP
+owns centralized authorization and synchronized state. Consumers own
+judgement and decisions about when to call capabilities.
+
+## Current Stage: Reliable MapTool MCP API
+
+The current lifecycle implementation has passed focused automated validation.
+Live acceptance remains outstanding for:
+
+- Persistence across Codex conversations when the host retains the registered MCP process.
+- Explicit disconnect and reconnect against a live MapTool server.
+- Unexpected MapTool server termination and invalidation of stale campaign state.
+- Codex-managed shutdown, Java child exit and connection cleanup.
+
+Keep this stage active until its acceptance criteria are met. The C# MCP host
+is the persistent API process. Its Java adapter is a replaceable MapTool
+connection. Conversation changes should not intentionally disconnect the
+native client. A MapTool restart requires fresh authentication and complete
+campaign synchronization. Keep the MCP host and MapTool connection lifecycles
+separate, serialize transitions, cancel outstanding requests on retirement
+and require verified cleanup before replacement.
+
+See the [architecture](ARCHITECTURE.md) and the [native runtime investigation](HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition)
+for current implementation and evidence. Automated fixtures do not establish
+live acceptance.
+
+## Next Major Step: Capability Development
+
+After lifecycle acceptance, inventory existing generic capabilities, organize
+them into useful categories, identify missing functions, and develop reusable
+procedural skills for common workflows. Prefer native MapTool functionality
+and reuse existing implementations. Keep this stage exploratory until the
+capability inventory identifies concrete priorities.
+
+The accepted implementation history remains relevant. This includes macro
+discovery and inspection, the native Java runtime and legacy protocol
+boundary, read-only observation, token and spatial queries, bounded path
+preview, activity and chat retrieval, and static MCP tool guides. See the
+[read-only MCP observer](../README.md#read-only-mcp-observer-mvp-1a) and the
+[reuse assessment](REUSE-ASSESSMENT.md). Further native runtime development
+or overlay expansion retains the separate upstream compatibility assessment
+prerequisite. Existing fixtures do not establish real-framework readiness.
+
+## Following Step: Event-Driven Capabilities
+
+Explore native event subscription, deterministic filtering and coalescing,
+compact notifications, event-listener consumers, multiple independent
+subscribers, on-demand detail retrieval, sequencing and freshness. Do not
+pre-plan a large implementation sequence before capability needs and
+constraints are better understood.
+
+## Future Direction: Independent AI Consumers
+
+Possible consumers include a main orchestrator, combat AI, NPC AI, an event
+listener, a world historian and optional game-system assistants. Robo-GM may
+consume the generic MCP API as one future product. No fixed Robo-GM
+implementation milestone is established here.
 
 The [reuse assessment](REUSE-ASSESSMENT.md) identifies existing native
 capabilities and opportunities to reduce implementation and maintenance work.
@@ -76,12 +128,11 @@ does not require a new API abstraction.
 
 1. Preserve the native Java adapter and independent legacy protocol library,
    with focused compatibility and synchronization work when authorized.
-2. Add client capabilities as small, explicitly verified milestones with
-   authoritative server-state checks for mutations.
-3. Extend the read-only MCP interface incrementally and explore HTTP as a
-   separate interface when requirements emerge.
-4. Explore independent agent, rules and campaign memory integrations that
-   consume MapTool MCP capabilities where useful.
+2. Add generic client capabilities as small, explicitly verified increments
+   with authoritative server-state checks for mutations.
+3. Keep capability discovery, procedural skills, rules integrations and AI
+   consumers as separate layers around the generic API.
+4. Explore other transports only when a concrete requirement emerges.
 
 ### MapTool and framework compatibility
 
@@ -349,6 +400,11 @@ process and connection boundaries are recorded in the architecture. See
 
 ## MCP Integration
 
+The C# MCP process is the API host and owns the Java adapter process. The Java
+adapter owns the native MapTool connection and maintains its in-memory
+campaign state. Explicit connection management and lazy initial connection
+are generic MCP capabilities. They do not depend on a rules framework.
+
 The accepted read-only MCP server, partially verified MVP 1D spatial tools and
 accepted MVP 1E focused history tools share one persistent native GM session.
 MVP 1F introduced local discovery metadata for 15 read-only tools and
@@ -367,6 +423,7 @@ The list below includes both established capabilities and potential extensions.
 - [x] Bounded encounter activity retrieval through cursor polling.
 - [x] Focused activity filters, observed raw property changes and recent GM chat retrieval (offline).
 - [x] Standard MCP tool metadata, server instructions and optional static guide resources (offline).
+- [x] Explicit generic connect, disconnect and reconnect operations with a persistent C# MCP host (implemented; focused offline validation passed, live acceptance outstanding).
 - [x] Token macro discovery and inspection.
 - [ ] Approved execution using the shared persistent session.
 - [x] Encounter state inspection.
@@ -396,7 +453,7 @@ shared-login authorization remain design work requiring separate approval.
 
 ### Capability Discovery and Registry (Future proposal)
 
-Today an MCP client can list 16 read-only **tools**, their purpose-grouped titles,
+Current discovery lists 16 read-only capabilities and three connection-management tools, with their purpose-grouped titles,
 descriptions and input schemas. MVP 1F also provides four static guides through
 standard MCP resource discovery and reading. See [tool and guide discovery](../README.md#discover-tools-and-guides-mvp-1f)
 for the offline implementation. The guides can be loaded individually without
@@ -404,6 +461,15 @@ starting Java. As the catalog grows, an AI should be able to find a relevant too
 by purpose and request its full contract only when needed. A **skill** would
 teach a workflow using available tools. Clients could load that guidance on
 demand and reuse it across turns.
+
+Capabilities are individual callable operations. Categories group related
+capabilities. Skills are reusable procedures for combining capabilities.
+Consumers are models and applications that decide when to use capabilities
+and skills. For example, `preview_movement_path` is a generic token movement
+capability. A `FindBestPath` skill can combine it with target selection,
+reachable destination evaluation, authorized movement and authoritative
+position verification. Combat, NPC or other consumers can use the same tools
+for different goals.
 
 For example, an encounter monitoring skill could obtain a checkpoint from
 `get_encounter`, poll `get_recent_activity` using relevant filters, and request

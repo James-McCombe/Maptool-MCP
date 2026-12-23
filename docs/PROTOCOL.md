@@ -1385,9 +1385,21 @@ The movement preview extends the default SDK `tools/list` catalogue to 16 tools,
 with a stable name, descriptive title, short description,
 input schema and read-only/idempotent annotations. Title groups are Session,
 Tokens, Spatial and History. Invocations continue to use the stable names.
+The three connection tools extend the current default catalogue to 19 tools.
+`connect_maptool`, `disconnect_maptool` and `reconnect_maptool` take empty
+arguments and operate on the configured native connection. Their results use
+the `get_status` schema, which retains native fields and adds `adapterRunning`,
+`connectionReady`, `lastCleanup` and `lastFailure`. The latter two contain
+sanitized outcome codes or null. Startup remains lazy for the first valid
+campaign request, but subsequent connection attempts are explicit. Poll status
+through `Connecting` and `Synchronizing`. `connectionReady` requires a GM,
+settled campaign and passive runtime, with ready game data or a missing optional
+datastore. `Disconnecting` and `Reconnecting` indicate an ongoing retirement;
+`Faulted` blocks replacement when cleanup cannot be verified. A successful
+native disconnect leaves the C# MCP host available. Host closure also retires
+the current adapter. Connection and campaign mutation authority are separate.
 The explicitly scoped 2F mode adds two individually approved mutation tools
-and a static mutation guide to this catalogue. Default discovery remains
-read-only.
+and a static mutation guide to this catalogue (21 tools total).
 
 `NativeMcpDiscovery` serves four static resource entries through the standard
 SDK `resources/list` and `resources/read` handlers. Each entry has name, title,

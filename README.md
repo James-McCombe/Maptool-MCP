@@ -15,7 +15,7 @@ includes [creature inspection](#creature-inspection-mvp-1b) and
 [spatial queries](#spatial-queries-mvp-1d) and [focused activity and chat](#focused-activity-and-chat-mvp-1e)
 extend that observer and use the same persistent connection per MCP server
 process. Default [tool discovery](#discover-tools-and-guides-mvp-1f) lists 16
-read-only tools and four optional guides. The [vanilla mutation readiness
+read-only tools, three connection management tools and four optional guides. The [vanilla mutation readiness
 mode](#vanilla-mutation-readiness-mvp-2f) adds two conditional tools for an
 explicitly scoped map with individual Windows owner approval. The
 [live vanilla GM trial](CHANGELOG.md#mvp-2f9-live-vanilla-gm-validation)
@@ -91,7 +91,14 @@ The MCP startup deadline allows another 60 seconds for setup.
 
 1. Poll `get_status` until `connected` is true, `synchronizing` is false
    and `campaign` is present. Confirm its identity before reading the map.
-   If the session reports `Disconnected`, restart the MCP server.
+   You can also explicitly start the configured connection with `connect_maptool`.
+   `disconnect_maptool` closes the native connection while keeping the MCP host
+   available. `reconnect_maptool` replaces the connection after verified cleanup.
+   These tools take no arguments and use the configured endpoint and credentials.
+   After disconnection, ordinary campaign calls do not restart Java. Use an
+   explicit connection tool and poll `get_status` until `connectionReady` is true.
+   Confirm the new campaign identity and refresh IDs and observation cursors.
+   `Faulted` means cleanup could not be verified and replacement is blocked.
 2. Call `list_maps` and choose the desired map by ID.
 3. Call `get_encounter` with `{"mapId":"<returned ID>"}`. Read the round
    and ordered participants. `entries[current]` identifies the current turn
@@ -238,10 +245,10 @@ were conducted offline.
 
 ## Discover tools and guides (MVP 1F)
 
-The default `--mcp` server exposes 16 read-only tools. During initialization it provides
+The default `--mcp` server exposes 19 tools, including three connection management tools. During initialization it provides
 short server instructions describing GM authority, session readiness and untrusted
 campaign content. Standard `tools/list` returns stable tool names, descriptive
-titles grouped by purpose, input schemas and read-only annotations. Use the
+titles grouped by purpose, input schemas and operation annotations. Use the
 tool names when invoking operations.
 
 Clients supporting standard MCP resources can optionally call `resources/list`
@@ -300,7 +307,7 @@ add-ons, absence of campaign, GM and token macros or library tokens, and no fog
 on the selected map. The owner must independently ensure vanilla and
 single-writer conditions.
 
-`tools/list` contains 18 tools in this opted-in session. Two of these tools
+`tools/list` contains 21 tools in this opted-in session. Two of these tools
 have a preview mode, used by default when `previewOnly` is omitted or true.
 The following are schematic **preview arguments**, using placeholders for IDs
 obtained from the authorized campaign, `list_maps` and token inspection.

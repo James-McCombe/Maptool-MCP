@@ -198,7 +198,16 @@ to consumers with differing privileges. Subscriptions, access to a tool's
 description and receipt of events confer no execution or mutation authority.
 Per-consumer visibility enforcement and shared notification delivery remain
 future work. Existing MCP processes serve trusted GM consumers through local
-stdio and retain their own native sessions.
+stdio. Each C# MCP host owns at most one active Java native connection at a
+time. Connection management is independent of the MCP transport lifetime.
+Explicit connect, disconnect and reconnect operations use the same ownership
+boundary as initial lazy startup. Retirement stops new campaign requests,
+cancels outstanding requests and revokes the connection's mutation bridge.
+Replacement requires verified child cleanup and fresh native authentication
+and synchronization. An uncertain mutation outcome blocks further mutations
+for the host session pending owner review. Host termination still retires the
+owned adapter. Persistence across conversations depends on the MCP host
+remaining active.
 
 ## Native mechanics and integration boundaries
 
