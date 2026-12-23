@@ -1,0 +1,11 @@
+--- a/src/main/java/net/rptools/maptool/server/ServerHandshake.java
++++ b/src/main/java/net/rptools/maptool/server/ServerHandshake.java
+@@ -326,6 +326,8 @@
+             .setServerPolicyDto(server.getPolicy().toDto())
+             .setGameDataDto(new DataStoreManager().toDto().get())
+             .setAddOnLibraryListDto(new LibraryManager().addOnLibrariesToDto().get());
++    connectionSuccessfulMsg.setAddOnLibraryListDto(net.rptools.maptool.isolatedhost.IsolatedHost
++        .fixtureAdvertisement(connectionSuccessfulMsg.getAddOnLibraryListDto()));
+     net.rptools.maptool.isolatedhost.IsolatedHost.requireObserverSuccess(player, connectionSuccessfulMsg.build());
+     var handshakeMsg =
+         HandshakeMsg.newBuilder().setConnectionSuccessfulMsg(connectionSuccessfulMsg).build();

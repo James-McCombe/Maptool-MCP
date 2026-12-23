@@ -1,0 +1,41 @@
+--- a/net/rptools/maptool/headless/NativeExecution.java
++++ b/net/rptools/maptool/headless/NativeExecution.java
+@@ -460,6 +460,26 @@
+         return authorization;
+     }
+ 
++    /** Guarded only in the isolated datastore build, with one fixed synthetic archive and writer. */
++    static Authorization authorizeOrdinaryDatastore(IsolatedDatastoreClient.DatastoreClient client, JsonObject parameters) {
++        requireRuntimeContext(client);
++        client.requireOrdinaryContext(false);
++        invalidateStale();
++        requireRuntimeContext(client);
++        client.requireOrdinaryContext(false);
++        var reference = IsolatedOrdinaryWriter.reference();
++        if (parameters == null || !reference.equals(NativeAddOns.resolve(parameters.get("namespace").getAsString(),
++                parameters.get("assetKey").getAsString())) || !NativeAddOns.isOnlyReference(reference)
++                || !Arrays.equals(OrdinaryFixture.archive(), NativeLibraryAssets.verifiedArchive(parameters))
++                || new LibraryManager().addOnLibraryExists(reference.namespace()) || !initializations.isEmpty())
++            throw new IllegalStateException("Isolated ordinary datastore authorization unavailable");
++        var library = NativeLibraryAssets.prepared(parameters);
++        client.grantOrdinary();
++        var authorization = new Authorization(client, reference, library, Scope.ORDINARY_ONLY, VanillaFixture.CAMPAIGN_ID);
++        initializations.put(authorization, new Initialization(authorization));
++        return authorization;
++    }
++
+     static State state(Authorization authorization) {
+         var initialization = initializations.get(authorization);
+         return initialization == null ? State.STALE : initialization.state();
+@@ -493,7 +513,10 @@
+ 
+     static void requirePrerequisites(Authorization authorization) {
+         if (authorization == null) throw new IllegalArgumentException("Missing library authorization");
+-        if (authorization.connectedProbe()) {
++        if (authorization.client instanceof IsolatedDatastoreClient.DatastoreClient client) {
++            requireRuntimeContext(client);
++            client.requireOrdinaryContext(true);
++        } else if (authorization.connectedProbe()) {
+             var client = (NativeConnectedFixtureClient) authorization.client;
+             if (authorization.rehearsalFixture() != null)
+                 requireConnectedRehearsalContext(client, authorization.approvedCampaignId, true);

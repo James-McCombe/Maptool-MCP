@@ -13,6 +13,7 @@ import net.rptools.clientserver.simple.MessageHandler;
 import net.rptools.clientserver.simple.connection.Connection;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
+import net.rptools.maptool.model.library.proto.AddOnLibraryListDto;
 import net.rptools.maptool.server.ClientHandshake;
 import net.rptools.maptool.server.proto.*;
 import net.rptools.maptool.util.cipher.CipherUtil;
@@ -156,12 +157,16 @@ abstract class IsolatedFixtureTransport implements Connection {
             var success = message.getConnectionSuccessfulMsg();
             if (success.getRoleDto() != RoleDto.GM || !success.hasGameDataDto()
                     || !validGameData(success.getGameDataDto())
-                    || success.getAddOnLibraryListDto().getLibrariesCount() != 0
+                    || !validAddOns(success.getAddOnLibraryListDto())
                     || !success.hasServerPolicyDto() || !validServerPolicy(success.getServerPolicyDto())) return false;
             authenticated = true;
             return true;
         }
         return false;
+    }
+
+    protected boolean validAddOns(AddOnLibraryListDto libraries) {
+        return libraries.getLibrariesCount() == 0;
     }
 
     protected boolean validServerPolicy(ServerPolicyDto policy) {

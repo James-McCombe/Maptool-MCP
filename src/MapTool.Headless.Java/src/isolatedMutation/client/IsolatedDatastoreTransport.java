@@ -6,22 +6,31 @@ import java.io.IOException;
 import java.util.Arrays;
 import net.rptools.clientserver.simple.connection.Connection;
 import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
+import net.rptools.maptool.model.library.proto.AddOnLibraryListDto;
 import net.rptools.maptool.server.proto.CampaignDto;
 import net.rptools.maptool.server.proto.Message;
 
 /** One exact synthetic datastore update and one read of the unchanged map. */
 final class IsolatedDatastoreTransport extends IsolatedFixtureTransport {
     private final DatastoreWriteEvidence evidence;
+    private final boolean ordinary;
     private volatile boolean wireDataVerified;
+    private volatile boolean wireAddOnsVerified;
     private volatile int reads;
     private volatile boolean readVerified;
 
     IsolatedDatastoreTransport(Connection delegate, String username, DatastoreWriteEvidence evidence) {
+        this(delegate, username, evidence, false);
+    }
+
+    IsolatedDatastoreTransport(Connection delegate, String username, DatastoreWriteEvidence evidence, boolean ordinary) {
         super(delegate, username);
         this.evidence = evidence;
+        this.ordinary = ordinary;
     }
 
     boolean wireDataVerified() { return wireDataVerified; }
+    boolean wireAddOnsVerified() { return wireAddOnsVerified; }
     int reads() { return reads; }
     boolean readVerified() { return readVerified; }
 
@@ -35,6 +44,13 @@ final class IsolatedDatastoreTransport extends IsolatedFixtureTransport {
         DatastoreFixture.assertData(data, !writer);
         require(!wireDataVerified);
         wireDataVerified = true;
+        return true;
+    }
+
+    @Override protected boolean validAddOns(AddOnLibraryListDto libraries) {
+        if (!ordinary) return libraries.getLibrariesCount() == 0;
+        require(!wireAddOnsVerified && libraries.equals(OrdinaryFixture.advertisement()));
+        wireAddOnsVerified = true;
         return true;
     }
 
@@ -85,7 +101,8 @@ final class IsolatedDatastoreTransport extends IsolatedFixtureTransport {
     }
 
     synchronized boolean complete() {
-        return clean() && closing && !delegate.isAlive() && wireDataVerified && readVerified && reads == 1
+        return clean() && closing && !delegate.isAlive() && wireDataVerified && (!ordinary || wireAddOnsVerified)
+                && readVerified && reads == 1
                 && !readOutstanding && initialCampaign != null
                 && (writer ? evidence.completeLocally() : evidence.untouched());
     }

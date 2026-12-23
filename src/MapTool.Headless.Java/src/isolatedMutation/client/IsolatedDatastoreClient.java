@@ -32,6 +32,7 @@ import net.rptools.maptool.model.GUID;
 import net.rptools.maptool.model.gamedata.DataStoreManager;
 import net.rptools.maptool.model.gamedata.MTScriptDataConversion;
 import net.rptools.maptool.model.gamedata.proto.GameDataValueDto;
+import net.rptools.maptool.model.library.LibraryManager;
 import net.rptools.maptool.model.player.LocalPlayer;
 import net.rptools.maptool.model.player.Player;
 import net.rptools.maptool.server.ServerCommand;
@@ -55,7 +56,8 @@ public final class IsolatedDatastoreClient {
             Path root = Path.of(System.getProperty("isolated.root")).toRealPath();
             Path data = Path.of(System.getProperty("MAPTOOL_DATADIR")).toRealPath();
             require(data.startsWith(root) && !root.equals(data));
-            require(args.length == 2 && (args[1].equals("writer") || args[1].equals("callback-writer") || args[1].equals("observer")));
+            require(args.length == 2 && java.util.List.of("writer", "callback-writer", "observer", "ordinary-writer",
+                    "ordinary-observer").contains(args[1]));
             Path destination = Path.of(args[0]).toAbsolutePath().normalize();
             require(args[0].equals(destination.toString()) && destination.getParent().equals(root)
                     && destination.getFileName().toString().endsWith(".jsonl") && !Files.exists(destination));
@@ -93,6 +95,7 @@ public final class IsolatedDatastoreClient {
     private static final class Session {
         private final boolean writer;
         private final boolean callbackWriter;
+        private final boolean ordinaryWriter, ordinaryObserver;
         private final int port;
         private final String username;
         private final Path report;
@@ -102,10 +105,15 @@ public final class IsolatedDatastoreClient {
         private MapToolClient client;
         private volatile ZoneDto baseline;
         private volatile boolean dataChanged, nativeDataVerified;
+        private volatile boolean ordinaryArchivePrepared, ordinaryRegistered;
+        private volatile Boolean ordinaryPreflightExecutionReady = false, ordinaryExecutionReady = false;
+        private volatile NativeExecution.Initialization ordinaryInitialization;
         private boolean failed;
 
         Session(String role, int port, Path report) throws IOException {
-            writer = !role.equals("observer");
+            ordinaryWriter = role.equals("ordinary-writer");
+            ordinaryObserver = role.equals("ordinary-observer");
+            writer = !role.equals("observer") && !ordinaryObserver;
             callbackWriter = role.equals("callback-writer");
             this.port = port;
             this.report = report;
@@ -122,8 +130,8 @@ public final class IsolatedDatastoreClient {
                 var player = new LocalPlayer(username, secret);
                 var connection = ConnectionFactory.getInstance().createConnection(username,
                         new RemoteServerConfig.Socket("127.0.0.1", port));
-                transport = new IsolatedDatastoreTransport(connection, username, evidence);
-                client = new DatastoreClient(player, transport, writer, evidence);
+                transport = new IsolatedDatastoreTransport(connection, username, evidence, ordinaryWriter || ordinaryObserver);
+                client = new DatastoreClient(player, transport, writer, evidence, ordinaryWriter);
 
                 stage = "native-runtime";
                 MapTool.initializeStageOne(client);
@@ -146,6 +154,18 @@ public final class IsolatedDatastoreClient {
                 VanillaFixture.assertZone(baseline, current.zone());
                 onEdt(() -> { verifyCampaign(); return null; });
                 verifyData(!writer);
+                JsonObject ordinaryParameters = null;
+                if (ordinaryWriter) {
+                    stage = "ordinary-archive-preparation";
+                    onEdt(() -> {
+                        require(healthy());
+                        NativeContext.switchMap(client.getCampaign().getZone(MAP_ID));
+                        return null;
+                    });
+                    ordinaryParameters = IsolatedOrdinaryWriter.prepare();
+                    ordinaryArchivePrepared = true;
+                }
+                verifyOrdinaryRegistration(false);
                 publish("ready");
 
                 if (writer) {
@@ -161,6 +181,9 @@ public final class IsolatedDatastoreClient {
                     if (callbackWriter) {
                         stage = "callback-transfer";
                         runCallbackTransfer(callbackFrame);
+                    } else if (ordinaryWriter) {
+                        stage = "ordinary-initialization";
+                        runOrdinary(ordinaryParameters);
                     } else {
                         stage = "script";
                         runFixedScript();
@@ -180,6 +203,7 @@ public final class IsolatedDatastoreClient {
                 stage = "final-local-comparison";
                 verifyData(true);
                 onEdt(() -> { verifyCampaign(); return null; });
+                verifyOrdinaryRegistration(ordinaryWriter);
             } catch (Throwable failure) {
                 primary = failure;
                 if (!evidence.hasFailure()) evidence.fail(stage);
@@ -216,6 +240,36 @@ public final class IsolatedDatastoreClient {
             onEdt(() -> {
                 require(healthy());
                 executeCallbackTransfer(client, evidence, capturedFrame);
+                return null;
+            });
+        }
+
+        private void runOrdinary(JsonObject parameters) throws Exception {
+            var fixture = (DatastoreClient) client;
+            // Until measured around the grant and its completion, readiness is unknown.
+            ordinaryPreflightExecutionReady = null;
+            ordinaryExecutionReady = null;
+            var run = onEdt(() -> {
+                require(healthy() && ordinaryArchivePrepared);
+                var initialized = IsolatedOrdinaryWriter.begin(fixture, parameters,
+                        ready -> ordinaryPreflightExecutionReady = ready);
+                ordinaryInitialization = initialized.initialization();
+                return initialized;
+            });
+            ordinaryInitialization.await(25, TimeUnit.SECONDS);
+            onEdt(() -> {
+                require(healthy());
+                ordinaryExecutionReady = NativeExecution.executionReady(run.authorization());
+                require(Boolean.FALSE.equals(ordinaryExecutionReady));
+                IsolatedOrdinaryWriter.verifyCompleted(fixture, run, evidence);
+                ordinaryRegistered = true;
+                return null;
+            });
+        }
+
+        private void verifyOrdinaryRegistration(boolean registered) throws Exception {
+            if (ordinaryWriter || ordinaryObserver) onEdt(() -> {
+                require(new LibraryManager().addOnLibraryExists(DatastoreFixture.NAMESPACE) == registered);
                 return null;
             });
         }
@@ -265,7 +319,9 @@ public final class IsolatedDatastoreClient {
                     && client.getPlayer().isGM() && Window.getWindows().length == 0
                     && StageOne.campaignGeneration() == 1 && NativeEvents.mutationPolicyAvailable()
                     && client.getCampaign() != null && client.getCampaign().getId().toString().equals(VanillaFixture.CAMPAIGN_ID)
-                    && "ready".equals(NativeGameData.status()) && NativeAddOns.isUnchangedEmptyHandshake()
+                    && "ready".equals(NativeGameData.status()) && (ordinaryWriter || ordinaryObserver
+                        ? transport.wireAddOnsVerified() && NativeAddOns.isOnlyReference(IsolatedOrdinaryWriter.reference())
+                        : NativeAddOns.isUnchangedEmptyHandshake())
                     && client.getPlayerList().size() == 2 && client.getPlayerList().stream()
                         .collect(Collectors.toMap(Player::getName, Player::getRole))
                         .equals(Map.of(IsolatedFixtureTransport.HOST, Player.Role.GM, username, Player.Role.GM));
@@ -283,7 +339,8 @@ public final class IsolatedDatastoreClient {
         private String awaitControl(BufferedReader input, int limit) throws Exception {
             var control = new CompletableFuture<String>();
             Thread.ofVirtual().start(() -> {
-                try { control.complete(callbackWriter ? DatastoreCallbackTransfer.readControl(input, limit) : input.readLine()); }
+                try { control.complete(callbackWriter || ordinaryWriter || ordinaryObserver
+                        ? DatastoreCallbackTransfer.readControl(input, limit) : input.readLine()); }
                 catch (Exception failure) { control.completeExceptionally(failure); }
             });
             while (!control.isDone()) {
@@ -350,6 +407,16 @@ public final class IsolatedDatastoreClient {
             result.addProperty("type", type);
             result.addProperty("username", username);
             result.addProperty("callbackWriter", callbackWriter);
+            if (ordinaryWriter || ordinaryObserver) {
+                result.addProperty("ordinaryWriter", ordinaryWriter);
+                result.addProperty("ordinaryObserver", ordinaryObserver);
+                result.addProperty("ordinaryArchivePrepared", ordinaryArchivePrepared);
+                result.addProperty("ordinaryRegistered", ordinaryRegistered);
+                result.addProperty("ordinaryNativeFinished", ordinaryInitialization != null && ordinaryInitialization.nativeFinished());
+                result.addProperty("ordinaryPreflightExecutionReady", ordinaryPreflightExecutionReady);
+                result.addProperty("ordinaryExecutionReady", ordinaryExecutionReady);
+                result.addProperty("ordinaryWriteCompleted", client instanceof DatastoreClient fixture && fixture.ordinaryWriteCompleted());
+            }
             result.addProperty("getZoneCount", transport == null ? 0 : transport.reads());
             result.addProperty("wireDataVerified", transport != null && transport.wireDataVerified());
             result.addProperty("nativeDataVerified", nativeDataVerified);
@@ -410,11 +477,22 @@ public final class IsolatedDatastoreClient {
     }
 
     /** Native commands are independently confined before entering ServerCommandClientImpl. */
-    static final class DatastoreClient extends MapToolClient {
+    static final class DatastoreClient extends MapToolClient implements NativeRehearsalClient {
         private final ServerCommand commands;
+        private final IsolatedDatastoreTransport transport;
+        private final IsolatedOrdinaryWriter ordinary;
+        private boolean ordinaryGranted;
 
         DatastoreClient(LocalPlayer player, IsolatedDatastoreTransport transport, boolean writer, DatastoreWriteEvidence evidence) {
+            this(player, transport, writer, evidence, false);
+        }
+
+        DatastoreClient(LocalPlayer player, IsolatedDatastoreTransport transport, boolean writer, DatastoreWriteEvidence evidence,
+                        boolean ordinaryWriter) {
             super(player, transport);
+            require(!ordinaryWriter || writer);
+            this.transport = transport;
+            ordinary = ordinaryWriter ? new IsolatedOrdinaryWriter(evidence) : null;
             var nativeCommands = super.getServerCommand();
             commands = (ServerCommand) Proxy.newProxyInstance(ServerCommand.class.getClassLoader(), new Class<?>[]{ServerCommand.class},
                     (proxy, method, args) -> {
@@ -427,7 +505,8 @@ public final class IsolatedDatastoreClient {
                                 || !(args[0] instanceof String type) || !(args[1] instanceof String namespace)
                                 || !(args[2] instanceof GameDataValueDto value) || !transport.clean())
                             throw evidence.fail("command-rejected");
-                        evidence.acceptNotification(type, namespace, value);
+                        if (ordinary == null) evidence.acceptNotification(type, namespace, value);
+                        else ordinary.acceptWrite(type, namespace, value);
                         try {
                             nativeCommands.updateData(type, namespace, value);
                             evidence.commandReturned();
@@ -439,9 +518,33 @@ public final class IsolatedDatastoreClient {
         }
 
         @Override public ServerCommand getServerCommand() { return commands; }
+
+        void requireOrdinaryContext(boolean granted) {
+            require(ordinary != null && ordinaryGranted == granted && "client".equals(System.getProperty("isolated.mode"))
+                    && transport.clean() && transport.wireDataVerified() && transport.wireAddOnsVerified()
+                    && transport.readVerified() && transport.reads() == 1 && getState() == State.Connected
+                    && getConnection().isAlive() && getPlayer().getName().equals(IsolatedFixtureTransport.WRITER)
+                    && StageOne.campaignGeneration() == 1 && Window.getWindows().length == 0
+                    && getCampaign().getId().toString().equals(VanillaFixture.CAMPAIGN_ID)
+                    && NativeAddOns.isOnlyReference(IsolatedOrdinaryWriter.reference())
+                    && getPlayerList().size() == 2 && getPlayerList().stream().collect(Collectors.toMap(Player::getName, Player::getRole))
+                        .equals(Map.of(IsolatedFixtureTransport.HOST, Player.Role.GM, IsolatedFixtureTransport.WRITER, Player.Role.GM)));
+        }
+
+        void grantOrdinary() {
+            requireOrdinaryContext(false);
+            ordinaryGranted = true;
+        }
+
+        boolean ordinaryWriteCompleted() { return ordinary != null && ordinary.completed(); }
+
+        @Override public NativeFixtureClient.Rehearsal rehearsal() { return ordinary; }
+        @Override public void beforeWrite(String type, String namespace, String property) { ordinary.beforeWrite(type, namespace, property); }
+        @Override public void afterWrite() { ordinary.afterWrite(); }
+        @Override public void cancelPendingWrite() { ordinary.cancelPendingWrite(); }
     }
 
-    private static <T> T onEdt(Callable<T> operation) throws Exception {
+    static <T> T onEdt(Callable<T> operation) throws Exception {
         var result = new CompletableFuture<T>();
         EventQueue.invokeLater(() -> {
             if (result.isCancelled()) return;

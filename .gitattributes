@@ -2,3 +2,5 @@
 src/MapTool.Headless.Java/native-stage-one.patch text eol=lf whitespace=-blank-at-eol
 src/MapTool.Headless.Java/src/isolatedHost/host.patch text eol=lf whitespace=-blank-at-eol
 src/MapTool.Headless.Java/src/isolatedPathfinding/walker.patch text eol=lf whitespace=-blank-at-eol
+src/MapTool.Headless.Java/src/isolatedMutation/client/ordinary-execution.patch text eol=lf whitespace=-blank-at-eol
+src/MapTool.Headless.Java/src/isolatedMutation/host/ordinary-advertisement.patch text eol=lf whitespace=-blank-at-eol

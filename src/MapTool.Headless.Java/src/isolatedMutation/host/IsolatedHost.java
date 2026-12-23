@@ -33,10 +33,12 @@ import net.rptools.maptool.headless.EncounterFixture;
 import net.rptools.maptool.headless.GameplayFixture;
 import net.rptools.maptool.headless.IsolatedNetworkGuard;
 import net.rptools.maptool.headless.IsolatedPreferencesFactory;
+import net.rptools.maptool.headless.OrdinaryFixture;
 import net.rptools.maptool.headless.VanillaFixture;
 import net.rptools.maptool.model.gamedata.DataStoreManager;
 import net.rptools.maptool.model.gamedata.GameDataImporter;
 import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
+import net.rptools.maptool.model.library.proto.AddOnLibraryListDto;
 import net.rptools.maptool.model.player.LocalPlayer;
 import net.rptools.maptool.model.player.Player;
 import net.rptools.maptool.model.player.PlayerDatabaseFactory;
@@ -86,7 +88,7 @@ public final class IsolatedHost {
     private static volatile String modelCheck;
     private static Path report;
     private static boolean reportCreated;
-    private static boolean encounter, chase, gameplay, datastore;
+    private static boolean encounter, chase, gameplay, datastore, ordinary;
     private static String gmPassword, playerPassword;
     private static CampaignDto campaignBaseline;
     private static ZoneDto originalZone, finalZone, desktopBaseline;
@@ -101,13 +103,14 @@ public final class IsolatedHost {
     public static void main(String[] args) {
         try {
             if (args.length != 1 && !(args.length == 2
-                    && List.of("encounter", "chase", "gameplay", "datastore").contains(args[1]))) {
+                    && List.of("encounter", "chase", "gameplay", "datastore", "ordinary").contains(args[1]))) {
                 throw new IllegalArgumentException("Invalid host arguments");
             }
             encounter = args.length == 2 && "encounter".equals(args[1]);
             chase = args.length == 2 && "chase".equals(args[1]);
             gameplay = args.length == 2 && "gameplay".equals(args[1]);
-            datastore = args.length == 2 && "datastore".equals(args[1]);
+            ordinary = args.length == 2 && "ordinary".equals(args[1]);
+            datastore = ordinary || (args.length == 2 && "datastore".equals(args[1]));
             IsolatedNetworkGuard.requireMode("host");
             if (!IsolatedPreferencesFactory.isActive() || java.awt.GraphicsEnvironment.isHeadless()) {
                 throw new IllegalStateException("Isolated graphical runtime required");
@@ -284,12 +287,18 @@ public final class IsolatedHost {
         }
     }
 
+    public static AddOnLibraryListDto fixtureAdvertisement(AddOnLibraryListDto original) {
+        require(original.getLibrariesCount() == 0, "Unexpected native add-on advertisement");
+        return ordinary ? OrdinaryFixture.advertisement() : original;
+    }
+
     public static void requireObserverSuccess(Player player, ConnectionSuccessfulMsg message) {
         try {
             require(validIdentity(handshakeFrames.get(), authenticated, sessionName, player.getName(), player.isGM())
                     && message.hasGameDataDto()
                     && message.hasServerPolicyDto() && policyBaseline.equals(message.getServerPolicyDto())
-                    && message.getAddOnLibraryListDto().getLibrariesCount() == 0, "Unexpected GM handshake model");
+                    && message.getAddOnLibraryListDto().equals(fixtureAdvertisement(
+                            AddOnLibraryListDto.getDefaultInstance())), "Unexpected GM handshake model");
             if (datastore) DatastoreFixture.assertData(message.getGameDataDto(), sessionNumber == 1);
             else require(dataBaseline.equals(message.getGameDataDto()), "Unexpected GM handshake datastore");
             authenticated = true;
