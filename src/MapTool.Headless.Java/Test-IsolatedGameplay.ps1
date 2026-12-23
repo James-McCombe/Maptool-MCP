@@ -283,6 +283,9 @@ function Test-IsolatedGameplayOffline($HostBuild, $ClientBuild, [string] $Tempor
     foreach ($case in @('success', 'script-success', 'wrong-target', 'reordered', 'duplicate', 'observer', 'unarmed', 'raw-frame', 'mismatched-frame', 'delegate-error')) {
         Invoke-IsolatedMutationOfflineTest $ClientBuild 'client' 'net.rptools.maptool.headless.IsolatedDatastoreTransportTests' "PASS isolated datastore transport $case" $TemporaryDirectory @($case)
     }
+    foreach ($case in @('changed', 'identical', 'wrong-target', 'reordered', 'duplicate', 'late', 'delegate-error')) {
+        Invoke-IsolatedMutationOfflineTest $ClientBuild 'rehearsal' 'net.rptools.maptool.headless.IsolatedDatastoreCallbackTests' "PASS isolated datastore callback $case" $TemporaryDirectory @($case)
+    }
     & (Join-Path $PSScriptRoot 'OfflineGameplayTests.ps1') -JavaExe $ClientBuild.JavaExe -ClassPath $ClientBuild.ClassPath -IsolatedBoundaryOnly
 }
 

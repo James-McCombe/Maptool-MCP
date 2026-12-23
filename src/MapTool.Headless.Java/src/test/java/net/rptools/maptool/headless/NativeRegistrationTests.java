@@ -126,6 +126,17 @@ public final class NativeRegistrationTests {
     }
 
     static NativeFixtureClient startFixture(String scenario, NativeFixtureClient client) throws Exception {
+        var data = DataStoreDto.newBuilder().setDataStoreType("default");
+        if (!scenario.equals("absent-namespace")) {
+            var namespace = GameDataDto.newBuilder().setType(TYPE).setNamespace(DATA_NAMESPACE);
+            if (!scenario.equals("absent-flag")) namespace.addValues(GameDataValueDto.newBuilder()
+                    .setName(FLAG).setBooleanValue(scenario.equals("true-flag")));
+            data.addData(namespace);
+        }
+        return startFixture(data.build(), client);
+    }
+
+    static NativeFixtureClient startFixture(DataStoreDto data, NativeFixtureClient client) throws Exception {
         MapTool.initializeStageOne(client);
         EventQueue.invokeAndWait(() -> {
             client.getPlayer().setRole(Player.Role.GM);
@@ -138,13 +149,6 @@ public final class NativeRegistrationTests {
             StageOne.campaignReceived();
             NativeAdapter.selection.reconcile(client);
         });
-        var data = DataStoreDto.newBuilder().setDataStoreType("default");
-        if (!scenario.equals("absent-namespace")) {
-            var namespace = GameDataDto.newBuilder().setType(TYPE).setNamespace(DATA_NAMESPACE);
-            if (!scenario.equals("absent-flag")) namespace.addValues(GameDataValueDto.newBuilder()
-                    .setName(FLAG).setBooleanValue(scenario.equals("true-flag")));
-            data.addData(namespace);
-        }
         NativeGameData.receiveHandshake(ConnectionSuccessfulMsg.newBuilder().setGameDataDto(data).build());
         EventQueue.invokeAndWait(() -> {});
 
@@ -156,9 +160,7 @@ public final class NativeRegistrationTests {
     }
 
     static byte[] archive(Map<String, String> overrides) throws Exception {
-        var bytes = new ByteArrayOutputStream();
-        try (var zip = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {
-            var entries = new java.util.HashMap<>(Map.of(
+        var entries = new java.util.HashMap<>(Map.of(
                     "library.json", "{\"namespace\":\"" + NAMESPACE + "\",\"version\":\"1\",\"allowsUriAccess\":true}",
                     "events.json", "{\"events\":[{\"name\":\"onFirstInit\",\"js\":\"public/first.js\",\"mts\":\"first\"},{\"name\":\"onInit\",\"js\":\"public/init.js\",\"mts\":\"init\"}]}",
                     "library/public/first.js", "MTScript.registerMacro('fixture.firstprobe', () => 42); MTScript.registerMacro('fixture.unused', () => {throw new Error('unused');});",
@@ -166,7 +168,13 @@ public final class NativeRegistrationTests {
                     "library/mtscript/public/first.mts", callback("first"),
                     "library/mtscript/public/init.mts", callback("init"),
                     "library/mtscript/public/target.mts", "[h:assert(0, 'unexpected target invocation', 0)]"));
-            entries.putAll(overrides);
+        entries.putAll(overrides);
+        return archiveEntries(entries);
+    }
+
+    static byte[] archiveEntries(Map<String, String> entries) throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        try (var zip = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {
             for (var entry : entries.entrySet()) {
                 zip.putNextEntry(new ZipEntry(entry.getKey()));
                 zip.write(entry.getValue().getBytes(StandardCharsets.UTF_8));
@@ -182,12 +190,16 @@ public final class NativeRegistrationTests {
     }
 
     static JsonObject prepare(byte[] bytes) throws Exception {
+        return prepare(NAMESPACE, bytes);
+    }
+
+    static JsonObject prepare(String namespace, byte[] bytes) throws Exception {
         String key = new MD5Key(bytes).toString();
         NativeAddOns.receiveHandshake(AddOnLibraryListDto.newBuilder().addLibraries(
                 AddOnLibraryListDto.AddOnLibraryEntryDto.newBuilder().setMd5Hash(key)
-                        .setDetails(AddOnLibraryDto.newBuilder().setNamespace(NAMESPACE).setVersion("1"))).build());
+                        .setDetails(AddOnLibraryDto.newBuilder().setNamespace(namespace).setVersion("1"))).build());
         var parameters = new JsonObject();
-        parameters.addProperty("namespace", NAMESPACE);
+        parameters.addProperty("namespace", namespace);
         parameters.addProperty("assetKey", key);
         EventQueue.invokeAndWait(() -> {
             NativeLibraryAssets.request(parameters, ignored -> {});
