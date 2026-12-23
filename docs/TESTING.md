@@ -77,10 +77,12 @@ for broader validation.
 ## Model allocation
 
 - **GPT-6 Luna — Light** handles routine compilation, test execution,
-  regression runs and accurate result reporting. Do not spawn subagents solely
-  to execute deterministic test commands.
-- **GPT-6.2 Sol — Medium** investigates meaningful failures and difficult
-  debugging when evidence needs reasoning beyond deterministic diagnostics.
+  regression runs and accurate result reporting. Delegate independent deterministic
+  testing when parallel execution provides meaningful benefit, following
+  [DEVELOPMENT.md](DEVELOPMENT.md#parallel-testing-and-regression-delegation).
+- **GPT-6.2 Sol — Medium** coordinates validation as primary orchestrator and
+  investigates meaningful failures when evidence needs reasoning beyond
+  deterministic diagnostics.
 - **GPT-6 Astra — Medium** independently reviews difficult cross-system,
   security or architectural failures when an independent perspective adds
   value.

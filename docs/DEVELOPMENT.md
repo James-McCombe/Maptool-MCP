@@ -51,8 +51,8 @@ questions.
   capacity is available.
 - Delegate only when parallel execution provides meaningful benefit after
   accounting for context loading, coordination and integration. Prefer direct
-  execution for small, sequential, routine or tightly coupled work. Do not
-  create agents solely to execute deterministic tests.
+  execution for small, sequential, routine or tightly coupled work. Delegate
+  independent testing when parallel execution provides meaningful benefit.
 - Give each agent a distinct objective and deliverable, minimum relevant
   context, permitted files and operations, dependencies, required checks and
   stop/escalation conditions. Start investigations read-only. Use sequential
@@ -102,9 +102,24 @@ explicitly authorized assignments independently.
   proportionate investigation.
 - Escalate significant architectural decisions, scope changes, material
   risks, security concerns and authorization questions.
+
 Restrictions on live campaign mutations, credentials, Git publication and
 other explicitly protected operations remain mandatory. Execution autonomy
 does not grant additional authority beyond the approved scope.
+
+### Parallel testing and regression delegation
+
+Use lower-cost child agents for independent, deterministic testing when parallel execution provides meaningful benefit.
+
+- Keep test selection and coordination with the primary orchestrator.
+- Delegate independent C# and Java test suites or isolated regression scopes where useful.
+- Give each testing agent a defined scope, exact commands, relevant revision and reporting requirements.
+- Coordinate build outputs, test environments and shared resources to prevent interference.
+- Reuse valid passing results rather than repeating unchanged suites.
+- Have the primary orchestrator assess combined results, failures and milestone acceptance.
+- Do not delegate deterministic testing when setup and integration overhead exceeds the benefit.
+
+Testing agents report evidence; they do not independently expand testing scope or authorize live campaign operations.
 
 ## Progress and owner checkpoints
 
@@ -118,15 +133,16 @@ decides significant architecture and scope changes.
 
 ## Model selection
 
-Luna Light is the default orchestrator, including when subagents are active.
+Sol Medium is the preferred MapTool MCP primary orchestrator, including
+when subagents are active.
 Choose models based on uncertainty, complexity and consequences of error, not
 task length alone. Do not use expensive reasoning for routine coordination or
 deterministic execution, and do not escalate merely because work takes time.
 
 | Model | Intended responsibilities |
 | --- | --- |
-| GPT-6 Luna — Light | Default orchestrator; routine implementation, diagnostics and deterministic testing/reporting. |
-| GPT-6.2 Sol — Medium | Uncertain investigations, difficult debugging and complex test design. |
+| GPT-6 Luna — Light | Bounded implementation, documentation, diagnostics and deterministic testing/reporting. |
+| GPT-6.2 Sol — Medium | Preferred primary orchestrator; integration, uncertain investigations, difficult debugging and complex test design. |
 | GPT-6 Astra — Medium | Selective independent architectural, security and integration reviews. |
 | GPT-6.3 Astra — High | Exceptional architectural problems and large persistent multi-stage objectives. |
 
