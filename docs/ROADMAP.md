@@ -126,7 +126,7 @@ session on MapTool 1.18.9. The owner confirmed agreement with
 - [ ] Game-specific diagonal movement rules.
 - [x] Token size and supported occupied footprint queries (offline).
 - [ ] Movement range calculations.
-- [ ] Reachability and movement options.
+- [ ] [Reachable destinations within a movement budget](#reachable-destinations-within-a-movement-budget).
 - [x] Bounded single-leg square-grid GM path preview.
 - [ ] Wider pathfinding support, including other grid types and viewpoints.
 - [x] Native terrain, topology and movement cost within the restricted GM preview.
@@ -157,6 +157,29 @@ references, including footprint sweep and topology preservation cases.
 This direction also provides native primitives for prospective map, token,
 drawing and asset operations, subject to individual authorization and authoritative
 verification of each write.
+
+### Reachable destinations within a movement budget
+
+The existing read-only `preview_movement_path` finds a route to a known
+destination. A separate read-only `get_reachable_cells(token, movement_budget)`
+would let an agent explore options before choosing a destination. It would
+return all reachable cells and their costs in compact pages, with paths
+available on demand from the same snapshot. Neither query authorizes a move.
+
+For example, a fleeing creature might reach a distant square down a corridor
+or a nearer square around a corner. Its agent could compare separation from
+all known threats and check whether either route brings it closer to another
+enemy. Separate sight observations could help it judge whether the wall breaks
+line of sight. The game rules determine cover. The agent chooses the best
+escape route. The same search could support pursuit, following, flanking,
+retreat and general repositioning.
+
+MapTool 1.18.9's [native A* walker](NATIVE-PATHFINDING.md) searches toward a
+specified goal. Assess one bounded outward search sharing the native grid,
+footprint, barrier and step-cost calculations. Preserve alternating diagonal
+costs and discounted or zero-cost terrain. Define budget rounding, occupancy
+and movement policies. Report stale snapshots and incomplete searches
+explicitly so an agent can distinguish missing results from unreachable cells.
 
 ## Creature Awareness and Perception
 

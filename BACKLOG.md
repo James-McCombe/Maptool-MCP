@@ -121,6 +121,14 @@ or test execution. Retain MapTool 1.18.9 as the supported baseline.
 - [ ] Evaluate other grids, viewpoints, waypoint legs and movement policies
   against independent desktop cases. Keep movement execution and rules
   interpretation separate from route preview.
+- [ ] Assess [`get_reachable_cells(token, movement_budget)`](docs/ROADMAP.md#reachable-destinations-within-a-movement-budget)
+  as an independent read-only search. Keep `preview_movement_path` for a
+  known destination. Reuse native geometry and costs to list all reachable
+  cells within a map-unit budget, with compact pages and paths on demand.
+  Define occupancy and movement policies and flag stale or incomplete results.
+  A fleeing agent could compare a distant square with a nearer one behind a
+  wall, checking other threats, sight and possible cover separately. Tactical
+  choices and permission to move remain outside the search.
 - [x] Inspect native sight configuration, attached lights, separate global
   and token fog histories, and point samples of geometric token sight.
 - [ ] Defer the illuminated view and player visibility. Resolve the native
