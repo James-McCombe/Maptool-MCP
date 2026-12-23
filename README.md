@@ -17,8 +17,9 @@ extend that observer and use the same persistent connection per MCP server
 process. Default [tool discovery](#discover-tools-and-guides-mvp-1f) lists 16
 read-only tools and four optional guides. The [vanilla mutation readiness
 mode](#vanilla-mutation-readiness-mvp-2f) adds two conditional tools for an
-explicitly scoped map with individual Windows owner approval. Live owner
-validation remains a separate checkpoint. The movement preview matched
+explicitly scoped map with individual Windows owner approval. The
+[live vanilla GM trial](CHANGELOG.md#mvp-2f9-live-vanilla-gm-validation)
+verified denial, movement and initiative advancement. The movement preview matched
 [five GM desktop cases](CHANGELOG.md#mvp-1d4d-desktop-validation).
 Separate diagonal segment and geometric sight checks reached work limits,
 so broader spatial verification remains open.
@@ -259,17 +260,24 @@ the current observer's discovery interface. See the
 ## Vanilla mutation readiness (MVP 2F)
 
 MVP 2F.1–8 provides an opt-in native write path for a trusted local MCP
-consumer and an interactive Windows owner. A separately authorized live
-trial and observation of the real owner dialog remain pending in MVP 2F.9.
-Keep normal MCP operation read-only.
+consumer and an interactive Windows owner. Keep normal MCP operation read-only.
+The [MVP 2F.9 trial](CHANGELOG.md#mvp-2f9-live-vanilla-gm-validation) exercised
+the production approval dialog on one persistent connection. Each future
+operation requires its own authorization.
 
 For an authorized isolated, disposable vanilla session, build the console and
 native adapter as described above. Configure the same inherited native settings
-and GM credential. The following argument syntax is schematic. Substitute the
-explicitly authorized disposable endpoint and actual IDs only after identifying
-them through an ordinary observer session. Read `campaign.id` from the settled
-`get_status` result and the matching map ID from `list_maps`. Close that observer
-before starting the scoped session.
+and GM credential. Use the explicitly authorized endpoint. Identify the campaign
+and map before launching the scoped session using either method below.
+
+- For a single connection, read the IDs offline from the owner's saved
+  disposable campaign, as in MVP 2F.9.
+- With a separately authorized observer visit, read `campaign.id` from the
+  settled `get_status` result and the matching map ID from `list_maps`. Close
+  that observer before starting the scoped session.
+
+Substitute the IDs in the command below. Verify the live campaign ID, map,
+tokens, positions and initiative against the intended baseline before any mutation.
 
 ```text
 dotnet ./src/MapTool.Console/bin/Release/net10.0/MapTool.Console.dll --mcp --host 127.0.0.1 --port <isolated-port> --username <distinct-gm> --vanilla-single-writer <CAMPAIGNID>/<MAPID>

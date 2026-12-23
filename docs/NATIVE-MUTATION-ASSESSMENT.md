@@ -5,8 +5,12 @@
 Keep MapTool 1.18.9 and one persistent Java GM client managed by the C# MCP application. Start with an offline authorization and verification proof, then one initiative advance in a known vanilla fixture. Keep the 16-tool observer read-only by default. Neither version provides a complete headless replacement for desktop movement and framework callbacks.
 
 The [MVP 2F readiness checkpoint](../CHANGELOG.md#mvp-2f-persistent-vanilla-encounter-readiness)
-records the subsequent isolated MCP trials. The [framework assessment](#framework-compatibility-research-mvp-2g)
-below covers the remaining callback and fog risks. Live owner validation is pending.
+records the subsequent isolated MCP trials. The separately authorized
+[MVP 2F.9 live vanilla GM trial](../CHANGELOG.md#mvp-2f9-live-vanilla-gm-validation)
+verified individual denial and approval through the production MCP connection.
+Its scope excluded framework effects and fog exposure. The
+[framework assessment](#framework-compatibility-research-mvp-2g) below covers
+the remaining callback and fog risks.
 
 ## Evidence
 

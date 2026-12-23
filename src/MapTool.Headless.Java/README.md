@@ -191,7 +191,12 @@ records both full runs and their timings. The hidden
 desktop runtime and test approvals do not establish that the actual Windows
 owner dialog or the hosting GM/player UI behaves as intended.
 
-The separate MVP 2F.9 owner trial remains pending. Arrange an identified,
+The separate [MVP 2F.9 GM trial](../../CHANGELOG.md#mvp-2f9-live-vanilla-gm-validation)
+verified the production Windows approval dialog and native writes on one
+connection. The [launch instructions](../../README.md#vanilla-mutation-readiness-mvp-2f)
+describe how to obtain IDs from a disposable save and verify the live target.
+
+For any future trial, arrange an identified,
 disposable vanilla campaign with no macro, add-on, fog or concurrent editing
 dependencies, an active Windows owner desktop, and an independent settled
 server or fresh-session verification method. Explicit approval must name

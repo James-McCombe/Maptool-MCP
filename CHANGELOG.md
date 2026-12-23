@@ -1,5 +1,29 @@
 # Milestone history and validation
 
+## MVP 2F.9 live vanilla GM validation
+
+The production [scoped MCP launch](README.md#vanilla-mutation-readiness-mvp-2f)
+used one persistent GM connection to a disposable MapTool 1.18.9 campaign.
+Reading the saved campaign and map IDs offline avoided a discovery visit.
+Live checks confirmed the target, both tokens, the fog-free square grid,
+round 1 and the native two-cell route before the first dialog.
+
+| Windows owner decision | Authoritative result |
+| --- | --- |
+| Deny the move | `unsent` with reason `denied`. Both positions and the active turn stayed unchanged. |
+| Approve a fresh move proposal | `verified`. The active token moved two cells right (10 map units), including the expected previous position and ordered path. |
+| Approve Next once | `verified`. The second token became active in round 1. Both positions and initiative order were preserved. |
+
+The hosting GM confirmed the move, last path, availability of Revert Last
+Move, final turn, one join and one departure with no unexpected effects.
+A final authoritative refresh agreed. The MCP and Java processes exited
+and Windows confirmed TCP disconnection. The saved baseline's SHA-256
+remained unchanged. There was no desktop automation, macro execution,
+revert or automatic restoration.
+
+The owner did not observe initial button focus. This GM-only trial did
+not cover a player view, frameworks or broader authorization.
+
 ## MVP 2F persistent vanilla encounter readiness
 
 MVP 2F.1–8 introduced a [scoped MCP mode](README.md#vanilla-mutation-readiness-mvp-2f) with
@@ -41,8 +65,9 @@ original 2E hosted regression also passed.
 [Read-only 2G research](docs/NATIVE-MUTATION-ASSESSMENT.md#framework-compatibility-research-mvp-2g)
 confirmed the initiating desktop's framework hooks and fog effects require
 separate handling. No framework execution or personal campaign was involved.
-The production launch, real owner dialog and GM observation remain for a
-separately authorized 2F.9 trial. Bounded production authorization remains deferred.
+The [subsequent 2F.9 trial](#mvp-2f9-live-vanilla-gm-validation) covered the
+production launch, real owner dialog and GM observation. Bounded production
+authorization remains deferred.
 
 ## MVP 2E isolated vanilla mutation validation
 
