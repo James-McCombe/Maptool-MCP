@@ -121,8 +121,8 @@ final class NativeGameplayMovementTests {
         }
 
         void run(String scenario) {
-            if (scenario.equals("frame-query-rejected")) {
-                frameQueryRejected();
+            if (scenario.startsWith("frame-query-")) {
+                frameQuery(scenario);
                 return;
             }
             geometry();
@@ -241,7 +241,7 @@ final class NativeGameplayMovementTests {
             if (scenario.equals("pit-then-next")) advanceAfterPit();
         }
 
-        private void frameQueryRejected() {
+        private void frameQuery(String scenario) {
             var namespace = "fixture-frame-query";
             var frameName = "Synthetic dormant panel";
             var event = TokenMoveFunctions.ON_TOKEN_MOVE_COMPLETE_CALLBACK;
@@ -252,7 +252,15 @@ final class NativeGameplayMovementTests {
             fixture.decoy().putToken(library);
             var button = new MacroButtonProperties(1);
             button.setLabel(event);
-            button.setCommand("[h:probe=isFrameVisible('" + frameName + "')][h:tokens.denyMove=1]");
+            String query = switch (scenario) {
+                case "frame-query-closed" -> "[h:assert(isFrameVisible('" + frameName + "') == 0,'closed frame',0)]"
+                        + "[h:assert(ISFRAMEVISIBLE('Another dormant panel') == 0,'another closed frame',0)]";
+                case "frame-query-rejected" -> "[h:probe=isDialogVisible('" + frameName + "')]";
+                case "frame-query-arity" -> "[h:probe=isFrameVisible('" + frameName + "','extra')]";
+                case "frame-query-reserved" -> "[h:probe=isFrameVisible('MapTool-Internal:fixture')]";
+                default -> throw new AssertionError("Unknown frame query scenario");
+            };
+            button.setCommand(query + "[h:tokens.denyMove=1]");
             button.setAllowPlayerEdits(false);
             button.setTokenId(library);
             library.saveMacro(button);
@@ -272,18 +280,27 @@ final class NativeGameplayMovementTests {
                         TokenMoveFunctions.ON_TOKEN_MOVE_DENY_VARIABLE,
                         Map.of(TokenMoveFunctions.ON_TOKEN_MOVE_COUNT_VARIABLE, 1));
             }
-            // Native veto polling treats parser failures as no veto. Its return alone
-            // would therefore incorrectly classify this incomplete callback as success.
-            check(!veto, "native polling did not reach the synthetic post-query veto assignment");
-            check(observations.size() == 2, "one unsupported interaction and one local parser error: " + observations);
-            var unsupported = observations.getFirst();
-            check(unsupported.kind().equals("unsupported") && unsupported.blocksReadiness()
-                    && "isFrameVisible".equals(unsupported.details().get("operation"))
-                    && List.of(frameName).equals(unsupported.details().get("arguments")),
-                    "exact native headless rejection blocks readiness");
-            var error = observations.getLast();
-            check(error.kind().equals("chat") && error.details().get("message").toString()
-                    .contains("Unsupported headless interaction: isFrameVisible"), "native local parser error retained");
+            if (scenario.equals("frame-query-closed")) {
+                check(veto && observations.isEmpty(), "closed native frame queries complete before the explicit veto");
+            } else {
+                // Native veto polling treats parser failures as no veto. Its return alone
+                // would therefore incorrectly classify this incomplete callback as success.
+                check(!veto, "native polling did not reach the synthetic post-query veto assignment");
+                boolean unsupportedQuery = scenario.equals("frame-query-rejected");
+                check(observations.size() == (unsupportedQuery ? 2 : 1), "native query rejection evidence");
+                if (unsupportedQuery) {
+                    var unsupported = observations.getFirst();
+                    check(unsupported.kind().equals("unsupported") && unsupported.blocksReadiness()
+                            && "isDialogVisible".equalsIgnoreCase(unsupported.details().get("operation").toString())
+                            && List.of(frameName).equals(unsupported.details().get("arguments")),
+                            "other frame query remains unsupported headlessly");
+                }
+                var error = observations.getLast();
+                check(error.kind().equals("chat") && !error.details().get("message").toString().isBlank(),
+                        "native local parser error retained");
+                if (unsupportedQuery) check(error.details().get("message").toString()
+                        .contains("Unsupported headless interaction: isDialogVisible"), "exact unsupported query error");
+            }
             check(snapshot().equals(before) && publications.isEmpty() && chronology.isEmpty(),
                     "rejected movement callback changes neither map, selection nor publication state");
         }

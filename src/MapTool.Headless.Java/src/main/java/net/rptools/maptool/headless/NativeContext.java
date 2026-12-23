@@ -64,4 +64,27 @@ public final class NativeContext {
         }
         return null;
     }
+
+    /** Read the selected map's live initiative list, including its pre-commit state during callbacks. */
+    public static InitiativeList currentInitiativeList() {
+        var zone = currentZone();
+        if (zone == null || zoneById(zone.getId()) != zone)
+            throw new IllegalStateException("No current campaign map for initiative");
+        return zone.getInitiativeList();
+    }
+
+    /** Resolve the exact token object on one campaign map and preserve all initiative occurrences. */
+    public static List<InitiativeList.TokenInitiative> tokenInitiatives(Token token) {
+        Zone owner = null;
+        for (var zone : zones()) {
+            var candidate = zone.getToken(token.getId());
+            if (candidate == null) continue;
+            if (candidate != token || owner != null)
+                throw new IllegalStateException("Ambiguous or stale initiative token");
+            owner = zone;
+        }
+        if (owner == null) throw new IllegalStateException("Initiative token has no campaign map");
+        var list = owner.getInitiativeList();
+        return list.indexOf(token).stream().map(list::getTokenInitiative).toList();
+    }
 }

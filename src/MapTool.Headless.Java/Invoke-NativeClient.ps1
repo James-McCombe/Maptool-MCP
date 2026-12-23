@@ -55,7 +55,7 @@ try {
         [IO.File]::WriteAllBytes($target, $bytes)
     }
     if ($sourceHash -and [BitConverter]::ToString($sourceHash.GetHashAndReset()).Replace('-', '') -ne
-            'E28B1274D3F550BEA7B5D1979FBB01DC1B1748C347B3438D66E6D49EAD7D49C3') {
+            '8F80CA8E5D5C3CDDBFC4DB26F0BAF104B0408413289642A850CB381D87C85E4C') {
         throw 'Probe overlay inputs do not match the pinned MapTool source'
     }
 } finally { if ($sourceHash) { $sourceHash.Dispose() } }

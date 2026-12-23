@@ -15,7 +15,7 @@ if ($Rehearsal) {
     # Use the client adapter overlay in a separate output directory.
     $patch = Join-Path $PSScriptRoot 'native-stage-one.patch'
     $UpstreamSource = Join-Path $UpstreamSource 'src/main/java'
-    $expected = 'E28B1274D3F550BEA7B5D1979FBB01DC1B1748C347B3438D66E6D49EAD7D49C3'
+    $expected = '8F80CA8E5D5C3CDDBFC4DB26F0BAF104B0408413289642A850CB381D87C85E4C'
 }
 $jar = Join-Path $repo 'MapTool-1.18.9.jar'
 $java = (Resolve-Path -LiteralPath (Join-Path $JavaHome 'bin/java.exe')).Path

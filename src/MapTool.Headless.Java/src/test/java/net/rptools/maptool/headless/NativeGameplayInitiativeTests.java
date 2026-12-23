@@ -5,11 +5,18 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.protobuf.StringValue;
 import java.awt.EventQueue;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import net.rptools.maptool.client.MapTool;
+import net.rptools.maptool.client.functions.CurrentInitiativeFunction;
+import net.rptools.maptool.client.functions.InitiativeRoundFunction;
+import net.rptools.maptool.client.functions.TokenInitFunction;
+import net.rptools.maptool.language.I18N;
+import net.rptools.maptool.model.GUID;
 import net.rptools.maptool.model.InitiativeList;
 import net.rptools.maptool.model.Token;
 import net.rptools.maptool.model.Zone;
@@ -17,6 +24,7 @@ import net.rptools.maptool.model.library.LibraryManager;
 import net.rptools.maptool.server.proto.InitiativeListDto;
 import net.rptools.maptool.server.proto.TokenInitiativeDto;
 import net.rptools.maptool.server.proto.ZoneDto;
+import net.rptools.parser.ParserException;
 
 import static net.rptools.maptool.headless.NativeGameplayFixture.require;
 import static net.rptools.maptool.headless.NativeGameplayFixture.Script.*;
@@ -26,7 +34,7 @@ public final class NativeGameplayInitiativeTests {
     static final Set<String> SCENARIOS = Set.of("empty", "no-handler", "allow", "veto", "multiple-allow",
             "multiple-veto", "request-error", "request-assert", "request-abort", "veto-abort", "commit-error",
             "commit-abort", "wrap-decoy", "wrap-correct", "initial", "authority-allow", "authority-deny",
-            "authority-veto", "authority-failure", "authority-wrong-map");
+            "authority-veto", "authority-failure", "authority-wrong-map", "read-next", "wrap-read", "initial-read");
 
     public static void main(String[] args) {
         int exit = 1;
@@ -63,7 +71,7 @@ public final class NativeGameplayInitiativeTests {
         var expectedCommits = new ArrayList<String>();
         switch (scenario) {
             case "empty", "no-handler" -> { }
-            case "allow", "wrap-decoy", "wrap-correct", "initial" -> {
+            case "allow", "wrap-decoy", "wrap-correct", "initial", "read-next", "wrap-read", "initial-read" -> {
                 add(fixture, expectedRequests, 1, REQUEST_ALLOW);
                 add(fixture, expectedCommits, 1, COMMIT);
             }
@@ -103,6 +111,35 @@ public final class NativeGameplayInitiativeTests {
             default -> throw new AssertionError("Unknown scenario");
         }
 
+        boolean reads = scenario.endsWith("-read") || scenario.equals("read-next");
+        if (reads) {
+            verifyNativeReads(zone, before);
+            NativeContext.switchMap(decoy);
+            verifyNativeReads(decoy, decoyBefore);
+            NativeContext.switchMap(zone);
+            var library = decoy.getAllTokens().stream()
+                    .filter(token -> token.getName().equals("Lib:" + NativeGameplayFixture.namespace(1)))
+                    .findFirst().orElseThrow();
+            if (scenario.equals("read-next")) verifyReadContext(zone, decoy, before, library);
+            // The real native request and commit handlers must observe the old list,
+            // including an explicitly referenced token on the decoy map.
+            for (String event : List.of("onInitiativeChangeRequest", "onInitiativeChange")) {
+                var button = library.getMacro(event, false);
+                String first = before.getTokens(0).getTokenId();
+                String other = decoyBefore.getTokens(1).getTokenId();
+                String current = before.getCurrent() < 0 ? "" : before.getTokens(before.getCurrent()).getTokenId();
+                String assertions = "[h:assert(getCurrentInitiative() == " + before.getCurrent() + ",'old index',0)]"
+                        + "[h:assert(getInitiativeRound() == " + before.getRound() + ",'old round',0)]"
+                        + "[h:assert(getInitiativeToken() == '" + current + "','old token',0)]"
+                        + "[h:assert(getInitiative('" + first + "') == '13.11, null','duplicate initiatives',0)]"
+                        + "[h:assert(getInitiative('" + other + "','" + decoy.getName()
+                        + "') == '7 + Dex','other map initiative',0)]";
+                button.setCommand(assertions + button.getCommand());
+                library.saveMacro(button);
+            }
+            verifyReadOnlyInitiative(zone, before);
+        }
+
         try {
             var discoveredRequests = new LibraryManager().getLegacyEventTargets("onInitiativeChangeRequest").get();
             var discoveredCommits = new LibraryManager().getLegacyEventTargets("onInitiativeChange").get();
@@ -136,6 +173,7 @@ public final class NativeGameplayInitiativeTests {
         require(zone.getInitiativeList().toDto().equals(expected), "native final initiative list and preserved fields");
         require(decoy.getInitiativeList().toDto().equals(decoyBefore), "decoy list untouched");
         require(NativeContext.currentZone().getName().equals(expectedContext), "native current map preserved");
+        if (reads) verifyNativeReads(zone, expected);
 
         if (empty) {
             require(result.commands().isEmpty() && result.presentations().isEmpty(), "empty native operation has no effects");
@@ -350,8 +388,8 @@ public final class NativeGameplayInitiativeTests {
         zone.putToken(first);
         zone.putToken(second);
         var builder = InitiativeListDto.newBuilder().setZoneId(zone.getId().toString()).setHideNpc(true)
-                .setCurrent(scenario.equals("initial") || scenario.equals("empty") ? -1 : scenario.startsWith("wrap-") ? 2 : 0)
-                .setRound(scenario.equals("initial") || scenario.equals("empty") ? -1 : 4);
+                .setCurrent(scenario.startsWith("initial") || scenario.equals("empty") ? -1 : scenario.startsWith("wrap-") ? 2 : 0)
+                .setRound(scenario.startsWith("initial") || scenario.equals("empty") ? -1 : 4);
         if (!scenario.equals("empty")) builder
                 .addTokens(TokenInitiativeDto.newBuilder().setTokenId(first.getId().toString())
                         .setState(StringValue.of("13.11")).setHolding(true))
@@ -364,6 +402,99 @@ public final class NativeGameplayInitiativeTests {
         zone.setInitiativeList(list);
         require(list.toDto().equals(state), "native list seeded exactly");
         return state;
+    }
+
+    private static void verifyNativeReads(Zone zone, InitiativeListDto state) {
+        require(NativeContext.currentZone() == zone, "initiative read uses selected map");
+        require(CurrentInitiativeFunction.getCurrentInitiative().equals(BigDecimal.valueOf(state.getCurrent())),
+                "native initiative index read");
+        require(InitiativeRoundFunction.getInitiativeRound().equals(BigDecimal.valueOf(state.getRound())),
+                "native initiative round read");
+        String current = state.getCurrent() < 0 ? "" : state.getTokens(state.getCurrent()).getTokenId();
+        require(CurrentInitiativeFunction.getInitiativeToken().equals(current), "native initiative current token read");
+        var first = zone.getToken(new GUID(state.getTokens(0).getTokenId()));
+        var second = zone.getToken(new GUID(state.getTokens(1).getTokenId()));
+        require(TokenInitFunction.getInitiative(first).equals("13.11, null"), "all native duplicate initiative values");
+        require(TokenInitFunction.getInitiative(second).equals("7 + Dex"), "native initiative expression preserved");
+        try {
+            TokenInitFunction.getInitiative(new Token());
+            throw new AssertionError("detached initiative token read was allowed");
+        } catch (IllegalStateException expected) {
+            require(expected.getMessage().contains("no campaign map"), "detached initiative read rejected");
+        }
+        require(zone.getInitiativeList().toDto().equals(state), "initiative reads preserve native list exactly");
+    }
+
+    private static void verifyReadOnlyInitiative(Zone zone, InitiativeListDto before) {
+        var observations = new ArrayList<NativePresentation.Observation>();
+        try (var scope = new NativePresentation.Scope(null, observations, "synthetic initiative read-only functions")) {
+            rejectInitiativeMutation("setCurrentInitiative", () -> CurrentInitiativeFunction.getInstance()
+                    .childEvaluate(null, null, "setCurrentInitiative", List.of(BigDecimal.ONE)));
+            rejectInitiativeMutation("setInitiativeRound", () -> InitiativeRoundFunction.getInstance()
+                    .childEvaluate(null, null, "setInitiativeRound", List.of(BigDecimal.ONE)));
+            rejectInitiativeMutation("setInitiative", () -> TokenInitFunction.getInstance()
+                    .childEvaluate(null, null, "setInitiative", List.of(BigDecimal.ONE)));
+            rejectInitiativeMutation("addToInitiative", () -> TokenInitFunction.getInstance()
+                    .childEvaluate(null, null, "addToInitiative", List.of(BigDecimal.ONE)));
+        }
+        require(observations.size() == 4 && observations.stream().allMatch(p ->
+                        p.kind().equals("unsupported") && p.blocksReadiness()), "initiative mutation requests stay closed");
+        require(zone.getInitiativeList().toDto().equals(before), "rejected setters preserve native initiative list");
+    }
+
+    private static void verifyReadContext(Zone zone, Zone decoy, InitiativeListDto before, Token omitted) {
+        var decoyBefore = decoy.toDto();
+        require(TokenInitFunction.getInitiative(omitted).equals(I18N.getText("macro.function.TokenInit.notOnList")),
+                "attached token absent from initiative has native no-entry result");
+        var first = zone.getToken(new GUID(before.getTokens(0).getTokenId()));
+        var stale = Token.fromDto(first.toDto());
+        rejectInitiativeRead(() -> TokenInitFunction.getInitiative(stale), "Ambiguous or stale initiative token");
+        decoy.putToken(stale);
+        try {
+            rejectInitiativeRead(() -> TokenInitFunction.getInitiative(first), "Ambiguous or stale initiative token");
+            rejectInitiativeRead(() -> TokenInitFunction.getInitiative(stale), "Ambiguous or stale initiative token");
+        } finally {
+            decoy.removeToken(stale.getId());
+        }
+
+        var campaign = MapTool.getCampaign();
+        campaign.removeZone(zone.getId());
+        try {
+            rejectInitiativeRead(CurrentInitiativeFunction::getCurrentInitiative, "No current campaign map for initiative");
+            NativeAdapter.selection.reconcile(MapTool.getClient());
+            require(NativeContext.currentZone() == null, "selected map removal clears explicit context");
+            rejectInitiativeRead(CurrentInitiativeFunction::getInitiativeToken, "No current campaign map for initiative");
+            rejectInitiativeRead(InitiativeRoundFunction::getInitiativeRound, "No current campaign map for initiative");
+        } finally {
+            campaign.putZone(zone);
+            NativeAdapter.selection.reconcile(MapTool.getClient());
+            NativeContext.switchMap(zone);
+        }
+        verifyNativeReads(zone, before);
+        require(decoy.toDto().equals(decoyBefore), "rejected initiative lookups preserve decoy state");
+    }
+
+    private static void rejectInitiativeRead(Runnable read, String message) {
+        try {
+            read.run();
+            throw new AssertionError("invalid initiative context accepted");
+        } catch (IllegalStateException expected) {
+            require(expected.getMessage().contains(message), "exact invalid initiative context rejection");
+        }
+    }
+
+    @FunctionalInterface
+    private interface InitiativeMutation {
+        void invoke() throws ParserException;
+    }
+
+    private static void rejectInitiativeMutation(String name, InitiativeMutation mutation) {
+        try {
+            mutation.invoke();
+            throw new AssertionError("initiative mutation accepted: " + name);
+        } catch (ParserException expected) {
+            require(expected.getMessage().contains("Unsupported headless interaction: " + name), "exact rejected mutation");
+        }
     }
 
     private static void verifyArguments(JsonObject args, InitiativeListDto before, int nextIndex, int nextRound) {

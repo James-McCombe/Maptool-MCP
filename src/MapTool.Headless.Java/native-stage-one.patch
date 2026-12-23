@@ -1132,7 +1132,18 @@
    }
  
    @HostAccess.Export
-@@ -267,8 +279,8 @@
+@@ -201,6 +213,10 @@
+     boolean trusted = JSScriptEngine.inTrustedContext();
+     String playerId = MapTool.getPlayer().getName();
+     if (trusted || token.isOwner(playerId)) {
++      if (NativeContext.headless()) {
++        net.rptools.maptool.headless.NativeTokenDeltas.apply(token, Token.Update.setProperty, name, value.toString());
++        return;
++      }
+       this.token.setProperty(name, value.toString());
+       MapTool.serverCommand()
+           .updateTokenProperty(token, Token.Update.setProperty, name, value.toString());
+@@ -267,8 +283,8 @@
  
    @HostAccess.Export
    public boolean isOnCurrentMap() {
@@ -1143,6 +1154,17 @@
      return this.token == findToken;
    }
  
+@@ -292,6 +308,10 @@
+     boolean trusted = JSScriptEngine.inTrustedContext();
+     String playerId = MapTool.getPlayer().getName();
+     if (trusted || token.isOwner(playerId)) {
++      if (NativeContext.headless()) {
++        net.rptools.maptool.headless.NativeTokenDeltas.apply(token, Token.Update.setState, stateName, aValue);
++        return;
++      }
+       this.token.setState(stateName, aValue);
+       MapTool.serverCommand().updateTokenProperty(token, Token.Update.setState, stateName, aValue);
+     }
 --- a/net/rptools/maptool/client/functions/TokenSelectionFunctions.java
 +++ b/net/rptools/maptool/client/functions/TokenSelectionFunctions.java
 @@ -20,6 +20,7 @@
@@ -1736,16 +1758,18 @@
  import com.google.gson.JsonArray;
  import com.google.gson.JsonObject;
  import java.io.IOException;
-@@ -80,6 +81,8 @@
+@@ -80,6 +81,10 @@
        throw new ParserException(
            I18N.getText("msg.error.frame.reservedName", parameters.get(0).toString()));
      }
-+    if (Boolean.getBoolean("maptool.stageOne") && !functionName.toLowerCase().startsWith("html."))
++    if (Boolean.getBoolean("maptool.stageOne")
++        && !functionName.equalsIgnoreCase("isFrameVisible")
++        && !functionName.toLowerCase().startsWith("html."))
 +      throw NativePresentation.unsupported(functionName, parameters);
      if (functionName.equalsIgnoreCase("isDialogVisible")) {
        FunctionUtil.checkNumberParam(functionName, parameters, 1, 1);
        return HTMLFrameFactory.isVisible(false, parameters.get(0).toString())
-@@ -193,6 +196,11 @@
+@@ -193,6 +198,11 @@
  
    private String showURL(String name, URL url, String opts, FrameType frameType, boolean isHTML5)
        throws ParserException {
@@ -1951,3 +1975,123 @@
 -    }
 +    NativeDispatch.dispatch("execLink", defer, targets, () -> sendExecLink(link, targets));
    }
+--- a/net/rptools/maptool/client/functions/CurrentInitiativeFunction.java
++++ b/net/rptools/maptool/client/functions/CurrentInitiativeFunction.java
+@@ -17,6 +17,8 @@
+ import java.math.BigDecimal;
+ import java.util.List;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeContext;
++import net.rptools.maptool.headless.NativePresentation;
+ import net.rptools.maptool.language.I18N;
+ import net.rptools.maptool.model.InitiativeList;
+ import net.rptools.parser.Parser;
+@@ -54,7 +56,9 @@
+       Parser parser, VariableResolver resolver, String functionName, List<Object> args)
+       throws ParserException {
+     if (!MapTool.getParser().isMacroTrusted()) {
+-      if (!MapTool.getFrame().getInitiativePanel().hasGMPermission())
++      if (NativeContext.headless()
++          ? MapTool.getPlayer() == null || !MapTool.getPlayer().isGM()
++          : !MapTool.getFrame().getInitiativePanel().hasGMPermission())
+         throw new ParserException(I18N.getText("macro.function.initiative.mustBeGM", functionName));
+     }
+ 
+@@ -63,6 +67,7 @@
+     } else if (functionName.equalsIgnoreCase("setCurrentInitiative")) {
+       if (args.size() != 1)
+         throw new ParserException(I18N.getText("macro.function.initiative.oneParam", functionName));
++      if (NativeContext.headless()) throw NativePresentation.unsupported(functionName, args);
+       setCurrentInitiative(args.get(0));
+       return args.get(0);
+     } else if (functionName.equalsIgnoreCase("getInitiativeToken")) {
+@@ -77,7 +82,9 @@
+    * @return The current initiative
+    */
+   public static Object getInitiativeToken() {
+-    InitiativeList list = MapTool.getFrame().getCurrentZoneRenderer().getZone().getInitiativeList();
++    InitiativeList list = NativeContext.headless()
++        ? NativeContext.currentInitiativeList()
++        : MapTool.getFrame().getCurrentZoneRenderer().getZone().getInitiativeList();
+     int index = list.getCurrent();
+     return index != -1 ? list.getToken(index).getId().toString() : "";
+   }
+@@ -88,7 +95,9 @@
+    * @return The current initiative
+    */
+   public static Object getCurrentInitiative() {
+-    InitiativeList list = MapTool.getFrame().getCurrentZoneRenderer().getZone().getInitiativeList();
++    InitiativeList list = NativeContext.headless()
++        ? NativeContext.currentInitiativeList()
++        : MapTool.getFrame().getCurrentZoneRenderer().getZone().getInitiativeList();
+     return new BigDecimal(list.getCurrent());
+   }
+ 
+--- a/net/rptools/maptool/client/functions/InitiativeRoundFunction.java
++++ b/net/rptools/maptool/client/functions/InitiativeRoundFunction.java
+@@ -17,6 +17,8 @@
+ import java.math.BigDecimal;
+ import java.util.List;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeContext;
++import net.rptools.maptool.headless.NativePresentation;
+ import net.rptools.maptool.language.I18N;
+ import net.rptools.maptool.model.InitiativeList;
+ import net.rptools.parser.Parser;
+@@ -55,6 +57,7 @@
+     } else if ("setInitiativeRound".equalsIgnoreCase(functionName)) {
+       if (args.size() != 1)
+         throw new ParserException(I18N.getText("macro.function.setinitiativeRound.oneParam"));
++      if (NativeContext.headless()) throw NativePresentation.unsupported(functionName, args);
+       if (MapTool.getParser().isMacroTrusted()
+           || MapTool.getFrame().getInitiativePanel().hasGMPermission()) {
+         setInitiativeRound(args.get(0));
+@@ -72,7 +75,9 @@
+    * @return The initiative round
+    */
+   public static Object getInitiativeRound() {
+-    InitiativeList list = MapTool.getFrame().getCurrentZoneRenderer().getZone().getInitiativeList();
++    InitiativeList list = NativeContext.headless()
++        ? NativeContext.currentInitiativeList()
++        : MapTool.getFrame().getCurrentZoneRenderer().getZone().getInitiativeList();
+     return new BigDecimal(list.getRound());
+   }
+ 
+--- a/net/rptools/maptool/client/functions/TokenInitFunction.java
++++ b/net/rptools/maptool/client/functions/TokenInitFunction.java
+@@ -17,6 +17,8 @@
+ import java.math.BigDecimal;
+ import java.util.List;
+ import net.rptools.maptool.client.MapTool;
++import net.rptools.maptool.headless.NativeContext;
++import net.rptools.maptool.headless.NativePresentation;
+ import net.rptools.maptool.language.I18N;
+ import net.rptools.maptool.model.InitiativeList;
+ import net.rptools.maptool.model.InitiativeList.TokenInitiative;
+@@ -59,6 +61,7 @@
+       return getInitiative(token);
+     } else if (functionName.equalsIgnoreCase("addToInitiative")) {
+       FunctionUtil.checkNumberParam(functionName, args, 0, 4);
++      if (NativeContext.headless()) throw NativePresentation.unsupported(functionName, args);
+       boolean allowDuplicates =
+           args.size() > 0 ? FunctionUtil.paramAsBoolean(functionName, args, 0, true) : false;
+       String state = args.size() > 1 && !"".equals(args.get(1)) ? args.get(1).toString() : null;
+@@ -66,6 +69,7 @@
+       return addToInitiative(allowDuplicates, state, token);
+     } else if ("setInitiative".equalsIgnoreCase(functionName)) { // setInitiative
+       FunctionUtil.checkNumberParam(functionName, args, 1, 3);
++      if (NativeContext.headless()) throw NativePresentation.unsupported(functionName, args);
+       String value = args.get(0).toString();
+       Token token = FunctionUtil.getTokenFromParam(resolver, functionName, args, 1, 2);
+       return setInitiative(token, value);
+@@ -81,7 +85,9 @@
+    */
+   public static String getInitiative(Token token) {
+     String ret = "";
+-    List<TokenInitiative> tis = token.getInitiatives();
++    List<TokenInitiative> tis = NativeContext.headless()
++        ? NativeContext.tokenInitiatives(token)
++        : token.getInitiatives();
+     if (tis.isEmpty()) return I18N.getText("macro.function.TokenInit.notOnList");
+     for (TokenInitiative ti : tis) {
+       if (ret.length() > 0) ret += ", ";

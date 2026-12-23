@@ -81,14 +81,15 @@ Test-GameplayScenario 'NativeGameplayAuthorityTests' '' 'PASS offline gameplay c
 foreach ($case in @('empty', 'no-handler', 'allow', 'veto', 'multiple-allow', 'multiple-veto',
         'request-error', 'request-assert', 'request-abort', 'veto-abort', 'commit-error', 'commit-abort',
         'wrap-decoy', 'initial', 'authority-allow', 'authority-deny', 'authority-veto', 'authority-failure',
-        'authority-wrong-map', 'wrap-correct')) {
+        'authority-wrong-map', 'wrap-correct', 'read-next', 'wrap-read', 'initial-read')) {
     Test-GameplayScenario 'NativeGameplayInitiativeTests' $case "PASS synthetic initiative $case"
 }
 foreach ($case in @('no-handler', 'allow', 'veto', 'pit', 'pit-then-next', 'pit-off-path', 'pit-stale', 'pit-reset-mismatch',
         'pit-map-drift', 'pit-selection-drift', 'pit-prefix-map-drift', 'pit-prefix-denied', 'pit-prefix-mismatch',
-        'frame-query-rejected')) {
+        'frame-query-closed', 'frame-query-rejected', 'frame-query-arity', 'frame-query-reserved')) {
     Test-GameplayScenario 'NativeGameplayMovementTests' $case "PASS offline native movement $case"
 }
+Test-GameplayScenario 'NativeGameplayFogTests' '' 'PASS offline native gameplay fog model effects'
 foreach ($case in @('success', 'pre-write-reject', 'reordered-json', 'dispatch-error', 'post-command-error')) {
     Test-GameplayScenario 'NativeGameplayReadinessTests' $case "PASS first-write $case"
 }
