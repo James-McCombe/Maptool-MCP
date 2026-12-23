@@ -48,12 +48,16 @@ public final class VanillaFixture {
 
     /** Requires the host's initialized native client. No campaign files or macros are involved. */
     public static Campaign createCampaign() {
-        var campaign = Campaign.fromDto(initialCampaign());
+        return createCampaign(initialCampaign());
+    }
+
+    static Campaign createCampaign(CampaignDto fixture) {
+        var campaign = Campaign.fromDto(fixture);
         // Native InitiativeList.fromDto keeps the map ID but defers looking up its model
         // through MapTool.getCampaign(). Bind the known local map before stock host copying.
         var zone = campaign.getZone(new GUID(MAP_ID));
         zone.getInitiativeList().setZone(zone);
-        assertCampaign(campaign.toDto(), initialZone());
+        assertCampaign(campaign.toDto(), fixture.getZones(0));
         return campaign;
     }
 
@@ -95,7 +99,7 @@ public final class VanillaFixture {
         return builder.build();
     }
 
-    private static TokenDto actor(String id, String exposureId, String name, int x, int y, int z) {
+    static TokenDto actor(String id, String exposureId, String name, int x, int y, int z) {
         return TokenDto.newBuilder().setId(id).setExposedAreaGuid(exposureId).setName(name)
                 .setX(x).setY(y).setZ(z).setWidth(50).setHeight(50).setIsoWidth(50).setIsoHeight(50)
                 .setLayer("TOKEN").setTokenType("NPC").setTokenShape("SQUARE").setPropertyType("Basic")
@@ -114,7 +118,7 @@ public final class VanillaFixture {
         return DrawablePaintDto.newBuilder().setColorPaint(DrawableColorPaintDto.newBuilder().setColor(color)).build();
     }
 
-    private static IntPointDto point(int x, int y) {
+    static IntPointDto point(int x, int y) {
         return IntPointDto.newBuilder().setX(x).setY(y).build();
     }
 
@@ -246,11 +250,11 @@ public final class VanillaFixture {
         }
     }
 
-    private static boolean canonicalGuid(String id) {
+    static boolean canonicalGuid(String id) {
         return id.matches("[0-9A-F]{32}");
     }
 
-    private static void require(boolean condition, String reason) {
+    static void require(boolean condition, String reason) {
         if (!condition) throw new IllegalStateException(reason);
     }
 }

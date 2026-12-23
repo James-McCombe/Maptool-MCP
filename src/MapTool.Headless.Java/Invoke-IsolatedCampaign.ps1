@@ -137,7 +137,7 @@ function ConvertTo-WindowsArgument([string] $Value) {
     return '"' + ($Value -replace '(\\+)$', '$1$1') + '"'
 }
 
-function Start-IsolatedJava($Build, $Stage, [string] $Mode, [string] $MainClass, [string[]] $Arguments, [int] $Port = 0) {
+function New-IsolatedJavaLaunch($Build, $Stage, [string] $Mode, [string] $MainClass, [string[]] $Arguments, [int] $Port = 0) {
     if ($Mode -cnotin @('offline', 'host', 'rehearsal', 'client')) { throw 'Invalid isolated process mode' }
     if (($Mode -ceq 'client' -and ($Port -lt 1 -or $Port -gt 65535)) -or
         ($Mode -cne 'client' -and $Port -ne 0)) { throw 'Invalid isolated client port' }
@@ -213,6 +213,15 @@ function Start-IsolatedJava($Build, $Stage, [string] $Mode, [string] $MainClass,
         TMP = $processTemp
     }
     foreach ($name in $childEnvironment.Keys) { $start.EnvironmentVariables[$name] = $childEnvironment[$name] }
+    return [pscustomobject]@{ Start = $start; JavaArguments = [string[]]$argumentsToJava }
+}
+
+function Start-IsolatedJava($Build, $Stage, [string] $Mode, [string] $MainClass, [string[]] $Arguments, [int] $Port = 0) {
+    $launch = New-IsolatedJavaLaunch $Build $Stage $Mode $MainClass $Arguments $Port
+    Start-IsolatedProcess $Stage $launch.Start
+}
+
+function Start-IsolatedProcess($Stage, [Diagnostics.ProcessStartInfo] $start) {
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
     try {

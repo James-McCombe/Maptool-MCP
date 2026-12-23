@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package net.rptools.maptool.headless;
+
+import com.google.gson.JsonObject;
+import java.awt.EventQueue;
+import java.awt.GraphicsEnvironment;
+import java.awt.Window;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import net.rptools.clientserver.ConnectionFactory;
+import net.rptools.maptool.client.MapTool;
+import net.rptools.maptool.client.MapToolClient;
+import net.rptools.maptool.client.RemoteServerConfig;
+import net.rptools.maptool.model.GUID;
+import net.rptools.maptool.model.player.LocalPlayer;
+import net.rptools.maptool.model.player.Player;
+import net.rptools.maptool.server.proto.ZoneDto;
+
+/** Supervised native adapter writer or separately launched, read-only fresh observer. */
+public final class IsolatedEncounterClient {
+    private static final int PROCESS_SECONDS = 720;
+    private static volatile String stage = "arguments";
+    private static volatile IsolatedEncounterTransport transport;
+
+    private IsolatedEncounterClient() {}
+
+    public static void main(String[] args) {
+        int port;
+        boolean writer;
+        Report report;
+        try {
+            IsolatedNetworkGuard.requireMode("client");
+            require(GraphicsEnvironment.isHeadless() && Boolean.getBoolean("maptool.stageOne"));
+            Path root = Path.of(System.getProperty("isolated.root")).toRealPath();
+            Path data = Path.of(System.getProperty("MAPTOOL_DATADIR")).toRealPath();
+            require(data.startsWith(root) && !root.equals(data));
+            require(args.length == 2 && (args[1].equals("writer") || args[1].equals("observer")));
+            writer = args[1].equals("writer");
+            Path destination = Path.of(args[0]).toAbsolutePath().normalize();
+            require(destination.getParent().equals(root) && args[0].equals(destination.toString())
+                    && destination.getFileName().toString().endsWith(".jsonl") && !Files.exists(destination));
+            String portText = System.getProperty("isolated.port");
+            require(portText != null && portText.matches("[1-9][0-9]{0,4}"));
+            port = Integer.parseInt(portText);
+            require(port <= 65535);
+            report = new Report(destination, writer);
+        } catch (Exception | LinkageError failure) {
+            System.exit(1);
+            return;
+        }
+
+        // Writer stdout is reserved for the actual NativeAdapter protocol. Suppress native
+        // diagnostics that could contain the synthetic password or campaign payloads.
+        var protocolOut = System.out;
+        System.setErr(new PrintStream(OutputStream.nullOutputStream()));
+        System.setOut(System.err);
+        Thread.ofVirtual().start(() -> {
+            try { TimeUnit.SECONDS.sleep(PROCESS_SECONDS); }
+            catch (InterruptedException stopped) { return; }
+            report.failure("timeout", null);
+            Runtime.getRuntime().halt(2);
+        });
+
+        int exit = 1;
+        try {
+            stage = "credentials";
+            String username = writer ? IsolatedEncounterTransport.WRITER : IsolatedEncounterTransport.OBSERVER;
+            if (writer) {
+                // Only the isolated supervisor supplies this distinct synthetic child secret.
+                var player = player(username, System.getenv("MAPTOOL_ISOLATED_WRITER_SECRET"));
+                createTransport(username, port, report);
+                System.setOut(protocolOut); // NativeAdapter.launch takes ownership of this stream.
+                runWriter(port, player, report);
+            } else {
+                try (var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+                    var player = player(username, input.readLine());
+                    createTransport(username, port, report);
+                    runObserver(new MapToolClient(player, transport), report, input);
+                }
+            }
+            exit = 0;
+        } catch (Throwable failure) {
+            report.failure(transport != null && transport.failureCategory() != null
+                    ? transport.failureCategory() : "rejected",
+                    transport != null && transport.failureCause() != null ? transport.failureCause() : failure);
+        }
+        System.exit(exit);
+    }
+
+    private static LocalPlayer player(String username, String password) throws Exception {
+        require(password != null && !password.isBlank() && password.length() <= 256);
+        return new LocalPlayer(username, password);
+    }
+
+    private static void createTransport(String username, int port, Report report) throws Exception {
+        var connection = ConnectionFactory.getInstance().createConnection(username,
+                new RemoteServerConfig.Socket("127.0.0.1", port));
+        transport = new IsolatedEncounterTransport(connection, username, report);
+    }
+
+    private static void runWriter(int port, LocalPlayer player, Report report) throws Exception {
+        System.setProperty("maptool.mcpObserver", "true");
+        var config = new Configuration("127.0.0.1", port, IsolatedEncounterTransport.WRITER, 45, 30,
+                VanillaFixture.CAMPAIGN_ID + ":" + VanillaFixture.MAP_ID);
+        stage = "adapter";
+        int exit;
+        try {
+            exit = NativeAdapter.launch(config, player, transport);
+        } finally {
+            // NativeAdapter performs the real session cleanup. Independently wait for its
+            // socket reader to exit before publishing successful disconnection evidence.
+            transport.finishClose();
+        }
+        stage = "client-cleanup";
+        var client = MapTool.getClient();
+        require(exit == 0 && transport.complete() && client != null
+                && client.getState() == MapToolClient.State.Closed && !client.getConnection().isAlive());
+        stage = "closed";
+        report.state("stopped", transport.finalZone(), EncounterFixture.OPERATION_COUNT);
+    }
+
+    private static void runObserver(MapToolClient client, Report report, BufferedReader input) throws Exception {
+        boolean cleanStop = false;
+        boolean initialized = false;
+        ZoneDto settled = null;
+        GUID mapId = GUID.valueOf(VanillaFixture.MAP_ID);
+        try {
+            stage = "passive-runtime";
+            MapTool.initializeStageOne(client);
+            initialized = true;
+            stage = "connection";
+            client.start(); // Only the guarded Connection.open can arm the loopback grant.
+
+            stage = "initial-campaign";
+            awaitReady(client);
+            var imported = transport.initialCampaign();
+            require(imported != null && imported.getId().equals(VanillaFixture.CAMPAIGN_ID));
+            var expected = transport.finalZone();
+            // Check late-join wire data and the native model before an authoritative read
+            // could replace the model and hide an import defect.
+            EncounterFixture.assertCampaign(imported, expected);
+            onEdt(() -> {
+                EncounterFixture.assertCampaign(client.getCampaign().toDto(), expected);
+                require(client.getCampaign().getZone(mapId) != null);
+                requireReady(client);
+                return null;
+            });
+
+            stage = "initial-authoritative-read";
+            var snapshot = onEdt(() -> NativeMutationRefresh.request(client, mapId, 5_000,
+                    () -> observerHealthy(client))).get(8, TimeUnit.SECONDS);
+            require(snapshot.activityCursorReset());
+            EncounterFixture.assertCampaign(imported.toBuilder().setZones(0, snapshot.zone()).build(), expected);
+            onEdt(() -> {
+                requireReady(client);
+                EncounterFixture.assertCampaign(client.getCampaign().toDto(), expected);
+                return null;
+            });
+            settled = snapshot.zone();
+            report.state("ready", settled, EncounterFixture.OPERATION_COUNT);
+
+            stage = "await-stop";
+            awaitStop(input, client);
+            stage = "final-cache-comparison";
+            onEdt(() -> {
+                requireReady(client);
+                EncounterFixture.assertCampaign(client.getCampaign().toDto(), expected);
+                return null;
+            });
+            cleanStop = true;
+        } finally {
+            if (cleanStop) stage = "client-cleanup";
+            try {
+                StageOne.stopping.countDown();
+                if (initialized) onEdt(() -> {
+                    NativePathPreview.close();
+                    return null;
+                });
+            } finally {
+                try { client.close(); }
+                finally { transport.finishClose(); }
+                if (initialized) {
+                    onEdt(() -> {
+                        NativeLibraryAssets.close();
+                        NativeGameData.clear();
+                        return null;
+                    });
+                    NativeLibraryAssets.awaitVerificationCleanup();
+                }
+            }
+        }
+        require(cleanStop && transport.complete() && client.getState() == MapToolClient.State.Closed
+                && !client.getConnection().isAlive());
+        stage = "closed";
+        report.state("stopped", settled, EncounterFixture.OPERATION_COUNT);
+    }
+
+    private static boolean observerHealthy(MapToolClient client) {
+        return EventQueue.isDispatchThread() && transport.clean() && StageOne.stopping.getCount() != 0
+                && client == MapTool.getClient() && StageOne.passiveRuntimeReady()
+                && client.getState() == MapToolClient.State.Connected && client.getConnection().isAlive()
+                && client.getPlayer().isGM() && rosterMatches(client) && Window.getWindows().length == 0
+                && StageOne.campaignGeneration() == 1 && NativeEvents.mutationPolicyAvailable()
+                && client.getCampaign() != null && client.getCampaign().getId().toString().equals(VanillaFixture.CAMPAIGN_ID)
+                && "ready".equals(NativeGameData.status());
+    }
+
+    private static void awaitReady(MapToolClient client) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+        require(StageOne.campaignReady.await(45, TimeUnit.SECONDS));
+        while (!onEdt(() -> observerHealthy(client))) {
+            require(transport.clean() && StageOne.stopping.getCount() != 0 && System.nanoTime() < deadline);
+            Thread.sleep(25);
+        }
+    }
+
+    private static boolean rosterMatches(MapToolClient client) {
+        var actual = client.getPlayerList();
+        return actual.size() == 2 && actual.stream().collect(Collectors.toMap(Player::getName, Player::getRole))
+                .equals(Map.of(IsolatedEncounterTransport.HOST, Player.Role.GM, client.getPlayer().getName(), Player.Role.GM));
+    }
+
+    private static void requireReady(MapToolClient client) { require(observerHealthy(client)); }
+
+    private static void awaitStop(BufferedReader input, MapToolClient client) throws Exception {
+        var control = new CompletableFuture<String>();
+        Thread.ofVirtual().start(() -> {
+            try { control.complete(input.readLine()); }
+            catch (Exception failure) { control.completeExceptionally(failure); }
+        });
+        while (!control.isDone()) {
+            onEdt(() -> { requireReady(client); return null; });
+            Thread.sleep(50);
+        }
+        require("stop".equals(control.get()));
+    }
+
+    private static <T> T onEdt(Callable<T> operation) throws Exception {
+        var result = new CompletableFuture<T>();
+        EventQueue.invokeLater(() -> {
+            if (result.isCancelled()) return;
+            try { result.complete(operation.call()); }
+            catch (Throwable failure) { result.completeExceptionally(failure); }
+        });
+        try { return result.get(5, TimeUnit.SECONDS); }
+        finally { result.cancel(false); }
+    }
+
+    private static void require(boolean condition) {
+        if (!condition) throw new IllegalStateException("Encounter fixture validation failed");
+    }
+
+    static final class Report {
+        private final Path path;
+        private final boolean writer;
+        private boolean failed;
+
+        Report(Path path, boolean writer) throws IOException {
+            this.path = path;
+            this.writer = writer;
+            Files.createFile(path);
+        }
+
+        synchronized void state(String type, ZoneDto zone, int step) throws IOException {
+            require(!failed);
+            var result = status(type);
+            result.addProperty("step", step);
+            result.addProperty("zoneSha256", EncounterFixture.zoneSha256(zone));
+            if (type.equals("ready")) {
+                result.addProperty("role", "GM");
+                result.addProperty("campaignId", VanillaFixture.CAMPAIGN_ID);
+            }
+            if (type.equals("stopped")) result.addProperty("clientClosed", true);
+            write(result);
+        }
+
+        synchronized void failure(String category, Throwable cause) {
+            if (failed) return;
+            failed = true;
+            var result = status("failure");
+            result.addProperty("stage", stage);
+            result.addProperty("category", category);
+            result.addProperty("uncertain", transport != null && transport.wireWrites() > transport.verified());
+            if (cause != null) {
+                // Do not emit exception messages, arbitrary stack frames or native payloads.
+                for (int depth = 0; depth < 8 && cause.getCause() != null && cause.getCause() != cause; depth++)
+                    cause = cause.getCause();
+                result.addProperty("exceptionType", cause.getClass().getName());
+                for (var frame : cause.getStackTrace()) {
+                    if (frame.getClassName().startsWith("net.rptools.maptool.") && frame.getLineNumber() > 0
+                            && !frame.getMethodName().equals("require")) {
+                        result.addProperty("frame", frame.getClassName() + "." + frame.getMethodName()
+                                + ":" + frame.getLineNumber());
+                        break;
+                    }
+                }
+            }
+            try { write(result); }
+            catch (IOException ignored) { /* Supervisor also detects failed child exit. */ }
+        }
+
+        private JsonObject status(String type) {
+            var result = new JsonObject();
+            result.addProperty("type", type);
+            result.addProperty("username", writer ? IsolatedEncounterTransport.WRITER : IsolatedEncounterTransport.OBSERVER);
+            result.addProperty("initiativeWrites", transport == null ? 0 : transport.initiativeWrites());
+            result.addProperty("movementWrites", transport == null ? 0 : transport.movementWrites());
+            result.addProperty("wireWrites", transport == null ? 0 : transport.wireWrites());
+            result.addProperty("getZoneCount", transport == null ? 0 : transport.reads());
+            return result;
+        }
+
+        private void write(JsonObject result) throws IOException {
+            Files.writeString(path, result + "\n", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
+        }
+    }
+}

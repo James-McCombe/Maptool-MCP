@@ -1,0 +1,551 @@
+param(
+    [string] $JavaHome,
+    [string] $MapToolApp,
+    [string] $UpstreamSource,
+    [switch] $HostValidation
+)
+$ErrorActionPreference = 'Stop'
+$encounterBuildPaths = @{ JavaHome = $JavaHome; MapToolApp = $MapToolApp; UpstreamSource = $UpstreamSource }
+$encounterHostValidation = $HostValidation
+. (Join-Path $PSScriptRoot 'Test-IsolatedMutation.ps1')
+
+function Assert-EncounterStep($Record, [int] $Step) {
+    Assert-MutationCount $Record.step $Step 'encounter step'
+}
+
+function Assert-EncounterClient($Record, [int] $Step, [bool] $Observer) {
+    Assert-EncounterStep $Record $Step
+    Assert-MutationDigest $Record
+    $name = if ($Observer) { 'mvp2e-observer' } else { 'mvp2e-writer' }
+    if ($Record.username -cne $name) { throw 'Unexpected encounter client name' }
+    if ($Record.type -ceq 'ready' -and
+        ($Record.role -cne 'GM' -or $Record.campaignId -cne 'A0000000000000000000000000000001')) {
+        throw 'Unexpected encounter client role or campaign'
+    }
+    if ($Record.type -ceq 'stopped' -and ($Record.clientClosed -isnot [bool] -or !$Record.clientClosed)) {
+        throw 'Encounter client did not confirm native closure'
+    }
+    if ($Observer) {
+        Assert-MutationClientWrites $Record 0 0
+        Assert-MutationReadCount $Record 1 1
+    } else {
+        Assert-MutationClientWrites $Record ([int][Math]::Floor($Step / 2)) ([int][Math]::Ceiling($Step / 2))
+        Assert-MutationReadCount $Record $Step 512
+    }
+}
+
+function Assert-EncounterDriverStep($Record, [int] $Step) {
+    Assert-EncounterStep $Record $Step
+    Assert-MutationCount $Record.approvals $Step 'MCP approvals'
+    if (($Record.elapsedMs -isnot [int] -and $Record.elapsedMs -isnot [long] -and $Record.elapsedMs -isnot [double]) -or
+        [double]::IsNaN($Record.elapsedMs) -or $Record.elapsedMs -lt 0 -or $Record.elapsedMs -gt 45000) {
+        throw 'Invalid encounter operation timing'
+    }
+}
+
+function Test-EncounterSupervisor {
+    $step = [pscustomobject]@{ step = 1; approvals = 1; elapsedMs = 12; username = 'mvp2e-writer'
+        type = 'verified'; zoneSha256 = 'a' * 64; initiativeWrites = 0; movementWrites = 1; wireWrites = 1; getZoneCount = 3 }
+    Assert-EncounterDriverStep $step 1
+    Assert-EncounterClient $step 1 $false
+    Assert-MutationTestReject { Assert-EncounterDriverStep $step 2 }
+    Assert-MutationTestReject { Assert-EncounterClient $step 1 $true }
+    $step.approvals = 2
+    Assert-MutationTestReject { Assert-EncounterDriverStep $step 1 }
+    $step.approvals = 1
+    $step.elapsedMs = -1
+    Assert-MutationTestReject { Assert-EncounterDriverStep $step 1 }
+    $step.wireWrites = 2
+    Assert-MutationTestReject { Assert-EncounterClient $step 1 $false }
+    $failure = [pscustomobject]@{ stage = 'move_approval'; category = 'validation'; line = 521; step = 1; outcome = 'uncertain'; message = 'private value' }
+    $diagnostic = Format-EncounterFailure $failure 'MCP driver' 'test'
+    if (!$diagnostic.Contains('stage=move_approval') -or !$diagnostic.Contains('category=validation') -or !$diagnostic.Contains('line=521') -or
+        !$diagnostic.Contains('step=1') -or !$diagnostic.Contains('outcome=uncertain') -or $diagnostic.Contains('private value')) {
+        throw 'Encounter driver diagnostic formatting self-test failed'
+    }
+    $failure.stage = 'private value'
+    $failure.category = 'private value'
+    $failure.line = 'private value'
+    $failure.step = 'private value'
+    $failure.outcome = 'private value'
+    if ((Format-EncounterFailure $failure 'MCP driver' 'test').Contains('private value')) {
+        throw 'Encounter driver diagnostic exposed unapproved failure fields'
+    }
+    $driverStart = [datetime]::new(2026, 1, 1)
+    $java = 'C:\synthetic\java.exe'
+    $child = [pscustomobject]@{ ProcessId = 43; ParentProcessId = 42; ExecutablePath = $java; CreationDate = $driverStart.AddSeconds(1) }
+    $selected = @(Get-EncounterCleanupChild @($child) 42 $java $driverStart)
+    if ($selected.Count -ne 1 -or $selected[0].ProcessId -ne 43) { throw 'Encounter cleanup child selection self-test failed' }
+    $child.ExecutablePath = $null
+    Assert-MutationTestReject { Get-EncounterCleanupChild @($child) 42 $java $driverStart }
+    $child.ExecutablePath = $java
+    $child.CreationDate = $null
+    Assert-MutationTestReject { Get-EncounterCleanupChild @($child) 42 $java $driverStart }
+    $child.CreationDate = $driverStart.AddSeconds(-1)
+    if (@(Get-EncounterCleanupChild @($child) 42 $java $driverStart).Count) { throw 'Encounter cleanup selected a stale child' }
+    $child.CreationDate = $driverStart.AddSeconds(1)
+    $child.ExecutablePath = 'C:\synthetic\other.exe'
+    Assert-MutationTestReject { Get-EncounterCleanupChild @($child) 42 $java $driverStart }
+    Write-Host 'PASS offline encounter supervisor report and cleanup ownership assertions (8 rejection cases) and diagnostic formatting.'
+}
+
+function Get-EncounterHostSequence {
+    @('ready', 'admissionArmed', 'clientAdmitted')
+    for ($pair = 1; $pair -le 10; $pair++) { @('moveArmed', 'moveVerified', 'nextArmed', 'nextVerified') }
+    @('clientDeparted', 'admissionArmed', 'clientAdmitted', 'clientDeparted', 'shutdown')
+}
+
+function Get-EncounterWriterSequence {
+    'ready'
+    for ($step = 1; $step -le 20; $step++) { 'verified' }
+    'stopped'
+}
+
+function Get-EncounterDriverSequence {
+    'started'
+    Get-EncounterWriterSequence
+}
+
+function Format-EncounterFailure($Failure, [string] $Source, [string] $Phase) {
+    $diagnostic = Format-MutationFailure $Failure $Source $Phase
+    if ($Source -ceq 'MCP driver') {
+        $stages = @('startup', 'launch_contract', 'mcp_client_start', 'discovery', 'native_ready', 'rejected_arguments', 'blocked_preview',
+            'default_previews', 'denied_approval', 'wait_step', 'before_step', 'path_preview', 'move_preview',
+            'move_approval', 'next_preview', 'next_approval', 'after_step', 'wait_stop', 'final_state',
+            'mcp_client_dispose', 'mcp_pipe_close', 'mcp_server_completion', 'native_process_exit', 'native_exit_code',
+            'native_process_dispose', 'mcp_stream_dispose', 'writer_stop_report')
+        $categories = @('validation', 'mcp_protocol', 'timeout', 'cancelled', 'disposed', 'win32', 'invalid_operation', 'io', 'json', 'unexpected')
+        if ($Failure.stage -is [string] -and $Failure.stage -cin $stages -and !$diagnostic.Contains("stage=$($Failure.stage)")) {
+            $diagnostic += ". stage=$($Failure.stage)"
+        }
+        if ($Failure.category -is [string] -and $Failure.category -cin $categories -and !$diagnostic.Contains("category=$($Failure.category)")) {
+            $diagnostic += ". category=$($Failure.category)"
+        }
+        if (($Failure.line -is [int] -or $Failure.line -is [long]) -and $Failure.line -ge 0 -and $Failure.line -le 5000) {
+            $diagnostic += ". line=$($Failure.line)"
+        }
+        if (($Failure.step -is [int] -or $Failure.step -is [long]) -and $Failure.step -ge 0 -and $Failure.step -le 20) {
+            $diagnostic += ". step=$($Failure.step)"
+        }
+        if ($Failure.outcome -is [string] -and $Failure.outcome -cin @('unsent', 'verified', 'uncertain', 'preview')) {
+            $diagnostic += ". outcome=$($Failure.outcome)"
+        }
+    } elseif ($Source -ceq 'writer' -and $Failure.stage -is [string] -and $Failure.stage -ceq 'adapter') {
+        $diagnostic += '. stage=adapter'
+    }
+    $diagnostic
+}
+
+function Read-EncounterReport([string] $Report, [bool] $Complete, [string] $Source, [string] $Phase) {
+    $records = @(Read-IsolatedHostReport $Report -Complete:$Complete)
+    $failure = $records | Where-Object type -ceq 'failure' | Select-Object -First 1
+    if ($failure) { throw (Format-EncounterFailure $failure $Source $Phase) }
+    $records
+}
+
+function Write-EncounterDiagnosticReports($Run, [string] $Phase) {
+    $reports = [ordered]@{ 'MCP driver' = $Run.DriverReport; writer = $Run.WriterReport; host = $Run.HostReport; observer = $Run.ObserverReport }
+    $allowedEvents = @('started', 'ready', 'admissionArmed', 'clientAdmitted', 'moveArmed', 'moveVerified', 'nextArmed',
+        'nextVerified', 'verified', 'stopped', 'clientDeparted', 'shutdown', 'failure')
+    foreach ($source in $reports.Keys) {
+        try {
+            $records = @(Read-IsolatedHostReport $reports[$source])
+            $failure = $records | Where-Object type -ceq 'failure' | Select-Object -First 1
+            if ($failure) { Write-Host (Format-EncounterFailure $failure $source $Phase) }
+            if (!$records.Count) { Write-Host "Encounter $source emitted no complete evidence during $Phase."; continue }
+            $last = $records[-1]
+            if ($last.type -is [string] -and $last.type -cin $allowedEvents) {
+                $details = "Encounter $source last complete event=$($last.type)"
+                foreach ($field in @('step', 'approvals', 'wireWrites', 'movementWrites', 'initiativeWrites', 'getZoneCount', 'nextCount', 'moveCount')) {
+                    $value = $last.$field
+                    if (($value -is [int] -or $value -is [long]) -and $value -ge 0 -and $value -le 512) { $details += ", $field=$value" }
+                }
+                Write-Host $details
+            } else { Write-Host "Encounter $source emitted an unrecognized event during $Phase." }
+        } catch {
+            Write-Host "Encounter $source evidence could not be read safely during $Phase."
+        }
+    }
+}
+
+function Assert-EncounterOwnedChild($Candidate, [int] $DriverId, [string] $JavaExecutable, $DriverStartTime) {
+    if (!$Candidate -or $DriverId -le 0 -or $Candidate.ParentProcessId -ne $DriverId -or
+        ($Candidate.ProcessId -isnot [uint32] -and $Candidate.ProcessId -isnot [int] -and $Candidate.ProcessId -isnot [long]) -or
+        $Candidate.ProcessId -le 0 -or
+        $Candidate.ProcessId -gt [int]::MaxValue -or $Candidate.ExecutablePath -isnot [string] -or
+        [string]::IsNullOrWhiteSpace($Candidate.ExecutablePath) -or [string]::IsNullOrWhiteSpace($JavaExecutable) -or
+        $Candidate.ExecutablePath -ine $JavaExecutable -or $DriverStartTime -isnot [datetime] -or
+        $Candidate.CreationDate -isnot [datetime] -or $Candidate.CreationDate.ToUniversalTime() -lt $DriverStartTime.ToUniversalTime()) {
+        throw 'Encounter JVM ownership could not be confirmed'
+    }
+}
+
+function Get-EncounterCleanupChild($Candidates, [int] $DriverId, [string] $JavaExecutable, $DriverStartTime) {
+    $owned = @()
+    foreach ($candidate in $Candidates) {
+        # An older process may report a reused parent PID. Only a confirmed pre-existing
+        # creation time lets us exclude it; missing ownership metadata is inconclusive.
+        if ($DriverStartTime -is [datetime] -and $candidate.CreationDate -is [datetime] -and
+            $candidate.CreationDate.ToUniversalTime() -lt $DriverStartTime.ToUniversalTime()) { continue }
+        Assert-EncounterOwnedChild $candidate $DriverId $JavaExecutable $DriverStartTime
+        $owned += $candidate
+    }
+    if ($owned.Count -gt 1) { throw 'Unexpected additional JVM children of the encounter driver' }
+    $owned
+}
+
+function Open-EncounterWriterProcess($Candidate, [int] $DriverId, [string] $JavaExecutable, $DriverStartTime) {
+    Assert-EncounterOwnedChild $Candidate $DriverId $JavaExecutable $DriverStartTime
+    $writerId = [int]$Candidate.ProcessId
+    $process = [Diagnostics.Process]::GetProcessById($writerId)
+    try {
+        $null = $process.Handle
+        # Confirm the process still has the same ownership after opening its OS handle.
+        $current = Get-CimInstance Win32_Process -Filter "ProcessId = $writerId"
+        Assert-EncounterOwnedChild $current $DriverId $JavaExecutable $DriverStartTime
+        if ($current.CreationDate.ToUniversalTime() -ne $Candidate.CreationDate.ToUniversalTime() -or
+            $process.MainModule.FileName -ine $JavaExecutable -or
+            [Math]::Abs(($process.StartTime.ToUniversalTime() - $current.CreationDate.ToUniversalTime()).TotalMilliseconds) -gt 1) {
+            throw 'Encounter JVM process identity changed during verification'
+        }
+        return $process
+    } catch {
+        $process.Dispose()
+        throw
+    }
+}
+
+function Get-EncounterWriterProcess($Run, $Record) {
+    if ($Record.type -cne 'started' -or ($Record.pid -isnot [int] -and $Record.pid -isnot [long]) -or
+        $Record.pid -le 0 -or $Record.pid -gt [int]::MaxValue) {
+        throw 'The driver reported an invalid JVM process ID'
+    }
+    $writerId = [int]$Record.pid
+    if ($Run.WriterProcess) {
+        if ($Run.WriterProcess.Id -ne $writerId) { throw 'The driver JVM identity changed' }
+        return
+    }
+    $candidate = Get-CimInstance Win32_Process -Filter "ProcessId = $writerId"
+    $Run.WriterProcess = Open-EncounterWriterProcess $candidate $Run.DriverChild.Process.Id $Run.JavaExecutable $Run.DriverStartTime
+}
+
+function Wait-EncounterPhase($Run, [int] $HostCount, [int] $WriterCount, [int] $DriverCount, [int] $ObserverCount,
+    [string] $TcpPhase, [int] $Timeout, [string] $Phase, [switch] $DriverExit, [switch] $ObserverExit, [switch] $HostExit) {
+    $hostSequence = @(Get-EncounterHostSequence)
+    $writerSequence = @(Get-EncounterWriterSequence)
+    $driverSequence = @(Get-EncounterDriverSequence)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $hostExited = $Run.HostChild.Process.HasExited
+        $driverExited = $Run.DriverChild -and $Run.DriverChild.Process.HasExited
+        $observerExited = $Run.ObserverChild -and $Run.ObserverChild.Process.HasExited
+        $hostRecords = @(Read-EncounterReport $Run.HostReport $hostExited 'host' $Phase)
+        $writerRecords = @()
+        $driverRecords = @()
+        $observerRecords = @()
+        if ($Run.DriverChild) {
+            $driverRecords = @(Read-EncounterReport $Run.DriverReport $driverExited 'MCP driver' $Phase)
+            if ($driverRecords.Count) { Get-EncounterWriterProcess $Run $driverRecords[0] }
+            $writerRecords = @(Read-EncounterReport $Run.WriterReport $driverExited 'writer' $Phase)
+        }
+        if ($Run.ObserverChild) {
+            $observerRecords = @(Read-EncounterReport $Run.ObserverReport $observerExited 'observer' $Phase)
+        }
+        Assert-MutationSequence $hostRecords $hostSequence $HostCount 'host'
+        Assert-MutationSequence $writerRecords $writerSequence $WriterCount 'writer'
+        Assert-MutationSequence $driverRecords $driverSequence $DriverCount 'MCP driver'
+        Assert-MutationSequence $observerRecords @('ready', 'stopped') $ObserverCount 'observer'
+        if ($hostExited -and (!$HostExit -or $Run.HostChild.Process.ExitCode -ne 0 -or $hostRecords.Count -ne $HostCount)) {
+            throw "Unexpected encounter host exit during $Phase"
+        }
+        if ($driverExited -and (!$DriverExit -or $Run.DriverChild.Process.ExitCode -ne 0 -or
+            $driverRecords.Count -ne $DriverCount -or $writerRecords.Count -ne $WriterCount)) {
+            throw "Unexpected encounter MCP driver exit during $Phase"
+        }
+        if ($Run.WriterProcess -and $Run.WriterProcess.HasExited -and !$DriverExit) { throw "Unexpected encounter JVM exit during $Phase" }
+        if ($observerExited -and (!$ObserverExit -or $Run.ObserverChild.Process.ExitCode -ne 0 -or $observerRecords.Count -ne $ObserverCount)) {
+            throw "Unexpected encounter observer exit during $Phase"
+        }
+        if ($TcpPhase) {
+            $clientId = if ($Run.ObserverChild) { $Run.ObserverChild.Process.Id } elseif ($Run.WriterProcess -and !$Run.WriterProcess.HasExited) { $Run.WriterProcess.Id } else { 0 }
+            if ($clientId -eq 0 -and $TcpPhase -ceq 'Connecting') {
+                # The driver must publish its owned child PID before the pair can be accepted.
+                # Without it we may only inspect the already verified host listener.
+                Assert-IsolatedListener $Run.HostChild.Process.Id $Run.Port
+            } else {
+                if ($TcpPhase -ceq 'Departing' -and !$Run.ObserverChild) { $clientId = $Run.WriterProcess.Id }
+                Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows $Run.HostChild.Process.Id $clientId $Run.Port) `
+                    $Run.HostChild.Process.Id $clientId $Run.Port $TcpPhase $Run.RetiredPort
+            }
+        }
+        if ($hostRecords.Count -eq $HostCount -and $writerRecords.Count -eq $WriterCount -and
+            $driverRecords.Count -eq $DriverCount -and $observerRecords.Count -eq $ObserverCount -and
+            (!$HostExit -or $hostExited) -and (!$DriverExit -or ($driverExited -and $Run.WriterProcess.HasExited)) -and
+            (!$ObserverExit -or $observerExited)) {
+            return [pscustomobject]@{ Host = $hostRecords; Writer = $writerRecords; Driver = $driverRecords; Observer = $observerRecords }
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($clock.Elapsed.TotalSeconds -lt $Timeout)
+    throw "Isolated encounter validation timed out during $Phase"
+}
+
+function Send-EncounterDriverLaunch($Run, $ClientBuild, $WriterStage, [string] $Dotnet, [string] $DriverDll, [string] $Password) {
+    $launch = New-IsolatedJavaLaunch $ClientBuild $WriterStage 'client' 'net.rptools.maptool.headless.IsolatedEncounterClient' @($Run.WriterReport, 'writer') $Run.Port
+    $Run.JavaExecutable = $launch.Start.FileName
+    $launchData = @{ java = $Run.JavaExecutable; arguments = $launch.JavaArguments; hostPid = $Run.HostChild.Process.Id
+        hostRoot = $Run.HostRoot; port = $Run.Port }
+    # Reuse the isolated Java working directory and cleared environment for the MCP driver.
+    $launch.Start.FileName = $Dotnet
+    $launch.Start.Arguments = ConvertTo-WindowsArgument $DriverDll
+    $Run.DriverChild = Start-IsolatedProcess $WriterStage $launch.Start
+    $Run.DriverStartTime = $Run.DriverChild.Process.StartTime
+    Send-MutationControl $Run.DriverChild (ConvertTo-Json -InputObject $launchData -Compress -Depth 4)
+    Send-MutationControl $Run.DriverChild $Password
+}
+
+function Stop-EncounterDriver($Run, $Stage) {
+    $Stage.RetainForCleanup = $true
+    if (!$Run.DriverChild) {
+        Close-IsolatedPassiveChild $Stage $null
+        $Stage.RetainForCleanup = $false
+        return
+    }
+    # Ending the private control pipe lets the driver dispose its real NativeAdapterProcess.
+    # Do not kill the supervisor first and orphan a JVM if its child is still active.
+    if (!$Run.DriverChild.Process.HasExited) {
+        try { $Run.DriverChild.Process.StandardInput.Close() } catch { }
+        $null = $Run.DriverChild.Process.WaitForExit(20000)
+    }
+    if ($Run.WriterProcess -and !$Run.WriterProcess.HasExited) {
+        $Run.WriterProcess.Kill()
+        if (!$Run.WriterProcess.WaitForExit(5000)) { throw 'The owned encounter writer JVM did not exit' }
+    }
+    # Once the driver exits, it cannot spawn a new child during the final ownership check.
+    Stop-IsolatedChild $Run.DriverChild $false
+    $driverId = $Run.DriverChild.Process.Id
+    $candidates = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $driverId")
+    $children = @(Get-EncounterCleanupChild $candidates $driverId $Run.JavaExecutable $Run.DriverStartTime)
+    if ($children.Count -eq 1) {
+        if ($Run.WriterProcess) { throw 'Unexpected remaining child after the verified encounter JVM exited' }
+        $Run.WriterProcess = Open-EncounterWriterProcess $children[0] $driverId $Run.JavaExecutable $Run.DriverStartTime
+    }
+    if ($Run.WriterProcess -and !$Run.WriterProcess.HasExited) {
+        $Run.WriterProcess.Kill()
+        if (!$Run.WriterProcess.WaitForExit(5000)) { throw 'The owned encounter writer JVM did not exit' }
+    }
+    Close-IsolatedPassiveChild $Stage $Run.DriverChild
+    $Stage.RetainForCleanup = $false
+}
+
+function Write-EncounterTimings([string] $Operation, [double[]] $Timings) {
+    if ($Timings.Count -ne 10) { throw 'Incomplete encounter timing evidence' }
+    $stats = $Timings | Measure-Object -Minimum -Average -Maximum
+    Write-Host ('  {0}: min {1:F0} ms, avg {2:F0} ms, max {3:F0} ms' -f $Operation, $stats.Minimum, $stats.Average, $stats.Maximum)
+}
+
+function Invoke-IsolatedEncounterHost($HostBuild, $ClientBuild, $HostStage, $WriterStage, $ObserverStage, [string] $Dotnet, [string] $DriverDll) {
+    $run = [pscustomobject]@{
+        HostRoot = $HostStage.Root; HostReport = Join-Path $HostStage.Root 'host.jsonl'
+        WriterReport = Join-Path $WriterStage.Root 'writer.jsonl'; DriverReport = Join-Path $WriterStage.Root 'driver.jsonl'
+        ObserverReport = Join-Path $ObserverStage.Root 'observer.jsonl'; HostChild = $null; DriverChild = $null
+        WriterProcess = $null; ObserverChild = $null; Port = 0; RetiredPort = 0; JavaExecutable = $null
+        DriverStartTime = $null
+    }
+    $gmPassword = $null
+    $hostId = 0; $writerId = 0; $observerId = 0; $driverId = 0
+    $completed = $false; $cleanupComplete = $false
+    try {
+        $run.HostChild = Start-IsolatedJava $HostBuild $HostStage 'host' 'net.rptools.maptool.isolatedhost.IsolatedHost' @($run.HostReport, 'encounter')
+        $hostId = $run.HostChild.Process.Id
+        $gmPassword = New-IsolatedPassword
+        Send-MutationControl $run.HostChild $gmPassword
+        Send-MutationControl $run.HostChild (New-IsolatedPassword)
+        $phase = Wait-EncounterPhase $run 1 0 0 0 '' 120 'host readiness'
+        $ready = $phase.Host[0]
+        if (($ready.port -isnot [int] -and $ready.port -isnot [long]) -or $ready.port -lt 1 -or
+            $ready.port -gt 65535 -or $ready.address -cne '127.0.0.1' -or $ready.hostName -cne 'mvp2e-host') {
+            throw 'Invalid synthetic encounter host endpoint or identity'
+        }
+        $run.Port = [int]$ready.port
+        Assert-MutationDigest $ready
+        Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows $hostId 0 $run.Port) $hostId 0 $run.Port 'Unconnected'
+        Write-Host 'Synthetic in-memory encounter ready; owned loopback listener verified.'
+
+        Send-MutationControl $run.HostChild 'ADMIT_WRITER'
+        $phase = Wait-EncounterPhase $run 2 0 0 0 'Unconnected' 15 'writer admission arm'
+        if ($phase.Host[1].name -cne 'mvp2e-writer') { throw 'Unexpected encounter writer admission arm' }
+        Send-EncounterDriverLaunch $run $ClientBuild $WriterStage $Dotnet $DriverDll $gmPassword
+        $driverId = $run.DriverChild.Process.Id
+        $phase = Wait-EncounterPhase $run 3 1 2 0 'Connecting' 120 'writer readiness'
+        $writerId = $run.WriterProcess.Id
+        Assert-MutationRoster $phase.Host[2] 'mvp2e-writer' 2
+        Assert-EncounterClient $phase.Writer[0] 0 $false
+        Assert-MutationCount $phase.Driver[1].approvals 0 'initial MCP approvals'
+        Assert-MutationDigestMatch $ready $phase.Writer[0]
+        Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows 0 $driverId 0) 0 $driverId 0 'Closed'
+        $rows = @(Get-IsolatedPairTcpRows $hostId $writerId $run.Port)
+        Assert-IsolatedPairTcpState $rows $hostId $writerId $run.Port 'Connected'
+        $writerPort = ($rows | Where-Object ProcessId -eq $writerId).LocalPort
+        Write-Host 'MCP writer ready; initial native digest, GM admission and owned TCP pair verified.'
+
+        $previous = $ready
+        $moveTimings = @(); $nextTimings = @()
+        $total = [Diagnostics.Stopwatch]::StartNew()
+        for ($step = 1; $step -le 20; $step++) {
+            $operation = if ($step % 2) { 'MOVE' } else { 'NEXT' }
+            $hostCount = 3 + (2 * ($step - 1))
+            Send-MutationControl $run.HostChild $operation
+            $phase = Wait-EncounterPhase $run ($hostCount + 1) $step ($step + 1) 0 'Connected' 15 "step $step host arm"
+            Assert-EncounterStep $phase.Host[$hostCount] $step
+            if ($phase.Host[$hostCount].name -cne 'mvp2e-writer') { throw 'Encounter arm named an unexpected writer' }
+            Send-MutationControl $run.DriverChild "STEP $step"
+            $phase = Wait-EncounterPhase $run ($hostCount + 2) ($step + 1) ($step + 2) 0 'Connected' 45 "step $step verification"
+            $verified = $phase.Host[$hostCount + 1]
+            Assert-EncounterStep $verified $step
+            Assert-EncounterClient $phase.Writer[$step] $step $false
+            Assert-EncounterDriverStep $phase.Driver[$step + 1] $step
+            Assert-MutationDigestMatch $verified $phase.Writer[$step]
+            if ($verified.zoneSha256 -ceq $previous.zoneSha256) { throw 'Encounter step did not change the canonical zone digest' }
+            $previous = $verified
+            if ($operation -ceq 'MOVE') { $moveTimings += $phase.Driver[$step + 1].elapsedMs }
+            else { $nextTimings += $phase.Driver[$step + 1].elapsedMs }
+            Write-Host "PASS step $step ($operation): MCP approval, guarded native write and host digest agree."
+        }
+        $total.Stop()
+        Write-Host ('Twenty operations verified in {0:F2} seconds (including host arm and verification).' -f $total.Elapsed.TotalSeconds)
+        Write-EncounterTimings 'MCP movement' $moveTimings
+        Write-EncounterTimings 'MCP initiative' $nextTimings
+
+        Send-MutationControl $run.DriverChild 'stop' -Close
+        $phase = Wait-EncounterPhase $run 44 22 23 0 'Departing' 30 'writer departure' -DriverExit
+        Assert-MutationRoster $phase.Host[43] 'mvp2e-writer' 1
+        Assert-EncounterClient $phase.Writer[21] 20 $false
+        Assert-MutationReadCount $phase.Host[43] 20 512
+        Assert-MutationCount $phase.Host[43].getZoneCount $phase.Writer[21].getZoneCount 'writer host/client read agreement'
+        Assert-MutationCount $phase.Driver[22].approvals 20 'final MCP approvals'
+        Assert-MutationDigestMatch $previous $phase.Writer[21]
+        Wait-MutationDeparture $run.HostChild ([pscustomobject]@{ Process = $run.WriterProcess }) $run.Port 0
+        $run.RetiredPort = $writerPort
+        Write-Host 'MCP driver and native writer exited; roster and TCP departure verified.'
+
+        Send-MutationControl $run.HostChild 'ADMIT_OBSERVER'
+        $phase = Wait-EncounterPhase $run 45 22 23 0 'Unconnected' 15 'observer admission arm' -DriverExit
+        if ($phase.Host[44].name -cne 'mvp2e-observer') { throw 'Unexpected encounter observer admission arm' }
+        $run.ObserverChild = Start-IsolatedJava $ClientBuild $ObserverStage 'client' 'net.rptools.maptool.headless.IsolatedEncounterClient' @($run.ObserverReport, 'observer') $run.Port
+        $observerId = $run.ObserverChild.Process.Id
+        Send-MutationControl $run.ObserverChild $gmPassword
+        $gmPassword = $null
+        $phase = Wait-EncounterPhase $run 46 22 23 1 'Connecting' 120 'observer readiness' -DriverExit
+        Assert-MutationRoster $phase.Host[45] 'mvp2e-observer' 2
+        Assert-EncounterClient $phase.Observer[0] 20 $true
+        Assert-MutationDigestMatch $previous $phase.Observer[0]
+        Assert-IsolatedPairTcpState @(Get-IsolatedPairTcpRows $hostId $observerId $run.Port) $hostId $observerId $run.Port 'Connected' $run.RetiredPort
+        Write-Host 'PASS fresh read-only GM observer confirmed the final canonical zone digest with zero writes.'
+
+        Send-MutationControl $run.ObserverChild 'stop' -Close
+        $phase = Wait-EncounterPhase $run 47 22 23 2 'Departing' 30 'observer departure' -DriverExit -ObserverExit
+        Assert-MutationRoster $phase.Host[46] 'mvp2e-observer' 1
+        Assert-EncounterClient $phase.Observer[1] 20 $true
+        Assert-MutationReadCount $phase.Host[46] 1 1
+        Assert-MutationDigestMatch $previous $phase.Observer[1]
+        Wait-MutationDeparture $run.HostChild $run.ObserverChild $run.Port $run.RetiredPort
+
+        Send-MutationControl $run.HostChild 'stop' -Close
+        $phase = Wait-EncounterPhase $run 48 22 23 2 '' 45 'host shutdown' -DriverExit -ObserverExit -HostExit
+        $shutdown = $phase.Host[47]
+        Assert-MutationDigestMatch $previous $shutdown
+        Assert-MutationCount $shutdown.admissionCount 2 'host admissions'
+        Assert-MutationCount $shutdown.departureCount 2 'host departures'
+        Assert-MutationCount $shutdown.nextCount 10 'host initiative advances'
+        Assert-MutationCount $shutdown.moveCount 10 'host movements'
+        Write-Host 'PASS host shutdown confirmed 2 admissions, 2 departures, 10 movements, 10 initiative advances and the final digest.'
+        $completed = $true
+    } finally {
+        $gmPassword = $null
+        if (!$hostId -and $HostStage.ActiveProcess) { $hostId = $HostStage.ActiveProcess.Id }
+        if (!$observerId -and $ObserverStage.ActiveProcess) { $observerId = $ObserverStage.ActiveProcess.Id }
+        if (!$driverId -and $WriterStage.ActiveProcess) { $driverId = $WriterStage.ActiveProcess.Id }
+        if (!$run.Port) {
+            try {
+                $reportedReady = @(Read-IsolatedHostReport $run.HostReport | Where-Object type -ceq 'ready')
+                if ($reportedReady.Count -eq 1 -and ($reportedReady[0].port -is [int] -or $reportedReady[0].port -is [long]) -and
+                    $reportedReady[0].port -ge 1 -and $reportedReady[0].port -le 65535) { $run.Port = [int]$reportedReady[0].port }
+            } catch { } # The process IDs remain sufficient to inspect owned sockets.
+        }
+        $processCleanupComplete = $false
+        try {
+            try { Close-IsolatedPassiveChild $ObserverStage $run.ObserverChild }
+            finally {
+                try { Stop-EncounterDriver $run $WriterStage }
+                finally { Close-IsolatedPassiveChild $HostStage $run.HostChild }
+            }
+            $processCleanupComplete = $true
+        } finally {
+            if ($run.WriterProcess) {
+                $writerId = $run.WriterProcess.Id
+            }
+            $tcpCleanupFailed = $false
+            if ($hostId -or $writerId -or $run.Port) {
+                try { Wait-IsolatedPassiveTcpClosure $hostId $writerId $run.Port }
+                catch { $tcpCleanupFailed = $true; Write-Host 'Encounter host/writer TCP closure could not be confirmed.' }
+            }
+            if ($observerId) {
+                try { Wait-IsolatedPassiveTcpClosure $hostId $observerId $run.Port }
+                catch { $tcpCleanupFailed = $true; Write-Host 'Encounter observer TCP closure could not be confirmed.' }
+            }
+            if ($driverId) {
+                try { Wait-IsolatedPassiveTcpClosure 0 $driverId 0 }
+                catch { $tcpCleanupFailed = $true; Write-Host 'Encounter MCP driver TCP closure could not be confirmed.' }
+            }
+            if ($run.WriterProcess) { $run.WriterProcess.Dispose() }
+            if ($processCleanupComplete -and !$tcpCleanupFailed) {
+                $cleanupComplete = $true
+                if ($hostId -or $writerId -or $observerId -or $driverId) {
+                    Write-Host 'All owned encounter processes exited and Windows TCP inspection confirmed no live sockets or listener.'
+                }
+            }
+            if (!$completed -or !$cleanupComplete) { Write-EncounterDiagnosticReports $run 'final evidence' }
+            if ($tcpCleanupFailed -and $processCleanupComplete) { throw 'Encounter TCP closure verification failed' }
+        }
+    }
+}
+
+if ($MyInvocation.InvocationName -eq '.') { return }
+if (@($encounterBuildPaths.Values | Where-Object { ![string]::IsNullOrWhiteSpace($_) }).Count -ne 3) {
+    throw 'All three pinned native build paths are required'
+}
+$builder = Join-Path $PSScriptRoot 'Build-IsolatedHost.ps1'
+Test-MutationSupervisor
+Test-EncounterSupervisor
+$hostBuild = & $builder @encounterBuildPaths -Mutation
+$clientBuild = & $builder @encounterBuildPaths -Mutation -Rehearsal
+$temporaryDirectory = [IO.Path]::GetTempPath()
+Invoke-IsolatedMutationOfflineTest $hostBuild 'offline' 'net.rptools.maptool.isolatedhost.IsolatedHost$PolicyTests' 'Isolated mutation host policy tests passed' $temporaryDirectory
+Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.VanillaFixtureTests' 'PASS synthetic vanilla fixture assertions' $temporaryDirectory
+Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.VanillaRoundTripTests' 'PASS native vanilla fixture roundtrip' $temporaryDirectory
+Invoke-IsolatedMutationOfflineTest $clientBuild 'rehearsal' 'net.rptools.maptool.headless.EncounterFixtureTests' 'PASS synthetic encounter fixture assertions' $temporaryDirectory
+$dotnet = (Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source
+$driverProject = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../tests/MapTool.IsolatedEncounter/MapTool.IsolatedEncounter.csproj')).Path
+& $dotnet build $driverProject --no-restore
+if ($LASTEXITCODE -ne 0) { throw 'The isolated encounter MCP driver build failed' }
+if ($encounterHostValidation) {
+    $driverDll = (Resolve-Path -LiteralPath (Join-Path (Split-Path $driverProject -Parent) 'bin/Debug/net10.0/MapTool.IsolatedEncounter.dll')).Path
+    $hostStage = $null; $writerStage = $null; $observerStage = $null
+    try {
+        $hostStage = New-IsolatedEmptyStage $temporaryDirectory
+        $writerStage = New-IsolatedEmptyStage $temporaryDirectory
+        $writerStage | Add-Member -NotePropertyName RetainForCleanup -NotePropertyValue $false
+        $observerStage = New-IsolatedEmptyStage $temporaryDirectory
+        Invoke-IsolatedEncounterHost $hostBuild $clientBuild $hostStage $writerStage $observerStage $dotnet $driverDll
+    } finally {
+        try { Remove-MutationStage $observerStage }
+        finally {
+            try {
+                if ($writerStage -and $writerStage.RetainForCleanup) { throw 'Encounter writer cleanup could not be confirmed; its isolated stage has been retained' }
+                Remove-MutationStage $writerStage
+            }
+            finally { Remove-MutationStage $hostStage }
+        }
+    }
+    Write-Host 'All isolated encounter host and client run files removed.'
+} else { Write-Host 'Offline encounter validation completed. Hosting requires the explicit HostValidation switch.' }
