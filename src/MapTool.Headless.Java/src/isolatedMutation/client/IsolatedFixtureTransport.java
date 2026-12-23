@@ -12,6 +12,7 @@ import net.rptools.clientserver.simple.DisconnectHandler;
 import net.rptools.clientserver.simple.MessageHandler;
 import net.rptools.clientserver.simple.connection.Connection;
 import net.rptools.maptool.client.MapTool;
+import net.rptools.maptool.model.gamedata.proto.DataStoreDto;
 import net.rptools.maptool.server.ClientHandshake;
 import net.rptools.maptool.server.proto.*;
 import net.rptools.maptool.util.cipher.CipherUtil;
@@ -53,22 +54,34 @@ abstract class IsolatedFixtureTransport implements Connection {
     boolean clean() { return failureCategory == null && StageOne.failure.get() == null; }
 
     protected abstract void checkOutgoingApplication(Message message);
+    protected void checkOutgoingApplication(byte[] bytes, Message message) { checkOutgoingApplication(message); }
+    protected void beforeOutgoingDelegate(Message message) {}
+    protected void afterOutgoingDelegate(Message message) {}
     protected abstract void acceptCampaign(CampaignDto campaign) throws IOException;
     protected abstract boolean validIncomingScenarioMessage(Message message) throws IOException;
 
     @Override public final synchronized void sendMessage(Object channel, byte[] bytes) {
         if (!clean() || closing || channel != null || bytes == null || !isAlive()) throw reject("outbound");
         try {
+            // Validate the same private byte snapshot subsequently passed to the delegate.
+            // Callers cannot change an already accepted exact application frame.
+            var frame = bytes.clone();
+            Message application = null;
             if (handshakeFrames < 2) {
-                var message = HandshakeMsg.parseFrom(bytes);
+                var message = HandshakeMsg.parseFrom(frame);
                 require(validOutgoingHandshake(message));
                 handshakeFrames++;
             } else {
                 require(authenticated);
-                var message = Message.parseFrom(bytes);
-                if (!message.equals(heartbeat)) checkOutgoingApplication(message);
+                var message = Message.parseFrom(frame);
+                if (!message.equals(heartbeat)) {
+                    checkOutgoingApplication(frame, message);
+                    application = message;
+                }
             }
-            delegate.sendMessage(null, bytes.clone());
+            if (application != null) beforeOutgoingDelegate(application);
+            delegate.sendMessage(null, frame);
+            if (application != null) afterOutgoingDelegate(application);
         } catch (IOException | RuntimeException | LinkageError failure) {
             if (failureCause == null) failureCause = failure;
             throw reject("outbound");
@@ -109,18 +122,19 @@ abstract class IsolatedFixtureTransport implements Connection {
         String category = "inbound";
         try {
             require(!closing && username.equals(id) && activeHandler != null && bytes != null);
+            var frame = bytes.clone();
             var handler = activeHandler;
             if (handler instanceof ClientHandshake) {
                 category = "inbound-handshake";
-                var handshake = HandshakeMsg.parseFrom(bytes);
+                var handshake = HandshakeMsg.parseFrom(frame);
                 require(validIncomingHandshake(handshake));
             } else {
                 require(authenticated);
-                var message = Message.parseFrom(bytes);
+                var message = Message.parseFrom(frame);
                 category = "inbound-" + message.getMessageTypeCase().name();
                 require(validIncomingApplication(message));
             }
-            handler.handleMessage(id, bytes.clone());
+            handler.handleMessage(id, frame);
         } catch (IOException | RuntimeException | LinkageError failure) {
             if (failureCause == null) failureCause = failure;
             reject(category);
@@ -141,8 +155,7 @@ abstract class IsolatedFixtureTransport implements Connection {
         if (handshakeFrames == 2 && challenge && !authenticated && message.hasConnectionSuccessfulMsg()) {
             var success = message.getConnectionSuccessfulMsg();
             if (success.getRoleDto() != RoleDto.GM || !success.hasGameDataDto()
-                    || !success.getGameDataDto().getDataStoreType().equals("default")
-                    || success.getGameDataDto().getDataCount() != 0
+                    || !validGameData(success.getGameDataDto())
                     || success.getAddOnLibraryListDto().getLibrariesCount() != 0
                     || !success.hasServerPolicyDto() || !validServerPolicy(success.getServerPolicyDto())) return false;
             authenticated = true;
@@ -153,6 +166,10 @@ abstract class IsolatedFixtureTransport implements Connection {
 
     protected boolean validServerPolicy(ServerPolicyDto policy) {
         return policy.getUsingAstarPathfinding();
+    }
+
+    protected boolean validGameData(DataStoreDto data) {
+        return data.getDataStoreType().equals("default") && data.getDataCount() == 0;
     }
 
     private boolean validIncomingApplication(Message message) throws IOException {
