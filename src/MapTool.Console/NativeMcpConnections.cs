@@ -7,7 +7,8 @@ namespace MapTool.ConsoleApp;
 public static partial class NativeMcpServer
 {
     private sealed class McpConnections(Func<NativeAdapterProcess> startAdapter,
-        NativeMutationOptions? mutationOptions, TimeSpan readinessTimeout, CancellationToken sessionToken)
+        NativeMutationOptions? mutationOptions, TimeSpan readinessTimeout, CancellationToken sessionToken,
+        string hostSessionId)
     {
         private sealed class Connection(NativeAdapterProcess adapter)
         {
@@ -21,6 +22,7 @@ public static partial class NativeMcpServer
         }
 
         private readonly object gate = new();
+        private readonly JsonElement runtime = NativeBuildIdentity.Current.RuntimeStatus(hostSessionId);
         private Connection? current;
         private Task? transition;
         private bool lazyStart = true, closed, cleanupFault, mutationUncertain, everStarted;
@@ -156,6 +158,7 @@ public static partial class NativeMcpServer
             fields["adapterRunning"] = JsonSerializer.SerializeToElement(current is null ? false : current.Adapter.ProcessRunning);
             fields["lastCleanup"] = JsonSerializer.SerializeToElement(lastCleanup);
             fields["lastFailure"] = JsonSerializer.SerializeToElement(lastFailure);
+            fields["runtime"] = runtime;
             return Success(JsonSerializer.SerializeToElement(fields));
         }
 

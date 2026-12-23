@@ -8,4 +8,15 @@
     <InternalsVisibleTo Include="MapTool.Protocol.Tests" />
     <InternalsVisibleTo Include="MapTool.IsolatedEncounter" />
   </ItemGroup>
+  <Target Name="EmbedMapToolBuildIdentity" BeforeTargets="GetAssemblyAttributes"
+          DependsOnTargets="InitializeSourceControlInformation">
+    <PropertyGroup>
+      <MapToolBuildTimestampUtc Condition="'$(MapToolBuildTimestampUtc)' == ''">$([System.DateTime]::UtcNow.ToString('o'))</MapToolBuildTimestampUtc>
+    </PropertyGroup>
+    <ItemGroup>
+      <AssemblyMetadata Include="MapToolVersion" Value="$(Version)" />
+      <AssemblyMetadata Include="MapToolBuildCommit" Value="$(SourceRevisionId)" />
+      <AssemblyMetadata Include="MapToolBuildTimestampUtc" Value="$(MapToolBuildTimestampUtc)" />
+    </ItemGroup>
+  </Target>
 </Project>

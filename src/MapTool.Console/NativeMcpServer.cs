@@ -147,11 +147,12 @@ public static partial class NativeMcpServer
         using var sessionEnded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var log = NativeLifecycleLog.Create();
         log.Write("mcp_session_started", new { });
-        var connections = new McpConnections(() => startAdapter(log), mutationOptions, readyWithin, sessionEnded.Token);
+        var connections = new McpConnections(() => startAdapter(log), mutationOptions, readyWithin, sessionEnded.Token,
+            log.HostSessionId);
         using var closeOnCancellation = sessionEnded.Token.Register(() => _ = connections.CloseAsync());
         var options = new McpServerOptions
         {
-            ServerInfo = new Implementation { Name = "MapTool", Version = "1.0.0" },
+            ServerInfo = new Implementation { Name = "MapTool", Version = NativeBuildIdentity.Current.Version ?? "unknown" },
             ServerInstructions = GetDiscoveryInstructions(mutationOptions is not null),
             Capabilities = new ServerCapabilities { Tools = new ToolsCapability(), Resources = new ResourcesCapability() },
             Handlers = new McpServerHandlers
@@ -162,7 +163,7 @@ public static partial class NativeMcpServer
                 {
                     Tools =
                     [
-                        DescribeTool("get_status", "Session | Status", "Read connection, authentication, synchronization and cleanup status. The first valid tool call starts the initial connection. Poll while Connecting or synchronizing.", NoArguments),
+                        DescribeTool("get_status", "Session | Status", "Read runtime build identity, connection, authentication, synchronization and cleanup status. The first valid tool call starts the initial connection. Poll while Connecting or synchronizing.", NoArguments),
                         DescribeConnectionTool("connect_maptool", "Connect to the configured MapTool server. Poll get_status until ready. Repeated calls reuse an active connection.", true),
                         DescribeConnectionTool("disconnect_maptool", "Close the native MapTool connection and verify cleanup. The MCP host remains available.", true),
                         DescribeConnectionTool("reconnect_maptool", "Replace the native connection after verified cleanup. Poll get_status for fresh authentication and synchronization.", false),

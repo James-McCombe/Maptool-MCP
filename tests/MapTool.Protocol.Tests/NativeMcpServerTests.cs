@@ -113,6 +113,30 @@ public partial class NativeMcpServerTests
     }
 
     [TestMethod]
+    public async Task DisconnectedStatusReportsEmbeddedHostIdentityWithoutStartingAdapter()
+    {
+        int starts = 0;
+        await RunSessionAsync(() => { ++starts; throw new InvalidOperationException("Unexpected Java startup."); },
+            async (client, token) =>
+            {
+                var disconnected = Success(await client.CallToolAsync("disconnect_maptool", cancellationToken: token));
+                Assert.AreEqual("Disconnected", disconnected.GetProperty("state").GetString());
+                var status = Success(await client.CallToolAsync("get_status", cancellationToken: token));
+                var runtime = status.GetProperty("runtime");
+                var expected = NativeBuildIdentity.Current;
+                Assert.AreEqual(expected.Version, runtime.GetProperty("version").GetString());
+                Assert.AreEqual(expected.BuildCommit, runtime.GetProperty("buildCommit").GetString());
+                Assert.AreEqual(expected.BuildConfiguration, runtime.GetProperty("buildConfiguration").GetString());
+                Assert.AreEqual(expected.BuildTimestampUtc, runtime.GetProperty("buildTimestampUtc").GetString());
+                Assert.AreEqual(Environment.ProcessId, runtime.GetProperty("hostProcessId").GetInt32());
+                Assert.IsTrue(Guid.TryParseExact(runtime.GetProperty("hostSessionId").GetString(), "N", out _));
+                Assert.AreEqual(disconnected.GetProperty("runtime").GetRawText(), runtime.GetRawText());
+                Assert.IsFalse(status.GetProperty("adapterRunning").GetBoolean());
+            });
+        Assert.AreEqual(0, starts);
+    }
+
+    [TestMethod]
     public async Task ExplicitConnectionLifecycleRetiresOldRequestsAndReusesHost()
     {
         int starts = 0;
@@ -156,6 +180,7 @@ public partial class NativeMcpServerTests
             Success(await client.CallToolAsync("connect_maptool", cancellationToken: token));
             var status = await AwaitConnectedAsync(client, token);
             Assert.IsTrue(status.GetProperty("connectionReady").GetBoolean());
+            var hostIdentity = status.GetProperty("runtime").GetRawText();
             Assert.AreEqual("campaign-1", status.GetProperty("campaign").GetProperty("id").GetString());
             Success(await client.CallToolAsync("connect_maptool", cancellationToken: token));
             Assert.AreEqual(1, starts);
@@ -168,6 +193,7 @@ public partial class NativeMcpServerTests
             Error(await read);
             status = Success(await disconnect);
             Assert.AreEqual("Disconnected", status.GetProperty("state").GetString());
+            Assert.AreEqual(hostIdentity, status.GetProperty("runtime").GetRawText());
             Assert.IsFalse(status.GetProperty("adapterRunning").GetBoolean());
             Assert.AreEqual("graceful_shutdown", status.GetProperty("lastCleanup").GetString());
             Assert.AreEqual(JsonValueKind.Null, status.GetProperty("campaign").ValueKind);
@@ -184,6 +210,7 @@ public partial class NativeMcpServerTests
             }
             Assert.IsTrue(observedSynchronization);
             Assert.AreEqual("campaign-2", status.GetProperty("campaign").GetProperty("id").GetString());
+            Assert.AreEqual(hostIdentity, status.GetProperty("runtime").GetRawText());
             Assert.AreEqual(2, starts);
             status = Success(await client.CallToolAsync("reconnect_maptool", cancellationToken: token));
             while (!status.GetProperty("connectionReady").GetBoolean())
@@ -192,6 +219,7 @@ public partial class NativeMcpServerTests
                 status = Success(await client.CallToolAsync("get_status", cancellationToken: token));
             }
             Assert.AreEqual("campaign-3", status.GetProperty("campaign").GetProperty("id").GetString());
+            Assert.AreEqual(hostIdentity, status.GetProperty("runtime").GetRawText());
             Assert.AreEqual(3, starts);
         });
         Assert.IsTrue(previous!.CleanupVerified);
