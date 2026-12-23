@@ -4,10 +4,18 @@ package net.rptools.maptool.headless;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.awt.EventQueue;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
@@ -17,9 +25,13 @@ import net.rptools.clientserver.simple.connection.Connection;
 import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.client.MapToolClient;
 import net.rptools.maptool.model.Campaign;
+import net.rptools.maptool.model.GUID;
+import net.rptools.maptool.model.MacroButtonProperties;
 import net.rptools.maptool.model.SquareGrid;
+import net.rptools.maptool.model.Token;
 import net.rptools.maptool.model.Zone;
 import net.rptools.maptool.model.drawing.DrawableColorPaint;
+import net.rptools.maptool.model.library.LibraryManager;
 import net.rptools.maptool.model.library.proto.AddOnLibraryListDto;
 import net.rptools.maptool.model.player.LocalPlayer;
 import net.rptools.maptool.model.player.Player;
@@ -29,6 +41,10 @@ import net.rptools.maptool.server.proto.*;
 /** Offline control-envelope tests with the real coordinator, events and native messages. */
 public final class NativeMutationIpcTests {
     private static final String PLAYER = "mutation-ipc-fixture";
+    private static final String CALLBACK_CAMPAIGN = "00000000000000000000000000000001";
+    private static final String CALLBACK_MAP = "00000000000000000000000000000002";
+    private static final String CALLBACK_LIBRARY = "Lib:CallbackBoundaryFixture";
+    private static final String CALLBACK_MARKER = "callbackMarker";
 
     private final LinkedBlockingQueue<Message> outgoing = new LinkedBlockingQueue<>();
     private final StringWriter responses = new StringWriter();
@@ -48,6 +64,12 @@ public final class NativeMutationIpcTests {
             var tests = new NativeMutationIpcTests();
             if (args.length == 1 && args[0].equals("missing-advertisement")) {
                 tests.initialize(false);
+            } else if (args.length == 1 && args[0].equals("callback-boundary-stdio")) {
+                var protocolOut = System.out;
+                System.setOut(System.err);
+                requireCallbackIsolation();
+                tests.initialize(true, true);
+                tests.serveCallbackBoundary(protocolOut);
             } else if (args.length == 0) {
                 tests.initialize(true);
                 tests.cancelBeforeDrain();
@@ -65,7 +87,16 @@ public final class NativeMutationIpcTests {
         }
     }
 
+    private static void requireCallbackIsolation() {
+        IsolatedNetworkGuard.requireMode("offline");
+        check(IsolatedPreferencesFactory.isActive(), "isolated preferences required");
+    }
+
     private void initialize(boolean explicitAdvertisement) throws Exception {
+        initialize(explicitAdvertisement, false);
+    }
+
+    private void initialize(boolean explicitAdvertisement, boolean callbackBoundary) throws Exception {
         client = new Fixture();
         MapTool.initializeStageOne(client);
         var handshake = ConnectionSuccessfulMsg.newBuilder().setServerPolicyDto(client.getServerPolicy().toDto());
@@ -76,6 +107,7 @@ public final class NativeMutationIpcTests {
             client.getPlayer().setRole(Player.Role.GM);
             client.addPlayer(client.getPlayer());
             var model = new Campaign();
+            if (callbackBoundary) model.setId(GUID.valueOf(CALLBACK_CAMPAIGN));
             model.setInitiativePanelButtonsDisabled(false);
             var zone = new Zone();
             zone.setName("Mutation IPC test");
@@ -85,11 +117,25 @@ public final class NativeMutationIpcTests {
             model.putZone(zone);
             var first = NativeSpatialTests.token(zone, null, 0, 0);
             var second = NativeSpatialTests.token(zone, null, 50, 0);
-            var list = InitiativeListDto.newBuilder().setZoneId(zone.getId().toString())
+            String mapId = callbackBoundary ? CALLBACK_MAP : zone.getId().toString();
+            if (callbackBoundary) {
+                var libraryToken = new Token();
+                libraryToken.setName(CALLBACK_LIBRARY);
+                libraryToken.setAllowURIAccess(true);
+                var hooks = new String[]{"onInitiativeChangeRequest", "onInitiativeChange", "onTokenMove"};
+                for (int i = 0; i < hooks.length; i++) {
+                    int index = i + 1;
+                    libraryToken.getMacroPropertiesMap(false).put(index, MacroButtonProperties.fromDto(
+                            MacroButtonPropertiesDto.newBuilder().setIndex(index).setLabel(hooks[i])
+                                    .setCommand("[h: setProperty('callbackMarker', 'fixture-private-diagnostic')]").build()));
+                }
+                zone.putToken(libraryToken);
+            }
+            var list = InitiativeListDto.newBuilder().setZoneId(mapId)
                     .setCurrent(0).setRound(1)
                     .addTokens(TokenInitiativeDto.newBuilder().setTokenId(first.getId().toString()))
                     .addTokens(TokenInitiativeDto.newBuilder().setTokenId(second.getId().toString()));
-            var raw = zone.toDto().toBuilder().setInitiative(list).build();
+            var raw = zone.toDto().toBuilder().setId(mapId).setInitiative(list).build();
             var fixture = model.toDto().toBuilder().clearZones().addZones(raw).build();
             deliver(Message.newBuilder().setSetCampaignMsg(SetCampaignMsg.newBuilder().setCampaign(fixture)).build());
             return fixture;
@@ -129,13 +175,100 @@ public final class NativeMutationIpcTests {
         System.setProperty("maptool.mcpObserver", "true");
         onEdt(() -> {
             var ipc = NativeMutationIpc.activate(client, scoped);
-            if (explicitAdvertisement) {
+            if (callbackBoundary) {
+                check(ipc == null, "callback-bearing campaign cannot establish vanilla mutation scope");
+            } else if (explicitAdvertisement) {
                 check(ipc != null, "explicit test campaign and map activate");
                 setField(NativeAdapter.class, null, "mutation", ipc);
             } else check(ipc == null, "missing add-on advertisement cannot establish vanilla scope");
             return null;
         });
         check(outgoing.isEmpty(), "activation does not send a command");
+    }
+
+    /** Test-only pipe endpoint: production responder and mutation gate, socket-free model and transport. */
+    private void serveCallbackBoundary(PrintStream protocolOut) throws Exception {
+        var nativeBefore = onEdt(() -> client.getCampaign().toDto());
+        var manager = new LibraryManager();
+        for (String hook : new String[]{"onInitiativeChangeRequest", "onInitiativeChange", "onTokenMove"})
+            check(manager.getLegacyEventTargets(hook).get(3, TimeUnit.SECONDS).size() == 1,
+                    "synthetic legacy callback is discoverable: " + hook);
+        checkCallbackMarkerAbsent();
+        setField(NativeAdapter.class, null, "protocol", new PrintWriter(
+                new OutputStreamWriter(protocolOut, StandardCharsets.UTF_8), true));
+        NativeAdapter.event("ready", Map.of());
+
+        String preparedKey = null;
+        String requestedOperation = null;
+        boolean cancelled = false;
+        int requests = 0;
+        try (var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+            for (String line; (line = readCallbackRequest(input)) != null;) {
+                check(++requests <= 32, "unexpected number of test IPC requests");
+                var request = JsonParser.parseString(line).getAsJsonObject();
+                String operation = request.get("operation").getAsString();
+                var parameters = request.getAsJsonObject("parameters");
+                switch (operation) {
+                    case "get_observer_status", "get_encounter", "list_tokens", "list_token_macros" -> {}
+                    case "prepare_mutation" -> {
+                        check(preparedKey == null && !cancelled, "one eligible MCP request reaches vanilla preparation");
+                        preparedKey = parameters.get("requestKey").getAsString();
+                        UUID.fromString(preparedKey);
+                        check(parameters.get("mapId").getAsString().equals(CALLBACK_MAP), "exact fixture map");
+                        requestedOperation = parameters.get("operation").getAsString();
+                        check(requestedOperation.equals("advance_initiative") || requestedOperation.equals("move_token"),
+                                "supported vanilla operation only");
+                        check(parameters.keySet().equals(requestedOperation.equals("move_token")
+                                ? Set.of("requestKey", "operation", "mapId", "tokenId", "to")
+                                : Set.of("requestKey", "operation", "mapId")), "no callback or approval fields");
+                    }
+                    case "cancel_mutation" -> {
+                        check(preparedKey != null && !cancelled
+                                && preparedKey.equals(parameters.get("requestKey").getAsString()),
+                                "only correlated cleanup allowed");
+                        cancelled = true;
+                    }
+                    case "shutdown" -> {
+                        check(preparedKey != null && cancelled, "MCP attempted and settled preparation");
+                        check(outgoing.isEmpty(), "no map refresh, mutation or native command");
+                        check(onEdt(() -> client.getCampaign().toDto()).equals(nativeBefore),
+                                "native model unchanged across MCP calls");
+                        checkCallbackMarkerAbsent();
+                    }
+                    default -> throw new AssertionError("Unexpected test IPC operation " + operation);
+                }
+                onEdt(() -> {
+                    NativeAdapter.respond(client, request.toString());
+                    return null;
+                });
+                if (operation.equals("shutdown")) {
+                    NativeAdapter.event("callback_boundary_checked",
+                            Map.of("prepared", 1, "cancelled", 1, "operation", requestedOperation));
+                    return;
+                }
+            }
+        }
+        throw new AssertionError("Expected explicit fixture shutdown");
+    }
+
+    private static String readCallbackRequest(BufferedReader input) throws IOException {
+        var line = new StringBuilder();
+        for (int next; (next = input.read()) != -1;) {
+            if (next == '\n') return line.toString();
+            check(line.length() < 4096, "test IPC request exceeds size limit");
+            line.append((char) next);
+        }
+        check(line.isEmpty(), "incomplete test IPC request");
+        return null;
+    }
+
+    private void checkCallbackMarkerAbsent() throws Exception {
+        onEdt(() -> {
+            var zone = client.getCampaign().getZone(GUID.valueOf(CALLBACK_MAP));
+            check(zone.getAllTokens().stream().noneMatch(token -> token.getProperty(CALLBACK_MARKER) != null),
+                    "no callback marker in fixture tokens");
+            return null;
+        });
     }
 
     private void deniedAndWrongGrants() throws Exception {
