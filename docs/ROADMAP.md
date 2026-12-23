@@ -1,4 +1,4 @@
-# MapTool MCP — Long-term roadmap
+# MapTool MCP â€” Long-term roadmap
 
 Future directions and exploratory ideas require separate owner approval before implementation. See [active backlog](../BACKLOG.md) for near-term priorities and [architecture](ARCHITECTURE.md) for established design decisions.
 
@@ -54,15 +54,23 @@ judgement and decisions about when to call capabilities.
 ## Current Stage: Reliable MapTool MCP API
 
 The current lifecycle implementation has passed focused automated validation.
-Live acceptance remains outstanding for:
+Live acceptance phases A and B passed: conversation changes retained the same
+C# host, Java adapter and TCP connection; explicit disconnect and reconnect
+retained the host and replaced the adapter; unexpected MapTool shutdown
+retired Java and explicit reconnection obtained fresh synchronized state.
+Phase C confirmed process exit and TCP closure after normal Codex exit, including
+with durable logging enabled. The journal preserved startup records but no
+shutdown records for the active host, so graceful shutdown remains inconclusive.
+Embedded runtime build identity has passed focused offline validation; deployment
+and live verification remain outstanding.
 
-- Persistence across Codex conversations when the host retains the registered MCP process.
-- Explicit disconnect and reconnect against a live MapTool server.
-- Unexpected MapTool server termination and invalidation of stale campaign state.
-- Codex-managed shutdown, Java child exit and connection cleanup.
+Keep this stage active until its outstanding acceptance criteria are resolved.
+A future separately approved requirement is session-scoped GM credential
+management: support credentials scoped to a connection or session, with safe
+acquisition, use and retirement. Existing connections use inherited credentials;
+this future requirement does not authorize implementation or storage changes.
 
-Keep this stage active until its acceptance criteria are met. The C# MCP host
-is the persistent API process. Its Java adapter is a replaceable MapTool
+The C# MCP host is the persistent API process. Its Java adapter is a replaceable MapTool
 connection. Conversation changes should not intentionally disconnect the
 native client. A MapTool restart requires fresh authentication and complete
 campaign synchronization. Keep the MCP host and MapTool connection lifecycles
@@ -423,7 +431,7 @@ The list below includes both established capabilities and potential extensions.
 - [x] Bounded encounter activity retrieval through cursor polling.
 - [x] Focused activity filters, observed raw property changes and recent GM chat retrieval (offline).
 - [x] Standard MCP tool metadata, server instructions and optional static guide resources (offline).
-- [x] Explicit generic connect, disconnect and reconnect operations with a persistent C# MCP host (implemented; focused offline validation passed, live acceptance outstanding).
+- [x] Explicit generic connect, disconnect and reconnect operations with a persistent C# MCP host (implemented; focused offline validation and live phases A/B passed; graceful host shutdown acceptance outstanding).
 - [x] Token macro discovery and inspection.
 - [ ] Approved execution using the shared persistent session.
 - [x] Encounter state inspection.
