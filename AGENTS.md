@@ -78,6 +78,16 @@ security or architectural uncertainty require it.
   never discard or overwrite them. Review the intended diff. Do not commit,
   push, tag or create branches without explicit authorization. Exclude
   credentials, local configuration, campaigns, assets and generated artifacts.
+- Registered MCP deployment must follow this order: identify the registered
+  executable, active host and owned children; request normal host shutdown;
+  verify C# and Java process exit; build the intended Release artifact and
+  validate it under `docs/TESTING.md`; record source revision and artifact
+  identity; copy the validated artifact to the registered path; verify source
+  and destination SHA-256; restart or reload the host and verify its runtime
+  build identity. Never overwrite a running or locked executable. If normal
+  shutdown cannot be achieved, stop deployment and report process ownership
+  and cleanup state. Do not silently terminate processes or bypass cleanup.
+  See `docs/CODEX-MCP-SETUP.md` for the procedure.
 - Use straightforward, maintainable C# and established patterns. Add
   dependencies only with clear justification. Assign one writer per file and
   coordinate shared builds and environments. Only one designated agent may use

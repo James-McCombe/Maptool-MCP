@@ -24,7 +24,8 @@ The root JAR's pinned SHA-256 is `23cad5dc002750980adb3398a77a5f3f71a4fea4e6533e
 
 ### Connect with an existing build
 
-Use the previously verified Release DLL, compiled adapter classes, pinned JAR, installed app JARs and a Java 21 runtime. The MCP process must inherit `MAPTOOL_GM_PASSWORD`. Set its working directory to the repository root or supply `MAPTOOL_REPO`. Confirm the server address, port, campaign and distinct GM login locally. The pinned upstream source checkout and `javac` are needed to rebuild the adapter, not to start an already-built MCP. A working build does not need to be rebuilt merely to connect.
+Use the previously verified Release DLL, compiled adapter classes, pinned JAR, installed app JARs and a Java 21 runtime. The MCP process must inherit `MAPTOOL_GM_PASSWORD`. Session-scoped GM
+credential management is a future [roadmap requirement](ROADMAP.md#current-stage-reliable-maptool-mcp-api); it is not implemented. Set its working directory to the repository root or supply `MAPTOOL_REPO`. Confirm the server address, port, campaign and distinct GM login locally. The pinned upstream source checkout and `javac` are needed to rebuild the adapter, not to start an already-built MCP. A working build does not need to be rebuilt merely to connect.
 
 ### Rebuild the native Java adapter
 
@@ -67,6 +68,77 @@ dotnet build .\MapTool.slnx --configuration Release --no-restore
 
 `MAPTOOL_DATADIR` and `MAPTOOL_LOGDIR` are **Java system properties set by launchers** for an isolated per-session data and log directory. They are not passwords or ordinary shell configuration. `Set-MapToolPassword.ps1` is an interactive masked helper for a human PowerShell session. An agent must use an already inherited `MAPTOOL_GM_PASSWORD` and stop if it is absent. Restarting a desktop app from the authenticated PowerShell was historically needed for inheritance. A variable set in a different PowerShell process does not update an already-running MCP process.
 
+## Deploy and verify a registered MCP build
+
+Follow the deployment rule in [AGENTS.md](../AGENTS.md#mandatory-project-invariants)
+before replacing a registered executable. Identify the host from its registered
+command and DLL path, then record its PID and the PIDs of its owned Java children.
+Coordinate normal host shutdown with the owner. Verify both host and children
+have exited and their TCP connections have closed. If shutdown is incomplete,
+stop deployment and report the remaining processes and cleanup evidence.
+Never overwrite a running or locked DLL.
+
+Build the intended Release artifact after shutdown and validate it according to
+[TESTING.md](TESTING.md). For example, from the repository root:
+
+```powershell
+git rev-parse HEAD
+git status --short
+dotnet build tests/MapTool.Protocol.Tests/MapTool.Protocol.Tests.csproj -c Release --no-restore -o artifacts/deployment/release
+```
+
+Select the affected tests and run them against this exact output. Record the
+source revision, worktree state, configuration, build result and artifact hash.
+An embedded commit identifies the checked-out commit at compilation, not
+uncommitted source changes. Retain the worktree diff or other source evidence
+when validating a dirty build. The SHA-256 identifies the exact compiled DLL.
+
+Once validation passes and the registered process remains stopped, deploy the
+validated output. The following example assumes the console's other runtime
+dependencies are unchanged and have matching hashes. If dependencies changed,
+deploy the corresponding validated runtime files as a set.
+
+```powershell
+$source = 'artifacts/deployment/release/MapTool.Console.dll'
+$destination = 'src/MapTool.Console/bin/Release/net10.0/MapTool.Console.dll'
+$expected = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+Copy-Item -LiteralPath $source -Destination $destination -ErrorAction Stop
+if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $expected) {
+    throw 'Deployed DLL hash does not match the validated artifact.'
+}
+```
+
+Restart or reload the MCP host normally and inspect `get_status` using the
+existing registered connection. Its `runtime` object describes the running C#
+assembly and host, independently of the Java connection:
+
+| Field | Meaning |
+| --- | --- |
+| `version` | SDK application version embedded at build time |
+| `buildCommit` | Full embedded Git commit SHA, or null when unavailable |
+| `buildConfiguration` | Embedded assembly configuration, such as Release |
+| `buildTimestampUtc` | Embedded UTC build timestamp, or null if unavailable |
+| `hostProcessId` | Running C# MCP process ID |
+| `hostSessionId` | Host identity shared with the lifecycle journal |
+
+Compare these values to the recorded build metadata and the observed process.
+The DLL hash check establishes artifact integrity. Runtime metadata establishes
+which build is executing. A new host has a new session ID, while adapter
+replacement within the same host preserves it. Status also reports runtime
+identity while disconnected. For an idle fresh host, an explicitly authorized
+`disconnect_maptool` before `get_status` suppresses lazy startup and allows
+verification without joining MapTool. A live connection still requires its own
+authorization.
+
+The .NET SDK supplies `Version`, `Configuration` and `SourceRevisionId`; the
+console embeds these through assembly attributes. The build timestamp defaults
+to the UTC clock at compilation. For reproducible builds supply the same
+explicit UTC `-p:MapToolBuildTimestampUtc=2026-12-23T00:00:00.0000000Z` along
+with identical source, SDK, dependencies and settings. Normal builds include a
+changing timestamp. Missing Git metadata is reported as null, never filled from
+the runtime checkout. Fixed timestamps must represent an intentional build
+input, and should be recorded with the artifact.
+
 ## MCP connection lifecycle
 
 The following JSON is the repository's **generic MCP host example**. The endpoint and observer name were also used in a historically verified disposable GM session. It is not a record of the current Codex configuration.
@@ -104,7 +176,7 @@ At the time of the earlier setup attempt, this proposed TOML entry had not yet b
 
 Set the MCP process working directory to the repository root and ensure it inherits the environment variables above. Confirm its tool discovery with `tools/list`. A campaign-data request starts Java. Poll `get_status` until `connected=true`, `synchronizing=false` and a campaign is present. Verify the campaign identity, then call `list_maps` and use a returned map ID for `get_encounter` or other queries. The persistent process remains connected for subsequent calls. The [README](../README.md#read-only-mcp-observer-mvp-1a) documents the request sequence and timeout range of 1–600 seconds, default 60. Large campaigns can take longer to transfer.
 
-Closing the MCP host is intended to shut down its Java child through the C# disposal path; end-to-end Codex shutdown remains unverified as described below. The ordinary interactive native console accepts `shutdown`. StageOne accepts a line containing `STOP` on standard input. After any isolated or live session, verify the owned process exits and the TCP connection closes before reporting cleanup. For a disconnected MCP session, restart its MCP process and verify the campaign again. Preserve uncertain write outcomes and inspect authoritative state before proposing any recovery. Avoid reconnect loops.
+Closing the MCP host is intended to shut down its Java child through the C# disposal path; end-to-end Codex shutdown remains unverified as described below. The ordinary interactive native console accepts `shutdown`. StageOne accepts a line containing `STOP` on standard input. After any isolated or live session, verify the owned process exits and the TCP connection closes before reporting cleanup. For a disconnected native session, use `connect_maptool` or `reconnect_maptool` on the existing MCP host after verified cleanup. Use `disconnect_maptool` to retire Java without closing C#. Poll `get_status` until `connectionReady=true` and confirm the campaign identity again. A `Faulted` state blocks replacement when cleanup is incomplete. Preserve uncertain write outcomes and inspect authoritative state before proposing any recovery. Avoid reconnect loops.
 
 The live and synthetic identities serve different roles. Confirm the current roster before connecting.
 
@@ -176,12 +248,13 @@ initiative advanced, macro executed, or campaign state modified.
 ### Graceful shutdown and operational status
 
 **Source-verified Codex MCP lifecycle.** Termination of the registered Codex MCP
-stdio session causes `NativeMcpServer.RunCoreAsync` in
-`src/MapTool.Console/NativeMcpServer.cs` to leave `server.RunAsync` and enter
-its `finally` block. If the native child was started and readiness did not
-expire, the C# MCP server disposes its `NativeAdapterProcess`; C# owns this
-Java child process. The exact Codex desktop UI action that ends the registered
-stdio session remains unidentified and unverified.
+stdio transport is intended to cancel the host session and retire the adapter.
+`NativeMcpServer.RunCoreAsync` in `src/MapTool.Console/NativeMcpServer.cs`
+observes the transport completion, cancels the session and awaits
+`McpConnections.CloseAsync` in its `finally` block. `NativeMcpConnections.cs`
+serializes connection retirement and replacement; C# owns the Java child.
+Normal Codex application exit has been owner-exercised, but the active host
+entering this disposal path has not been observed live.
 
 `NativeAdapterProcess.DisposeAsync()` in
 `src/MapTool.Console/NativeAdapterProcess.cs` sends the private Java IPC
@@ -244,8 +317,60 @@ Codex MCP session was closed.
 no shutdown/disconnect operation appeared in the MCP tool list. Process
 identity and TCP cleanup could not be inspected in that session, and no forced
 termination occurred. Therefore live graceful shutdown was not demonstrated.
-Source code does establish an MCP disposal path, but the exact Codex desktop
-UI action and end-to-end live shutdown remain unverified.
+Source code does establish an MCP disposal path.
+
+**Later live lifecycle acceptance.** Phase A passed: conversation changes
+retained the original host, adapter and TCP connection; explicit disconnect
+reported `graceful_shutdown`, and a new adapter authenticated and synchronized
+under the same host. Phase B passed: unexpected MapTool shutdown produced
+`native_connection_lost` and `shutdown_unacknowledged`, followed by verified
+Java exit, TCP closure and explicit reconnection with fresh synchronization.
+Phase C twice verified disappearance of the original C# and Java processes
+and closure of their TCP connection after normal Codex exit. The second attempt
+used the deployed durable journal build and retained only startup records.
+Graceful active-host shutdown remains inconclusive: request, acknowledgment,
+reader completion, exit codes and fallback status were not established.
+Runtime build identity subsequently passed focused offline validation; its
+registered deployment and live verification remain outstanding.
+
+### Durable lifecycle evidence
+
+Each C# MCP host writes a sanitized JSONL journal under
+`artifacts/native-headless/lifecycle/`, named `mcp-<host PID>-<host session ID>.jsonl`.
+The host session ID stays fixed across Java replacements. Each adapter has a
+unique `adapterInstanceId` and a `javaProcessId`. Host records have null adapter
+fields. Each record includes `component`, UTC `timestamp`, `event`,
+`hostSessionId`, `hostProcessId`, adapter identifiers and `details`. The
+`adapter_cleanup_complete` details include elapsed milliseconds, exit code,
+shutdown request and acknowledgment flags, native disconnection, deadline,
+fallback and final outcome. Existing stderr records are forwarded after the
+local write and flush. The journal is local and excluded from Git.
+
+To inspect the latest journal from the repository root:
+
+```powershell
+$latest = Get-ChildItem artifacts/native-headless/lifecycle/mcp-*.jsonl -File |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+Get-Content -LiteralPath $latest.FullName | ForEach-Object { $_ | ConvertFrom-Json } |
+    Format-Table timestamp,event,hostProcessId,javaProcessId,adapterInstanceId
+Get-Content -LiteralPath $latest.FullName | ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object event -eq adapter_cleanup_complete | ConvertTo-Json -Depth 6
+```
+
+After a Codex restart, a newer discovery-only journal may exist. Select the
+journal matching the original host PID and session ID instead of relying solely
+on modification time. Match the adapter ID and Java PID across startup, shutdown
+request, acknowledgment, native disconnect, process exit and reader completion.
+`graceful_shutdown` requires acknowledgment, native disconnection, zero child
+exit code and successful reader completion. Other cleanup classifications retain
+their existing meanings. A host disposal completion record indicates that the
+host returned from connection retirement. Check the adapter outcome and owned
+process/TCP state independently. A missing final record, partial JSONL line or
+missing journal is inconclusive. The logger bounds each local write and stderr forwarding wait to one second.
+A stalled destination is disabled for that host. A stalled stderr pipe does
+not disable local persistence. Storage failures cannot prevent cleanup. This mechanism does not provide an
+external observation of the C# process exit code.
+
 ## Automated tests and fixtures
 
 The C# test project is `tests/MapTool.Protocol.Tests`; integration drivers also live under `tests/MapTool.IsolatedEncounter`. Reuse existing valid build outputs when relevant source and dependencies are unchanged. Restore or build when outputs are missing, stale or invalidated by relevant changes. For a focused C# test, use `dotnet test .\tests\MapTool.Protocol.Tests\MapTool.Protocol.Tests.csproj --configuration Release --no-restore --filter '<test filter>'` with a filter selected from the project. The complete solution command is:
@@ -303,4 +428,4 @@ Launchers place compiled classes, private process data, logs and disposable stag
 | Unexpected TCP state or uncertain operation | Preserve the exact stage, exit code, sanitized diagnostics and authoritative state. Stop further writes pending review |
 | Isolated process leaves an endpoint or TCP pair | Verify the owned process and connection state before another hosted run. Avoid manual removal until its origin is known |
 
-`9e1e984ef553bb39342e5ba5c45bf621b9fd8427` published the MVP 2H.12 implementation. The subsequent documentation governance publication is `5ff248572e9fb02a596f18727a87fb0e9a926893`, the current `main` checkpoint. This document is an operations reference, not evidence of a new run.
+`9e1e984ef553bb39342e5ba5c45bf621b9fd8427` published the MVP 2H.12 implementation. The subsequent documentation governance publication is `5ff248572e9fb02a596f18727a87fb0e9a926893`, a historical governance checkpoint. This document is an operations reference, not evidence of a new run.

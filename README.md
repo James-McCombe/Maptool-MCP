@@ -97,6 +97,8 @@ The MCP startup deadline allows another 60 seconds for setup.
    These tools take no arguments and use the configured endpoint and credentials.
    After disconnection, ordinary campaign calls do not restart Java. Use an
    explicit connection tool and poll `get_status` until `connectionReady` is true.
+   The `runtime` object reports embedded C# build identity and host PID/session
+   ID even when disconnected. See the [deployment procedure](docs/CODEX-MCP-SETUP.md#deploy-and-verify-a-registered-mcp-build).
    Confirm the new campaign identity and refresh IDs and observation cursors.
    `Faulted` means cleanup could not be verified and replacement is blocked.
 2. Call `list_maps` and choose the desired map by ID.

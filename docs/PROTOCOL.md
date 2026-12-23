@@ -1390,7 +1390,13 @@ The three connection tools extend the current default catalogue to 19 tools.
 arguments and operate on the configured native connection. Their results use
 the `get_status` schema, which retains native fields and adds `adapterRunning`,
 `connectionReady`, `lastCleanup` and `lastFailure`. The latter two contain
-sanitized outcome codes or null. Startup remains lazy for the first valid
+sanitized outcome codes or null. The `runtime` object also contains the embedded
+`version`, `buildCommit`, `buildConfiguration`, `buildTimestampUtc`, and the
+running C# `hostProcessId` and `hostSessionId`. It remains present when
+disconnected; missing build metadata is null. The host identity is retained
+across adapter replacements.
+
+Startup remains lazy for the first valid
 campaign request, but subsequent connection attempts are explicit. Poll status
 through `Connecting` and `Synchronizing`. `connectionReady` requires a GM,
 settled campaign and passive runtime, with ready game data or a missing optional
