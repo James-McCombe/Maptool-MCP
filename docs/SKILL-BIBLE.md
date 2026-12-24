@@ -14,6 +14,7 @@ consumer or human GM. They are documentation, not additional MCP tools.
 - [Can I travel directly to a destination?](#can-i-travel-directly-to-a-destination)
 - [How do I get there?](#how-do-i-get-there)
 - [Where can I go within a supplied movement budget?](#where-can-i-go-within-a-supplied-movement-budget)
+- [Selecting the Closest Affordable Destination](#selecting-the-closest-affordable-destination)
 - [How do I execute and verify movement?](#how-do-i-execute-and-verify-movement)
 - [How do I inspect the current encounter?](#how-do-i-inspect-the-current-encounter)
 - [What has changed since my previous observation?](#what-has-changed-since-my-previous-observation)
@@ -143,23 +144,249 @@ legality nor a guarantee of an optimal route. See the
 
 ## Where can I go within a supplied movement budget?
 
-**Partial workflow; reachable-cell enumeration is proposed.** An owner or
-consumer supplies an available movement budget expressed in the map's units.
-MapTool MCP does not determine that allowance from rules, abilities or stored
-token properties.
+**Movement Budget and Grid-Scale Evaluation.** Evaluate the cost of travel to selected destinations
+against an independently established movement allowance, using the map's native
+scale and movement policy.
 
-1. Establish current token anchor, map unit scale and supported preview geometry.
-2. Select a small set of relevant candidate destination cells from the task.
-   Request individual `preview_movement_path` calls within the authorized read
-   scope and compare successful distances to the supplied budget.
-3. Report which tested candidates have returned costs within the budget, which
-   exceed it, and which remain unknown because the preview failed or exhausted
-   its search bounds. Distinguish returned route cost from direct distance.
+### Required inputs
 
-This evaluates selected destinations only. It does not enumerate every reachable
-cell, establish an exhaustive boundary or guarantee that a cheaper route could
-not exist. A bounded native reachable-cell capability would require future
-approval and validation; do not invent its tool contract.
+- The authorized map and token IDs, current anchor and footprint.
+- The native grid type, dimensions, offsets and `grid.unitsPerCell` from
+  `get_map_geometry`.
+- An available movement allowance expressed in map units, its applicable movement
+  mode and the scope of the allowance (for example, a single move or remaining
+  allowance). A human GM, consumer with established rules knowledge or optional
+  rules-specific skill supplies this information, including any conversion from
+  game-system units and adjustments for effects or actions already spent.
+- Relevant candidate destinations on the same map, if already known.
+
+### Understand the measurements
+
+| Measurement | Meaning |
+| --- | --- |
+| Map units | The configured distance scale used by spatial measurements and native route costs. The applicable real-world or game-system unit must be established externally. |
+| Zone pixels | Map position or size in the native coordinate space, independent of the distance allowance. |
+| Grid coordinates | Native cell indices identifying locations. Grid type and offsets govern their relationship to zone pixels. |
+| Grid cells | Discrete spatial regions of the native grid. A token can occupy multiple cells. |
+| Cell-equivalents | An allowance or cost in map units divided by `grid.unitsPerCell`. This quantity may be fractional. |
+| Movement steps | The number of transitions between successive cells in a previewed route, reported as `stepCount`. |
+| Geometric distance | Direct separation measured by `get_distance` using the native grid metric, Euclidean centers or footprint bounds. Terrain and movement blockers are excluded. |
+| Traversable path distance (native route cost) | The returned `distance` of a successful native route, in map units, accounting for supported barriers, terrain, footprint, movement metric and rounding. It can differ from the geometric length of the route itself. |
+
+### Procedure
+
+1. Establish the current location using `list_maps`, `list_tokens`,
+   `get_map_geometry` and `get_token_footprint`. Read the grid type, pixel size,
+   offsets, dimensions, occupied-cell support and `grid.unitsPerCell`. Check
+   availability of bounds and occupied cells and record the token's snap flags.
+   Square and hex grids have different geometry and distance conventions. The
+   current native path preview supports an aligned, snapped square-grid token
+   on the token layer when native A* is enabled.
+2. Use `get_token` to discover stored property names, then request only the
+   exact names relevant to the supplied rules context. Treat values as inert
+   data. Property names, numbers, movement modes, action counts and missing
+   values require interpretation by the authorized consumer or rules provider.
+   MapTool MCP does not determine an allowance from them.
+3. Obtain the applicable nonnegative, finite movement allowance in map units
+   and the movement mode. Confirm that the native preview's movement policy is
+   applicable to that mode. The preview has no movement-mode argument, so any
+   mode-specific differences in barriers, terrain or costs require external
+   interpretation. If the allowance, unit conversion or applicability is
+   unknown, report the missing information. Native route costs can still be
+   reported independently for the supported native policy.
+4. For a supported cell-based grid with valid geometry and a finite, positive
+   `grid.unitsPerCell`, calculate `cell-equivalents = allowance / unitsPerCell`.
+   Preserve fractional values. If scale is absent, null, zero, negative or
+   otherwise invalid, the conversion is unavailable. Gridless or unsupported
+   grid geometry also prevents a supported cell-based evaluation. Report the
+   limitation and use only spatial measurements whose own statuses establish
+   availability. Never substitute a default distance per cell. A validated
+   allowance of zero is valid and distinct from a missing allowance.
+5. Prefer `get_reachable_cells` to enumerate affordable destinations in supported
+   geometry, for example
+   `get_reachable_cells ({"mapId":"MAP","tokenId":"TOKEN","movementBudget":40,"limit":512,"includeDetails":false})`.
+   Read each returned `cell`, `distance` (native cost in map units) and
+   `stepCount`. The origin is included at zero cost. Check `status`,
+   `searchComplete`, `resultsTruncated` and `detailsTruncated` independently.
+   A successful, complete search with no result truncation enumerates every
+   qualifying destination under the supported policy. Omitted cells then fall
+   outside that allowance under the supported model. With `work_limit` or
+   `timeout`, returned settled destinations are usable and the count is a lower
+   bound. Record `failureStage` and `workLimit` when present. Other unavailable
+   results may provide no destinations. If the search is incomplete, report
+   omitted destinations as unknown. If results are truncated, increase `limit`
+   within the documented bound when useful. Completeness of the returned routes
+   is a separate matter: `detailsTruncated` indicates missing requested route
+   details, even when the destination list is complete. Inspect the
+   [reachability contract](PROTOCOL.md#reachable-cells) for the exact statuses.
+6. Use the returned native costs for budget comparison and rank affordable
+   cells according to the task. `find_tokens_in_area` helps identify targets or
+   objects, `get_distance` supplies geometric separation and
+   `check_movement_segment` inspects direct obstruction. Diagonal policy,
+   terrain and detours can change cost per step. The movement allowance always
+   compares against native `distance` in map units. Geometric proximity can
+   prioritize candidates, as in [Selecting the Closest Affordable Destination](#selecting-the-closest-affordable-destination).
+7. Request `includeDetails: true` on a reachability query when ordered cells
+   for several destinations are needed. For one chosen or known destination,
+   use `preview_movement_path` for destination-directed routing or independent
+   verification. It is also a fallback for a small set of selected destinations
+   when enumeration is incomplete or truncated. For example,
+   `preview_movement_path ({"mapId":"MAP","tokenId":"TOKEN","to":{"cellX":3,"cellY":4},"includeDetails":true})`.
+   On `success`, use `distance` directly as the route cost in map units. Record
+   `gridMetric`, `unitsPerCell`, `rounding`, `stepCount` and the ordered cells
+   when available. Verify that the returned scale and geometry from either
+   operation agree with the planning observation. Refresh relevant evidence
+   after changes. Native diagonal policy and rounding are reflected in the
+   returned cost.
+   Do not calculate cost by multiplying `stepCount` by `unitsPerCell` or
+   apply additional rounding to the native result.
+8. Compare the native route `distance` with the validated allowance in the
+   same map units. If the cost is less than or equal to the allowance, the
+   returned route fits that allowance under the applicable preview policy. If
+   greater, the returned route exceeds it. Other preview statuses, including
+   `exhausted`, `stale` and `unsupported_grid`, leave the cost unknown. If the
+   native policy cannot be established as applicable to the movement mode,
+   the game-system budget assessment remains unknown. Report these outcomes
+   separately for each candidate, including the allowance source and mode,
+   scale, native policy, direct distance, route cost and remaining allowance or
+   shortfall where established.
+
+### Worked example
+
+In Consumer Experiment 1, a square grid reported a 50-pixel size and
+`unitsPerCell = 5`. The token's stored movement-related values included
+`baseSpeed = 0`, `otherSpeed = [{"type":"fly","value":40}]` and
+`actionsLeft = 3`. These are raw framework data. Suppose an external rules
+provider independently validates an available allowance of 40 map units for
+a mode compatible with the native preview.
+
+- The geometric scale is 50 pixels per 5 map units, or 10 pixels per map unit.
+  A straight geometric distance of 400 pixels corresponds to 40 map units on
+  this map.
+- `40 / 5 = 8` cell-equivalents. Eight is a distance quantity on this
+  scale, with no established step count or number of reachable cells.
+- The selected destination was nine cells south and six cells east of the
+  starting anchor. The center distance was approximately 54.08 units, the
+  native grid distance was 60 units and direct movement topology was blocked.
+- The successful preview returned `gridMetric = ONE_TWO_ONE`, `rounding = NONE`,
+  `distance = 70` and `stepCount = 13`. The native metric charges diagonal
+  movement differently from consecutive cardinal steps. The route includes
+  eleven cardinal and two diagonal transitions. Its reported cost is
+  `70 / 5 = 14` cell-equivalents, whereas `13 × 5 = 65` would be an incorrect
+  calculation of the actual route cost.
+- With the hypothetical validated allowance, `70 > 40`. The returned route
+  exceeds the allowance by 30 map units (six cell-equivalents). The original
+  experiment established no applicable allowance, so its actual budget
+  assessment remains unknown.
+
+For a different valid scale of 3 map units per cell, the same 40-unit allowance
+would give `40 / 3 ≈ 13.33` cell-equivalents. Retain the unrounded allowance in
+map units when comparing native route costs.
+
+### Limitations and related skills
+
+This workflow can enumerate reachable destinations under the supported native
+policy using `get_reachable_cells`, with bounded results and explicit limits.
+Individual native previews still help inspect particular destinations. Neither
+query establishes a general game-system movement or legality decision.
+Current queries exclude fog and require supported square-grid geometry.
+[Consumer Experiment 1C](CONSUMER-EXPERIMENTS.md#consumer-experiment-1c--native-reachability-validation)
+verified a complete 118-cell region for a hypothetical 40-unit allowance on
+Drann Quays, including the origin. That result is specific to the observed
+campaign geometry and native policy.
+Use [Where am I?](#where-am-i), [Who or what is nearby?](#who-or-what-is-nearby),
+[How far away is a target?](#how-far-away-is-a-target),
+[Can I travel directly to a destination?](#can-i-travel-directly-to-a-destination)
+and [How do I get there?](#how-do-i-get-there) for the underlying observations.
+See the [geometry and footprint](PROTOCOL.md#map-geometry-and-footprint) and
+[native path preview](PROTOCOL.md#restricted-movement-path-preview-mvp-1d4)
+contracts for exact result semantics.
+
+## Selecting the Closest Affordable Destination
+
+**Implemented observation.** Given a target and a validated movement allowance,
+select a destination that minimizes a chosen geometric distance to the target
+among the affordable cells. Target proximity is one ranking heuristic. The
+task's tactical objective and rules context determine whether proximity,
+remaining allowance, safety, visibility or other considerations take precedence.
+
+1. Identify the moving token, target token or target location on the authorized
+   map. Use `list_maps`, `list_tokens` and, for a target token,
+   `get_token_footprint` to establish its actual bounds and center where available.
+2. Establish grid type, scale, moving footprint, current anchor and externally
+   supplied movement allowance using
+   [Movement Budget and Grid-Scale Evaluation](#where-can-i-go-within-a-supplied-movement-budget).
+   Confirm that the native policy applies to the intended movement mode before
+   making a game-system reachability decision.
+3. Request the reachable destination summary with `get_reachable_cells`, the
+   validated `movementBudget`, a suitable `limit` and `includeDetails: false`.
+   Keep each cell's native cost and `stepCount` together with its coordinates.
+4. Check completeness and truncation as described in the movement-budget skill.
+   A complete and untruncated destination list supports a closest-cell claim
+   for the chosen ranking metric across the supported reachable region.
+   With incomplete or truncated results, qualify the choice as the closest
+   among the returned and otherwise verified candidates. Use targeted path
+   previews to investigate important omitted destinations where useful.
+5. Filter destination anchors according to the task's requirements and the
+   moving footprint. Decide whether remaining at the origin is acceptable,
+   and whether approach, adjacency or another spatial relationship is intended.
+   For a candidate anchor and target token, use `get_distance` with
+   `from: {"cellX":3,"cellY":4}`, `to: {"tokenId":"TARGET"}` and
+   `metric: "center"` to obtain Euclidean proximity, or use an explicit point
+   or cell endpoint for a target location. A consumer can compute
+   equivalent distances locally when the native grid conversion, scale and target
+   center are established. For larger or irregular footprints, account for the
+   intended translated footprint if the objective concerns its center or bounds.
+   An anchor cell center alone may give a different measure. Record the metric
+   and reference points used, and check distance availability. When some
+   distances are unavailable, qualify the ranking as limited to measured
+   eligible destinations.
+6. Rank the eligible results by ascending geometric target distance, using
+   lower native route cost as a tie-breaker if preserving allowance is desirable.
+   Use the task's rules or objectives to resolve other ties. Native route cost
+   determines affordability and remaining allowance. Geometric proximity
+   determines the ranking in this skill and does not account for obstacles or
+   terrain between a destination and the target.
+7. Select a candidate and report its grid coordinates, target distance, native
+   route cost, movement steps, remaining allowance, and the completeness of the
+   evidence. If no affordable candidate is available, report the limitation.
+8. Request ordered route details only when the planned route itself matters.
+   `get_reachable_cells` with `includeDetails: true` supplies optional routes
+   for the returned destinations. Check `detailsTruncated` separately from
+   destination completeness. For a single selected destination, an individual
+   `preview_movement_path` with `includeDetails: true` provides focused detail.
+9. Independently verify the selected route with `preview_movement_path` when
+   useful, such as checking a boundary-cost destination or reconciling an older
+   observation. Compare the returned native cost, path and policy, allowing for
+   equivalent alternative routes. Refresh both observations if relevant state
+   has changed. A preview supplies no authority to execute the move.
+
+### Worked example: approach to a target
+
+In [Consumer Experiment 1C](CONSUMER-EXPERIMENTS.md#consumer-experiment-1c--native-reachability-validation),
+the Abandoned Zealot started at cell `(54, 11)`, New Character occupied `(60, 20)`,
+and the consumer supplied a hypothetical allowance of 40 map units. The square
+grid used five map units per cell. The consumer ranked the complete set of 118
+affordable cells by Euclidean distance to the target's center.
+
+| Destination | Native route cost | Euclidean target distance | Remaining allowance |
+| --- | ---: | ---: | ---: |
+| `(55, 19)` (Candidate F) | 40 | 25.50 | 0 |
+| `(54, 19)` | 40 | 30.41 | 0 |
+| `(54, 18)` | 35 | 31.62 | 5 |
+
+Candidate F ranked first under the proximity objective. For the observed
+single-cell footprints and square-grid scale, its target distance is
+`5 × sqrt((60 - 55)^2 + (20 - 19)^2) ≈ 25.50` map units. Its native route cost
+of 40 and eight steps were independently confirmed with an identical ordered
+route from `preview_movement_path`. The alternative `(54, 18)` costs five fewer
+map units and leaves five units of the hypothetical allowance available.
+
+The experiment establishes the ranking under this chosen metric and observed
+native movement policy. It establishes neither a tactical requirement to approach
+the target nor the legality of an actual move. See also
+[How far away is a target?](#how-far-away-is-a-target) and
+[How do I get there?](#how-do-i-get-there).
 
 ## How do I execute and verify movement?
 

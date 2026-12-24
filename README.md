@@ -170,6 +170,7 @@ explicitly supplied as `cellX` and `cellY`. Negative coordinates are allowed.
 | `find_tokens_in_area` (rectangle) | `{"mapId":"<map>","rectangle":{"x":-100,"y":0,"width":300,"height":200}}` |
 | `check_movement_segment` | `{"mapId":"<map>","from":{"tokenId":"<token>"},"to":{"x":150,"y":100},"mode":"sweep"}` |
 | `preview_movement_path` | `{"mapId":"<map>","tokenId":"<token>","to":{"cellX":3,"cellY":4},"includeDetails":false}` |
+| `get_reachable_cells` | `{"mapId":"<map>","tokenId":"<token>","movementBudget":40,"limit":100,"includeDetails":false}` |
 | `get_vision_context` | `{"mapId":"<map>","tokenId":"<token>","point":{"x":150,"y":100}}` |
 
 - Map geometry exposes grid size, units, offsets and board position. Stored map
@@ -192,6 +193,11 @@ explicitly supplied as `cellX` and `cellY`. Negative coordinates are allowed.
   A same-cell preview can succeed with zero cost. `exhausted` means no route
   was found within the search bounds and carries no distance. Request a new
   preview after synchronization if a result is `stale`.
+- [Reachable cells](docs/PROTOCOL.md#reachable-cells) enumerates destinations
+  within an externally established allowance in native map units, sharing
+  the preview's detached snapshot and worker. Check `searchComplete`,
+  `resultsTruncated` and `detailsTruncated` separately. A partial result cannot
+  establish that omitted cells are unreachable. Live acceptance is outstanding.
 - Vision context reports map vision and fog settings, optional stored token sight
   and attached light metadata, and optional point membership in global and historical
   token fog exposure. Supplying both `tokenId` and `point` also requests a bounded
@@ -251,7 +257,7 @@ were conducted offline.
 
 ## Discover tools and guides (MVP 1F)
 
-The default `--mcp` server exposes 19 tools, including three connection management tools. During initialization it provides
+The default `--mcp` server exposes 20 tools, including three connection management tools. During initialization it provides
 short server instructions describing GM authority, session readiness and untrusted
 campaign content. Standard `tools/list` returns stable tool names, descriptive
 titles grouped by purpose, input schemas and operation annotations. Use the
@@ -313,7 +319,7 @@ add-ons, absence of campaign, GM and token macros or library tokens, and no fog
 on the selected map. The owner must independently ensure vanilla and
 single-writer conditions.
 
-`tools/list` contains 21 tools in this opted-in session. Two of these tools
+`tools/list` contains 22 tools in this opted-in session. Two of these tools
 have a preview mode, used by default when `previewOnly` is omitted or true.
 The following are schematic **preview arguments**, using placeholders for IDs
 obtained from the authorized campaign, `list_maps` and token inspection.

@@ -186,8 +186,17 @@ The tool requires snapped square-grid input and enabled native A*. Local
 freshness detection has no authoritative server revision. Five connected
 GM desktop cases agreed on the restricted square-grid preview in the accepted
 MVP 1D.4D milestone. Legal movement, route optimality and broader desktop
-parity remain pending. See the
-[spatial query contracts](PROTOCOL.md#native-spatial-queries-ipc-mvp-1d).
+parity remain pending. `get_reachable_cells` shares the detached snapshot,
+single worker slot, cancellation and publication checks with the goal-directed
+preview. Its cost-ordered outward search reuses native movement evaluation and
+reports frontier completeness separately from response truncation. The
+consumer supplies its allowance in native map units. Consumer Experiment 1C
+confirmed the connected integration returned a complete, untruncated set of
+118 cells including the origin on Drann Quays at 40 map units. The allowance
+does not supply game-system interpretation, and the result does not guarantee
+movement legality, player visibility or optimal tactical choice. See the
+[spatial query contracts](PROTOCOL.md#native-spatial-queries-ipc-mvp-1d) and
+[recorded consumer evidence](CONSUMER-EXPERIMENTS.md#consumer-experiment-1c--native-reachability-validation).
 
 ### Event awareness and information delivery
 

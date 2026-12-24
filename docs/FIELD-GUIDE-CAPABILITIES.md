@@ -2,8 +2,8 @@
 
 [Field Guide contents](README.md) · [Skill Bible](SKILL-BIBLE.md) · [Technical contracts](PROTOCOL.md)
 
-This index groups the public native MCP tools by purpose. The published default
-catalogue contains 19 tools. Two additional mutation tools are available only
+This index groups the public native MCP tools by purpose. The default source
+catalogue contains 20 tools. Two additional mutation tools are available only
 under the explicitly authorized and scoped vanilla mutation mode. Discovery
 (`tools/list` and `resources/list`) is standard MCP protocol functionality,
 available without starting Java. Use the live tool schemas for exact argument
@@ -54,7 +54,7 @@ startup, credential inheritance and verified deployment.
 | Tool | Purpose and inputs | Output and limitations | Side effects and authority | Related |
 | --- | --- | --- | --- | --- |
 | `list_maps` | Discover maps and choose a target map, `{}`. | Native map IDs, names, grid size, visibility/fog settings and token counts. A display name does not establish identity or authorization. | Read. | `get_map_geometry`, `list_tokens`, `get_encounter` |
-| `get_map_geometry` | Establish coordinate and grid conventions before spatial reasoning, `mapId`. | Native grid type, size, offsets, units per cell, cell dimensions, board metadata and occupied-cell support. Playable space is unbounded; stored dimensions are metadata and scale may be unavailable. | Read. | `get_token_footprint`, `get_distance`, `preview_movement_path` |
+| `get_map_geometry` | Establish coordinate and grid conventions before spatial reasoning, `mapId`. | Native `grid.type`, pixel size, offsets, `grid.unitsPerCell` (map units per cell), cell dimensions, board metadata and occupied-cell support. Scale or cell dimensions may be null. Use a valid positive scale and supported cell geometry for cell-equivalent conversion. Playable space is unbounded. | Read. | `get_token_footprint`, `get_distance`, `preview_movement_path` |
 
 See [observer usage](../README.md#read-only-mcp-observer-mvp-1a) and
 [geometry and footprint contracts](PROTOCOL.md#map-geometry-and-footprint).
@@ -80,7 +80,7 @@ measurements.
 
 | Tool | Purpose and inputs | Output and limitations | Side effects and authority | Related |
 | --- | --- | --- | --- | --- |
-| `get_distance` | Measure between endpoints, `mapId`, `from`, `to`, optional `metric` (`grid` default, `center`, `bounds`). | Distance, metric, status and cells where available. Grid uses closest occupied cells; other metrics use Euclidean centers or bounds gaps. Does not include terrain, path or fog. Unavailable distance is null. | Read; deterministic query. | `get_map_geometry`, `get_token_footprint`, `preview_movement_path` |
+| `get_distance` | Measure between endpoints, `mapId`, `from`, `to`, optional `metric` (`grid` default, `center`, `bounds`). | `distance` in map units, metric, status and `cells` for available grid measurements. Grid uses closest occupied cells under the native grid metric; other metrics use Euclidean centers or bounds gaps. Terrain, obstacles and fog are excluded. Unavailable distance is null. | Read; deterministic query. | `get_map_geometry`, `get_token_footprint`, `preview_movement_path` |
 | `find_tokens_in_area` | Search near an origin by radius or within a rectangle, `mapId`, either `origin`/`radius` (optional metric) or `rectangle` (`x`,`y`,`width`,`height`), optional `layer`, `visible`, `limit` (1–50), `includeDetails`. | Matching token summaries, distances for radius, total matches, unavailable geometry and truncation. Rectangle includes touching bounds; radius excludes origin token. Work limit can leave results unavailable. | Read; deterministic query. | `list_tokens`, `get_distance`, `get_token` |
 | `get_vision_context` | Inspect map vision and optional token/point context, `mapId`, optional `tokenId`, optional zone-pixel `point:{x,y}`. | Historical fog exposure, sight/light metadata and geometric topology sampling when requested and available. No current illumination, player visibility or creature-perception determination. | Read. | `get_map_geometry`, `check_movement_segment` |
 
@@ -93,12 +93,20 @@ See [spatial IPC contracts](PROTOCOL.md#native-spatial-queries-ipc-mvp-1d),
 | Tool | Purpose and inputs | Output and limitations | Side effects and authority | Related |
 | --- | --- | --- | --- | --- |
 | `check_movement_segment` | Inspect direct geometry contacts, `mapId`, `from`, `to`, optional `mode` (`line` default or `sweep` with token source). | Status, blocking policy, `blocked`, relevant mask/wall contacts and terrain hints, with truncation. Includes grazing and excludes source-token topology. Sweep uses conservative translated bounds. Topology alone cannot determine movement legality. | Read; deterministic query. | `get_token_footprint`, `preview_movement_path`, `get_vision_context` |
-| `preview_movement_path` | Calculate one native GM route from a snapped square-grid token to a destination, `mapId`, `tokenId`, `to:{cellX,cellY}` (each −2048 to 2048), `includeDetails` (default false). | Route status and cost on success, with ordered cells if requested and complete within the 256-cell detail limit. Uses native movement policy, terrain, barriers and footprint; excludes fog. Exhaustion is bounded, and the preview cannot guarantee optimality or legal movement. | Read; does not move token. | `check_movement_segment`, `get_token_footprint`, `move_token` |
+| `preview_movement_path` | Calculate one native GM route from an aligned square-grid token snapped to grid and scale, `mapId`, `tokenId`, `to:{cellX,cellY}` (each −2048 to 2048), `includeDetails` (default false). Requires the token layer and native A*. | On `success`, returns `distance` (native rounded cost in map units), `stepCount` (cell transitions), `gridMetric`, `unitsPerCell` and `rounding`, with ordered cells if requested and complete within the 256-cell detail limit. Uses native movement policy, terrain, barriers and footprint; excludes fog. No movement-mode or budget input. Exhaustion is bounded, and the preview cannot guarantee optimality or legal movement. | Read; does not move token. | `check_movement_segment`, `get_token_footprint`, `move_token` |
+| `get_reachable_cells` | Enumerate destinations within a supplied `movementBudget` in map units, `mapId`, `tokenId`, optional `limit` (1–512), `includeDetails` (default false). Same token and geometry requirements as path preview. Preferred for exploring affordable destinations. | Native distance and step count per destination, optional routes, grid scale and metric, search completeness and separate result and detail truncation. Incomplete results cannot establish unreachability. [Consumer Experiment 1C](CONSUMER-EXPERIMENTS.md#consumer-experiment-1c--native-reachability-validation) confirmed a complete 118-cell live result at 40 map units. | Read; detached calculation. | `preview_movement_path`, `get_map_geometry`, `get_token_footprint` |
 | `move_token` **(conditional)** | Preview or request execution of one movement on the approved vanilla map, canonical `mapId`, `tokenId`, square-grid destination `to:{cellX,cellY}` (each −2048 to 2048), optional `previewOnly` (default true). | `outcome`, `reason`, `activityCursorReset` and bounded movement evidence including before/after position, cells and route details when available. Outcomes include `preview`, `unsent`, `verified`, `uncertain`. Single-writer and supported route limitations apply. | Conditional mutation; preview dispatches no write, execution needs `previewOnly:false` and separate owner approval of the fresh proposal. | `preview_movement_path`, `get_token`, `get_recent_activity` |
 
 See [segment contracts](PROTOCOL.md#movement-segment-contacts),
 [path preview contracts](PROTOCOL.md#restricted-movement-path-preview-mvp-1d4),
+[reachability contracts](PROTOCOL.md#reachable-cells),
 and [scoped mutation requirements](PROTOCOL.md#native-mutation-ipc-mvp-2f-readiness).
+
+Use `get_reachable_cells` for budget-based destination discovery and
+`preview_movement_path` for routing to a specific destination, focused route
+details or independent verification. For the consumer procedures, see
+[Movement Budget and Grid-Scale Evaluation](SKILL-BIBLE.md#where-can-i-go-within-a-supplied-movement-budget)
+and [Selecting the Closest Affordable Destination](SKILL-BIBLE.md#selecting-the-closest-affordable-destination).
 
 ## Initiative and encounters
 
@@ -151,9 +159,6 @@ See [activity contracts](PROTOCOL.md#native-encounter-activity-ipc-mvp-1c) and
 These are future directions requiring separate approval. They do not add tools
 or change the current catalogue.
 
-- **Reachable-cell enumeration:** determine destinations within a supplied
-  movement budget. Current native path preview computes a route to one specific
-  destination; a route preview cannot enumerate the reachable region.
 - **Event notifications:** concise, deterministically filtered awareness
   signals for independent consumers, with on-demand detail. Current history
   facilities are bounded, cursor-based pull queries.

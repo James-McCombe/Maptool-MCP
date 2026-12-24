@@ -1385,7 +1385,8 @@ The movement preview extends the default SDK `tools/list` catalogue to 16 tools,
 with a stable name, descriptive title, short description,
 input schema and read-only/idempotent annotations. Title groups are Session,
 Tokens, Spatial and History. Invocations continue to use the stable names.
-The three connection tools extend the current default catalogue to 19 tools.
+The three connection tools extended the default catalogue to 19 tools.
+Reachable-cell enumeration adds one read-only tool, bringing the total to 20.
 `connect_maptool`, `disconnect_maptool` and `reconnect_maptool` take empty
 arguments and operate on the configured native connection. Their results use
 the `get_status` schema, which retains native fields and adds `adapterRunning`,
@@ -1405,7 +1406,7 @@ datastore. `Disconnecting` and `Reconnecting` indicate an ongoing retirement;
 native disconnect leaves the C# MCP host available. Host closure also retires
 the current adapter. Connection and campaign mutation authority are separate.
 The explicitly scoped 2F mode adds two individually approved mutation tools
-and a static mutation guide to this catalogue (21 tools total).
+and a static mutation guide to this catalogue (22 tools total).
 
 `NativeMcpDiscovery` serves four static resource entries through the standard
 SDK `resources/list` and `resources/read` handlers. Each entry has name, title,
@@ -1976,6 +1977,57 @@ The [isolated native pathfinding design](NATIVE-PATHFINDING.md) records
 the synthetic proof, adaptive two-end search window,
 bounded mask selection and native topology reuse, pinned compatibility
 evidence and the limited connected GM desktop comparison.
+
+### Reachable cells
+
+`get_reachable_cells` is a read-only native GM query with required `mapId`,
+`tokenId`, and finite nonnegative `movementBudget` in map units. Optional
+`limit` is an integer from 1 through 512 (default 512); optional
+`includeDetails` is Boolean (default false). The allowance comes from the
+consumer or GM. The adapter does not read framework speed or action properties.
+The preview's token, grid, movement policy and detached capture requirements
+also apply. Both operations share one worker slot, the existing private
+`cancel_movement_path` cancellation request, observed-event invalidation and
+the publication-time GM, connection, campaign, map and token identity checks.
+
+Each result carries `campaignId`, `mapId`, `tokenId`, `movementBudget`,
+`status`, `searchComplete`, `resultsTruncated`, `detailsTruncated`,
+`reachableCount`, `expandedNodes` and `destinations`. Calculated results also
+carry `start`, `gridMetric`, `unitsPerCell`, `vblBlocksMovement` and `rounding`.
+Incomplete or unavailable calculation results also carry `failureStage`,
+one of `snapshot_capture`, `request_validation`, `mask_validation`,
+`mask_selection`, `topology_preparation`, `search`, `worker` or `publication`.
+An identified resource limit includes `workLimit`, such as
+`selected_mask_segments`, `prepared_mask_points`, `expanded_nodes` or
+`cell_coordinate`. These codes describe where the failure occurred without
+revealing geometry, campaign payloads or exception details. Timeouts and
+cancellations retain their own statuses. Response truncation does not create
+a failure stage.
+Each destination contains `cell` (`cellX`, `cellY`), native rounded `distance`
+in map units and `stepCount`. Requested complete routes may include `cells`
+from origin through destination. Routes are limited to 256 cells each and
+4,096 cells in total. Destination order is deterministic by settled native
+cost, with origin included; the result limit only affects response projection.
+
+| Status or indicator | Interpretation |
+| --- | --- |
+| `success`, `searchComplete: true` | The affordable search frontier was exhausted under the supported detached model. |
+| `work_limit` or `timeout` | Search incomplete; returned settled destinations are proven reachable, and `reachableCount` is a lower bound. Capture failure may have no grid metadata or destinations. |
+| `resultsTruncated: true` | Some settled destinations are omitted, even when the search itself completed. The response is not exhaustive. |
+| `detailsTruncated: true` | Requested route cells are omitted for at least one returned destination. |
+| `busy`, `stale`, `cancelled`, other unsupported or invalid geometry statuses | No destination evidence; completeness is false. |
+
+Only a completed search with `resultsTruncated: false` provides a complete
+destination list under this model. The origin is included at zero cost, so
+`reachableCount` includes the origin when returned. Invalid arguments or target
+and unavailable campaign state can return an MCP or IPC error. The existing five-second
+cooperative budget, 20,000 expansion limit, coordinate and geometry bounds
+apply; no movement legality or player-view guarantee is made. See the
+[native outward search design](NATIVE-PATHFINDING.md#standalone-outward-reachability-proof).
+Consumer Experiment 1C validated this operation on Drann Quays using a
+hypothetical 40-map-unit allowance. The complete, untruncated result contained
+118 cells including the origin. See the
+[recorded observations](CONSUMER-EXPERIMENTS.md#consumer-experiment-1c--native-reachability-validation).
 
 ## Native selection IPC (7.2f)
 

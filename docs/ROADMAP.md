@@ -240,11 +240,14 @@ verification of each write.
 
 ### Reachable destinations within a movement budget
 
-The existing read-only `preview_movement_path` finds a route to a known
-destination. A separate read-only `get_reachable_cells(token, movement_budget)`
-would let an agent explore options before choosing a destination. It would
-return all reachable cells and their costs in compact pages, with paths
-available on demand from the same snapshot. Neither query authorizes a move.
+The read-only `preview_movement_path` finds a route to a known destination.
+The implemented and live-accepted `get_reachable_cells` operation lets an agent
+explore options within a supplied movement allowance, returning bounded
+destinations, native costs, optional complete routes and explicit completeness
+indicators. Consumer Experiment 1C found 118 affordable cells including the
+origin in the Drann Quays scenario. See the [contract](PROTOCOL.md#reachable-cells)
+and [consumer evidence](CONSUMER-EXPERIMENTS.md#consumer-experiment-1c--native-reachability-validation).
+Neither query authorizes a move. Snapshot paging remains a possible extension.
 
 For example, a fleeing creature might reach a distant square down a corridor
 or a nearer square around a corner. Its agent could compare separation from
@@ -255,11 +258,12 @@ escape route. The same search could support pursuit, following, flanking,
 retreat and general repositioning.
 
 MapTool 1.18.9's [native A* walker](NATIVE-PATHFINDING.md) searches toward a
-specified goal. Assess one bounded outward search sharing the native grid,
-footprint, barrier and step-cost calculations. Preserve alternating diagonal
-costs and discounted or zero-cost terrain. Define budget rounding, occupancy
-and movement policies. Report stale snapshots and incomplete searches
-explicitly so an agent can distinguish missing results from unreachable cells.
+specified goal. The bounded outward search shares native grid, footprint,
+barrier and step-cost calculations, including alternating diagonal costs and
+discounted or zero-cost terrain. Stale snapshots and incomplete searches are
+reported explicitly so an agent can distinguish missing results from proven
+reachable cells. Scenario-specific live consumer validation is complete.
+Performance characterization across varied campaign snapshots remains future work.
 
 ## Creature Awareness and Perception
 

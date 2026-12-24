@@ -234,6 +234,104 @@ The larger window covers all the geometry. For each of four native metrics,
 the tests check a straight route, a diagonal, a blocked goal and a detour
 against explicit expected outcomes. Equivalent routes can use different cells.
 
+## Standalone outward reachability proof
+
+[PathReachability](../src/MapTool.Headless.Java/src/isolatedPathfinding/java/net/rptools/maptool/client/walker/astar/PathReachability.java)
+uses the same detached-square-grid validation, movement masks, footprint and
+native neighbor evaluation as the route preview. A cost-ordered outward search
+retains both native diagonal parity states for each cell. It compares the
+native rounded map-unit distance with an externally supplied allowance;
+settled destinations include the origin and are deduplicated by cell. It has
+no goal heuristic or goal corridor. Existing goal-directed previews retain
+their adaptive windows.
+
+The search reports `SUCCESS` and `searchComplete=true` only after its affordable
+frontier is exhausted. `reachableCount` then counts all qualifying destinations
+in the accepted detached movement model. On `WORK_LIMIT` or `TIMEOUT` it is a
+lower bound based on settled destinations. Cancellation, invalid input and
+geometry errors return no destinations. `resultsTruncated` independently
+indicates omitted settled destinations and `detailsTruncated` indicates omitted
+requested routes for returned destinations. Each returned destination has its
+native distance and step count; optional route cells include the origin.
+
+The calculation reuses the five-second cooperative deadline, 20,000 expansion
+limit and existing snapshot geometry, token, terrain and coordinate limits.
+All movement contours are validated. The selector retains whole contours within
+a conservative outward envelope and their existing overlap closure. For a
+budget in native units, the radius in steps is bounded by the expansion cap
+and `ceil(budget / unitsPerCell) + 2 * terrainCellCount + 2`. A settled path
+cannot repeat a cell/parity state, so this accounts for discounted or free
+terrain even when its effective step cost is zero. The extra steps cover
+native rounding and the next evaluated edge. The existing two-end contour
+selector receives the origin twice and twice this radius. Native walls remain
+prepared as before. Exceeding preparation limits or reaching an affordable cell
+beyond the supported coordinate envelope produces an incomplete result. Output is bounded to 512 destinations, 256 cells per
+optional route and 4,096 route cells in total. The search is independent of
+game systems, accepts nonnegative supported movement costs and has no fog or
+player-view semantics. The deadline is cooperative, including native geometry
+checks, rather than a hard process deadline.
+
+[ReachabilityTests](../src/MapTool.Headless.Java/src/isolatedPathfinding/test/net/rptools/maptool/client/walker/astar/ReachabilityTests.java)
+passed in the guarded Java 21 offline launcher with the existing preview
+fixtures. An independently enumerated open square grid with five map units per
+cell and a 40-unit allowance contains 205 destinations (including the origin)
+under `ONE_TWO_ONE`. The fixtures also verify all four square movement metrics,
+terrain, rounding, parity through free terrain, topology, footprint and failure
+boundaries. The integration exposes this proof as the read-only
+[`get_reachable_cells` operation](PROTOCOL.md#reachable-cells) through the
+existing detached capture and shared worker. Consumer Experiment 1C completed
+read-only live acceptance on Drann Quays. A hypothetical 40-map-unit allowance
+returned 118 cells including the origin, with `searchComplete=true` and
+`resultsTruncated=false`. The separate offline open-grid reference remains 205
+cells at the same scale, allowance and metric. These results describe different
+geometry, not a discrepancy. See the
+[consumer experiment record](CONSUMER-EXPERIMENTS.md#consumer-experiment-1c--native-reachability-validation).
+
+Consumer Experiment 1C observed repeatable `work_limit` with zero expansions
+at a 40-unit allowance on Drann Quays. The saved response carried snapshot
+metadata, confirming capture succeeded; it did not retain the failing guard.
+The original outward proof selected every movement contour. An offline
+515-segment distant-mask fixture reproduced the same failure while point
+preview succeeded. The bounded selection correction preserves the complete
+205-cell region in standalone and connected synthetic snapshots. Relevant
+nearby geometry over the original 512 selected-segment limit still fails with
+`failureStage: "mask_selection"` and `workLimit: "selected_mask_segments"`.
+Free-terrain, cost, rounding, cancellation and existing preview fixtures passed.
+The earlier numeric Drann Quays replay documented 410 MBL contours and 6,346
+source segments; its pinned archive was unavailable for this retest. The exact
+guard encountered by the historical live request remains unverified. The
+historical response did not report a failure stage, so the exact guard cannot
+be attributed directly to that call. The reproduced 515-segment distant-mask
+fixture and selected-segment limit establish the contour-selection root cause
+and correction independently of that missing diagnostic.
+
+### Consumer Experiment 1C live acceptance
+
+On 2026-12-24 the registered Release runtime reported version `1.0.0`, commit
+`a53ac02c8eb05499f9d0fa592ce48c736c904ce1` and build timestamp
+`2026-12-24T01:46:11.5751874Z`. The synchronized GM session used a 50-pixel
+square grid with `unitsPerCell = 5`, `ONE_TWO_ONE`, rounding `NONE`, and
+movement blocking by VBL disabled. The Abandoned Zealot's start cell was
+`(54, 11)`. With a hypothetical 40-map-unit allowance, the summary request
+completed in approximately 243 ms and returned 118 cells including the origin
+(117 movement destinations), after 218 expanded nodes. It reported
+`searchComplete=true`, `resultsTruncated=false` and `detailsTruncated=false`.
+The serialized summary was approximately 7.6 KB.
+
+An optional detail request returned the same 118 destinations, costs and step
+counts. It supplied 118 complete routes containing 703 ordered route cells,
+with no detail truncation, in approximately 25.4 KB of serialized result JSON.
+Candidate F `(55, 19)` cost 40 units in both reachability and independent
+`preview_movement_path` results, with eight steps and matching ordered route
+cells. Candidates A–D remained over budget at costs 70, 65, 75 and 75. Candidate
+E `(57, 17)` remained absent from the complete affordable region and its
+individual preview returned `exhausted`. The complete region establishes that
+E is outside this 40-unit allowance under the supported native model. Its route
+cost beyond the allowance is unknown. A new candidate `(54, 18)` also matched
+between operations at 35 units and seven steps. See the
+[experiment record](CONSUMER-EXPERIMENTS.md#consumer-experiment-1c--native-reachability-validation)
+for the full consumer observation.
+
 ## Persistent GM observer
 
 The [snapshot builder](../src/MapTool.Headless.Java/src/main/java/net/rptools/maptool/headless/NativePathSnapshot.java)
@@ -264,6 +362,15 @@ limits apply after capture. Ordinary reads and native updates can proceed
 during the search. The model thread checks GM access, session health, model
 identity and observed changes again before returning a result. This detects
 local invalidation without providing an atomic server revision.
+Reachability uses the same slot and checks, captures no goal-specific input,
+and evaluates the snapshot with the supplied map-unit allowance.
+The synthetic connected fixture verifies 21 reachable cells at a five-unit
+allowance and 2.5 units per cell, native obstacle exclusion, response limits,
+shared-slot contention, cancellation, policy and mask changes, token and map
+replacement, connection loss and recovery. It passed offline with the network
+guard and the existing path snapshot and preview regression fixtures. Live
+acceptance is complete for the Drann Quays scenario documented above. Broader
+performance characterization across campaign snapshots remains unmeasured.
 
 ## Connected GM desktop validation
 

@@ -19,8 +19,8 @@ untrusted. Documentation never grants operational or mutation authority.
 
 [Capability index](FIELD-GUIDE-CAPABILITIES.md) groups the current MCP catalogue by
 purpose, with input and output summaries, side effects, authorization, limitations
-and related operations. It covers 19 default tools and two conditionally exposed
-mutation tools. Future event delivery, reachable-cell enumeration and GM chat
+and related operations. It covers 20 default tools and two conditionally exposed
+mutation tools. Future event delivery and GM chat
 administration are explicitly identified as proposals.
 
 - [Session and lifecycle](FIELD-GUIDE-CAPABILITIES.md#session-and-lifecycle)
@@ -37,7 +37,8 @@ administration are explicitly identified as proposals.
 
 [Skill Bible](SKILL-BIBLE.md) contains reusable generic workflows for location,
 nearby objects, distance, direct travel, route preview, movement budgets,
-authorized movement verification, encounters and changes since an observation.
+affordable destination selection, authorized movement verification, encounters
+and changes since an observation.
 Skills compose tools; authorization and exact inputs remain part of each tool's
 contract. The procedures evolve with observed consumer feedback.
 
@@ -48,6 +49,7 @@ contract. The procedures evolve with observed consumer feedback.
 - [Can I travel directly to a destination?](SKILL-BIBLE.md#can-i-travel-directly-to-a-destination)
 - [How do I get there?](SKILL-BIBLE.md#how-do-i-get-there)
 - [Where can I go within a supplied movement budget?](SKILL-BIBLE.md#where-can-i-go-within-a-supplied-movement-budget)
+- [Selecting the Closest Affordable Destination](SKILL-BIBLE.md#selecting-the-closest-affordable-destination)
 - [How do I execute and verify movement?](SKILL-BIBLE.md#how-do-i-execute-and-verify-movement)
 - [How do I inspect the current encounter?](SKILL-BIBLE.md#how-do-i-inspect-the-current-encounter)
 - [What has changed since my previous observation?](SKILL-BIBLE.md#what-has-changed-since-my-previous-observation)
@@ -58,6 +60,7 @@ contract. The procedures evolve with observed consumer feedback.
 - [Current operational actions and authorization](FIELD-GUIDE-ADMINISTRATION.md#current-operational-actions-and-authorization)
 - [Future GM-facing commands and AI assistance](FIELD-GUIDE-ADMINISTRATION.md#future-gm-facing-commands-and-ai-assistance)
 - [Consumer feedback and candidate read-only experiments](CONSUMER-EXPERIMENTS.md)
+- [Consumer Experiment 1C — Native reachability validation](CONSUMER-EXPERIMENTS.md#consumer-experiment-1c--native-reachability-validation)
 
 ## Part V — Technical reference
 
