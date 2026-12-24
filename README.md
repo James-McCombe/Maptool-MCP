@@ -9,6 +9,10 @@ unaffiliated with [RPTools](https://github.com/RPTools/maptool).
 
 ## Start here
 
+The [Field Guide and Skill Bible](docs/README.md) provides a consumer-facing
+entry point organized by product scope, capability purpose, reusable workflows,
+operational administration and technical reference.
+
 The accepted [read-only MCP observer](#read-only-mcp-observer-mvp-1a) now
 includes [creature inspection](#creature-inspection-mvp-1b) and
 [encounter awareness](#encounter-awareness-mvp-1c). The independent

@@ -13,6 +13,13 @@ operation, the smallest useful result and how a caller can request more. Check
 that the tool works independently of a particular ruleset or AI workflow.
 Keep guidance for combining tools in separate procedural skills.
 
+Use the [Field Guide and Skill Bible](README.md) as consumer documentation and
+the [consumer feedback loop](CONSUMER-EXPERIMENTS.md) for future capability and skill
+development. Classify observed gaps before proposing implementation. Framework
+testing should expose generic client deficiencies; game-specific rules and
+interpretation remain external. Obtain separate approval for live experiments
+and any subsequent implementation.
+
 ## Reuse assessment
 
 Before substantial discovery or implementation, apply the

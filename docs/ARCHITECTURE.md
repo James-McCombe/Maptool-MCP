@@ -6,6 +6,13 @@ MapTool MCP gives AI clients a persistent connection to MapTool. It works
 independently of the game system, with or without an installed framework.
 Using it requires no Robo-GM, procedural skill or rules provider.
 MapTool remains authoritative for campaign state and execution.
+The client maintains synchronized native state and bounded observations, performs
+deterministic native calculations and exposes discoverable, composable operations.
+Consumers own tactical, rules and narrative decisions. PF2E and other frameworks
+are validation environments; their specific rules, library interpretation and
+skills remain outside the generic product. Framework tests should identify generic
+client deficiencies for correction where appropriate. The [Field Guide](README.md)
+documents consumer-facing capabilities and procedures.
 The C# application provides an interactive console and an opt-in MCP interface
 over local standard input and output. MCP is read-only by default. An explicitly
 scoped vanilla single-writer mode can request individual human approval for
@@ -151,6 +158,9 @@ of received chat shares the native EDT and common `NativeHistory` paging logic,
 with its own campaign and GM identity scope. C# returns sanitized text and
 untrusted peer metadata. The MCP JVM suppresses unsolicited raw chat IPC events.
 Independent filter and chat cursors leave histories intact for other readers.
+Received framework-generated messages remain inspectable when supported and
+retained, without interpreting their game-specific meaning. Configurable
+retention is a future proposal and would require memory and payload limits.
 The [chat IPC contract](PROTOCOL.md#native-recent-chat-ipc-mvp-1e) describes
 audience restrictions and gaps. Neither observation history persists across
 process termination.
@@ -188,6 +198,10 @@ notifications and request relevant detail, including complete native objects
 where supported and authorized. Consumers can use the awareness signals to
 decide when further state is useful. Current MCP encounter awareness uses
 bounded client polling as described above.
+Future delivery should deterministically filter routine native events before
+notifying consumers. Actionable GM requests may eventually have acknowledgment
+and processing state outside rolling chat history; that and a separate event
+listener are proposals in the [administration chapter](FIELD-GUIDE-ADMINISTRATION.md#future-gm-facing-commands-and-ai-assistance).
 
 Future shared-session interfaces should allow multiple consumers to access the
 same native connection and synchronized state, each with independent filters
@@ -205,9 +219,12 @@ boundary as initial lazy startup. Retirement stops new campaign requests,
 cancels outstanding requests and revokes the connection's mutation bridge.
 Replacement requires verified child cleanup and fresh native authentication
 and synchronization. An uncertain mutation outcome blocks further mutations
-for the host session pending owner review. Host termination still retires the
-owned adapter. Persistence across conversations depends on the MCP host
-remaining active.
+for the host session pending owner review. Normal host transport termination is
+intended to retire the owned adapter; live active-host graceful disposal remains
+inconclusive. Persistence across conversations depends on the MCP host remaining
+active. Status inspection can lazily start Java. Connection, disconnection,
+reconnection, host shutdown, deployment and reload have distinct authorization
+and verification boundaries.
 
 ## Native mechanics and integration boundaries
 
@@ -499,7 +516,7 @@ isolated test build. The production writer still requires a vanilla session.
   and human adjudication distinguishable.
 - Develop incrementally with testable milestones.
 - Avoid unnecessary abstractions and speculative implementations.
-- Apply proportional discovery and related-function testing during incremental work, with full regression testing at major milestone boundaries as defined in [AGENTS.md](../AGENTS.md#testing).
+- Apply proportional discovery and related-function testing during incremental work, with full regression testing at major milestone boundaries as defined in [TESTING.md](TESTING.md#validation-levels).
 - Keep MapTool, rules and campaign knowledge capabilities independently
   accessible; persist durable state outside AI conversation context.
 - Preserve compatibility with unmodified MapTool installations wherever practical.

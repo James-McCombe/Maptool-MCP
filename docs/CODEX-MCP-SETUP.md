@@ -330,8 +330,18 @@ and closure of their TCP connection after normal Codex exit. The second attempt
 used the deployed durable journal build and retained only startup records.
 Graceful active-host shutdown remains inconclusive: request, acknowledgment,
 reader completion, exit codes and fallback status were not established.
-Runtime build identity subsequently passed focused offline validation; its
-registered deployment and live verification remain outstanding.
+Runtime build identity subsequently passed focused offline validation and P0
+deployment verification from published source. All three changed runtime files
+matched their validated SHA-256 hashes, the running `get_status.runtime`
+returned the expected embedded commit, Release configuration and UTC timestamp,
+and the consumer authenticated as GM and successfully inspected the synchronized
+campaign's maps and tokens. The first status was returned during initial native
+startup; the settled disconnected identity check retained offline evidence
+because the live pre-connection disconnect was denied by automatic review.
+Graceful active-host shutdown remains inconclusive independently of P0.
+
+For a compact description of distinct operational authorizations and future
+GM-facing proposals, see [human interaction and administration](FIELD-GUIDE-ADMINISTRATION.md).
 
 ### Durable lifecycle evidence
 
