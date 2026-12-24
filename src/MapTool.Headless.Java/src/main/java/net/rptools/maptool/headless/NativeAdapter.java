@@ -459,6 +459,10 @@ public final class NativeAdapter {
                 NativePathPreview.start(client, id, parameters, NativeAdapter::sendObserverStatus);
                 return;
             }
+            if (operation.equals("get_reachable_cells")) {
+                NativePathPreview.startReachability(client, id, parameters, NativeAdapter::sendObserverStatus);
+                return;
+            }
             if (Set.of("get_encounter", "get_recent_activity", "list_maps", "list_tokens", "get_token_details",
                     "list_token_macros", "inspect_token_macro", "get_map_geometry", "get_token_footprint",
                     "get_distance", "find_tokens_in_area", "check_movement_segment", "get_vision_context").contains(operation)

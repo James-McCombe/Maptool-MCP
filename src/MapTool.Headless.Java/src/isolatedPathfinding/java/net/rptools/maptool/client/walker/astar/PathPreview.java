@@ -41,11 +41,11 @@ import org.locationtech.jts.geom.Polygon;
  * restricts the amount and extent of geometry before such operations.
  */
 public final class PathPreview {
-  private static final long MAX_TIMEOUT_MILLIS = 5000;
-  private static final int MAX_EXPANDED_NODES = 20000;
+  static final long MAX_TIMEOUT_MILLIS = 5000;
+  static final int MAX_EXPANDED_NODES = 20000;
   static final int DEFAULT_INITIAL_SEARCH_SQUARES = 25;
   private static final int SEARCH_INCREMENT = 5;
-  private static final int MAX_CELL_COORDINATE = 2048;
+  static final int MAX_CELL_COORDINATE = 2048;
   private static final int MAX_GRID_OFFSET = 100000;
   static final int MAX_FOOTPRINT_OFFSET = 16;
   private static final int MAX_FOOTPRINT_CELLS = 64;
@@ -234,10 +234,10 @@ public final class PathPreview {
     return new Result(status, List.of(), OptionalDouble.empty());
   }
 
-  private record ValidatedRequest(
-      VerifiedFootprint movingFootprint, Map<GUID, Set<CellPoint>> terrainCells) {}
+  record ValidatedRequest(
+      TokenFootprint movingFootprint, Map<GUID, Set<CellPoint>> terrainCells) {}
 
-  private static ValidatedRequest validateRequest(
+  static ValidatedRequest validateRequest(
       Zone zone,
       CellPoint start,
       CellPoint goal,
@@ -263,7 +263,7 @@ public final class PathPreview {
       require(zone.getToken(movingTokenId) != null);
     }
 
-    limit(zone.getTokenCount() <= MAX_TOKENS);
+    limit(zone.getTokenCount() <= MAX_TOKENS, "tokens");
     int terrainCells = 0;
     var validatedTerrainCells = new HashMap<GUID, Set<CellPoint>>();
     for (var token : zone.getAllTokens()) {
@@ -288,7 +288,7 @@ public final class PathPreview {
         }
         var occupied = tokenFootprint.verifyActual(origin, token.getOccupiedCells(grid));
         terrainCells += occupied.size();
-        limit(terrainCells <= MAX_TERRAIN_CELLS);
+        limit(terrainCells <= MAX_TERRAIN_CELLS, "terrain_cells");
         validatedTerrainCells.put(token.getId(), occupied);
       } else {
         // Native token mask transforms use the footprint bounds at the actual token origin.
@@ -302,7 +302,7 @@ public final class PathPreview {
       var vertices = stream.iterator();
       while (vertices.hasNext()) {
         budget.check();
-        limit(++walls <= 2 * MAX_WALLS);
+        limit(++walls <= 2 * MAX_WALLS, "wall_vertices");
         var point = vertices.next().position();
         require(worldWithin(point.getX(), point.getY(), grid));
       }
@@ -312,7 +312,7 @@ public final class PathPreview {
       walls = 0;
       while (edges.hasNext()) {
         budget.check();
-        limit(++walls <= MAX_WALLS);
+        limit(++walls <= MAX_WALLS, "walls");
         edges.next();
       }
     }
@@ -380,7 +380,7 @@ public final class PathPreview {
       var cells = original.getOccupiedCells(origin);
       budget.check();
       require(origin.x == 0 && origin.y == 0 && cells != null);
-      limit(cells.size() <= MAX_FOOTPRINT_CELLS);
+      limit(cells.size() <= MAX_FOOTPRINT_CELLS, "footprint_cells");
       var captured = new HashSet<CellPoint>();
       for (var cell : cells) {
         require(cell != null && within(cell.x, MAX_FOOTPRINT_OFFSET)
@@ -431,7 +431,7 @@ public final class PathPreview {
     var iterator = area.getPathIterator(null);
     while (!iterator.isDone()) {
       budget.check();
-      limit(++count <= MAX_MASK_SEGMENTS);
+      limit(++count <= MAX_MASK_SEGMENTS, "prepared_area_segments");
       switch (iterator.currentSegment(coords)) {
         case PathIterator.SEG_MOVETO, PathIterator.SEG_LINETO -> {
           require(grid == null
@@ -458,11 +458,21 @@ public final class PathPreview {
     }
   }
 
+  static void limit(boolean condition, String resource) {
+    if (!condition) throw new Abort(Status.WORK_LIMIT, resource);
+  }
+
   static final class Abort extends RuntimeException {
     final Status status;
+    final String resource;
 
     Abort(Status status) {
+      this(status, null);
+    }
+
+    Abort(Status status, String resource) {
       this.status = status;
+      this.resource = resource;
     }
   }
 
@@ -492,12 +502,16 @@ public final class PathPreview {
 
     void checkExpansion() {
       check();
-      limit(expanded < maxExpanded);
+      limit(expanded < maxExpanded, "expanded_nodes");
     }
 
     void expand() {
       checkExpansion();
       expanded++;
+    }
+
+    int expandedNodes() {
+      return expanded;
     }
 
     void checkPreparedMasks(List<MaskTopology> masks, Map<Zone.TopologyType, Area> sourceMasks) {
@@ -510,7 +524,7 @@ public final class PathPreview {
         check();
         var polygon = mask.getPolygon();
         int points = polygon.getNumPoints();
-        limit(points <= preparedMaskPointsRemaining);
+        limit(points <= preparedMaskPointsRemaining, "prepared_mask_points");
         preparedMaskPointsRemaining -= points;
         if (!polygon.isValid()) {
           throw new Abort(Status.GEOMETRY_ERROR);

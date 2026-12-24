@@ -12,6 +12,7 @@ import java.util.*;
 import net.rptools.maptool.client.MapToolClient;
 import net.rptools.maptool.client.walker.WalkerMetric;
 import net.rptools.maptool.client.walker.astar.PathPreview;
+import net.rptools.maptool.client.walker.astar.PathReachability;
 import net.rptools.maptool.model.*;
 import net.rptools.maptool.model.topology.WallTopology;
 import net.rptools.maptool.server.proto.*;
@@ -54,13 +55,20 @@ final class NativePathSnapshot {
 
     static final class Unavailable extends RuntimeException {
         private final String status;
+        private final String resource;
 
         private Unavailable(String status) {
+            this(status, null);
+        }
+
+        private Unavailable(String status, String resource) {
             super(status);
             this.status = status;
+            this.resource = resource;
         }
 
         String status() { return status; }
+        String resource() { return resource; }
     }
 
     private final Zone zone;
@@ -104,7 +112,21 @@ final class NativePathSnapshot {
                 footprint, actorId, ignored, metric, vblBlocksMovement, timeoutMillis, MAX_EXPANDED_NODES);
     }
 
+    PathReachability.Result reachable(double movementBudget, int limit, boolean includeDetails, long timeoutMillis) {
+        return PathReachability.compute(zone, new CellPoint(startX, startY), footprint, actorId,
+                ignored, metric, vblBlocksMovement, movementBudget, limit, includeDetails,
+                timeoutMillis, MAX_EXPANDED_NODES);
+    }
+
     static NativePathSnapshot capture(MapToolClient client, Zone source, Token actor, int goalX, int goalY) {
+        return capture(client, source, actor, new CellPoint(goalX, goalY));
+    }
+
+    static NativePathSnapshot captureReachability(MapToolClient client, Zone source, Token actor) {
+        return capture(client, source, actor, null);
+    }
+
+    private static NativePathSnapshot capture(MapToolClient client, Zone source, Token actor, CellPoint goal) {
         try {
             require(EventQueue.isDispatchThread(), "invalid_input");
             require(client != null && client.getPlayer() != null && client.getPlayer().isGM(), "invalid_input");
@@ -113,7 +135,7 @@ final class NativePathSnapshot {
             var policy = NativeDistances.serverPolicy(client);
             require(policy != null && policy.getMovementMetric() != null, "missing_policy");
             require(policy.isUsingAstarPathfinding(), "astar_disabled");
-            require(within(goalX, MAX_CELL) && within(goalY, MAX_CELL), "invalid_input");
+            require(goal == null || (within(goal.x, MAX_CELL) && within(goal.y, MAX_CELL)), "invalid_input");
 
             var originalGrid = source.getGrid();
             require(originalGrid != null && originalGrid.getClass() == SquareGrid.class, "unsupported_grid");
@@ -130,7 +152,7 @@ final class NativePathSnapshot {
             var catalogGrid = (SquareGrid) originalGrid.clone();
             var catalog = catalogGrid.getFootprints();
             require(catalog != null && !catalog.isEmpty(), "unsupported_geometry");
-            limit(catalog.size() <= MAX_TOKENS);
+            limit(catalog.size() <= MAX_TOKENS, "footprint_catalog");
             var actorScalars = actor.clone();
             require(actorScalars != null && actorScalars.getLayer() == Zone.Layer.TOKEN, "unsupported_token");
             require(actor.isSnapToGrid() && actor.isSnapToScale(), "unsnapped");
@@ -139,11 +161,11 @@ final class NativePathSnapshot {
             require(exact.x == actor.getX() && exact.y == actor.getY(), "unsnapped");
             var ignored = copyIgnored(actor);
 
-            limit(source.getTokenCount() <= MAX_TOKENS);
+            limit(source.getTokenCount() <= MAX_TOKENS, "tokens");
             // Zone has both a token index and an ordered list. Reject disagreement before copying either.
             var tokenIndex = (Map<?, ?>) field(Zone.class, "tokenMap").get(source);
             require(tokenIndex != null, "invalid_geometry");
-            limit(tokenIndex.size() <= MAX_TOKENS);
+            limit(tokenIndex.size() <= MAX_TOKENS, "tokens");
             var tokens = source.getAllTokens();
             require(tokens.size() == source.getTokenCount() && tokens.size() == tokenIndex.size(), "invalid_geometry");
 
@@ -192,7 +214,7 @@ final class NativePathSnapshot {
                     require(terrain != Token.TerrainModifierOperation.ADD || scalars.getTerrainModifier() >= 0,
                             "invalid_geometry");
                     terrainCells += tokenFootprint.getOccupiedCells(origin).size();
-                    limit(terrainCells <= MAX_TERRAIN_CELLS);
+                    limit(terrainCells <= MAX_TERRAIN_CELLS, "terrain_cells");
                 }
 
                 // No source data is passed into the deserializer. Each blank token receives only
@@ -241,7 +263,8 @@ final class NativePathSnapshot {
             var detachedActor = detached.getToken(GUID.valueOf(actor.getId().toString()));
             require(detachedActor != null, "geometry_error");
             return new NativePathSnapshot(detached, actorFootprint, detachedActor.getId(), ignored,
-                    policy.getMovementMetric(), vbl, start, goalX, goalY);
+                    policy.getMovementMetric(), vbl, start, goal == null ? start.x : goal.x,
+                    goal == null ? start.y : goal.y);
         } catch (Unavailable failure) {
             throw failure;
         } catch (ReflectiveOperationException | CloneNotSupportedException | SecurityException failure) {
@@ -325,14 +348,14 @@ final class NativePathSnapshot {
         require(translators != null && translators.isEmpty(), "unsupported_geometry");
         var offsets = (Set<?>) field(TokenFootprint.class, "cellSet").get(source);
         require(offsets != null, "invalid_geometry");
-        limit(offsets.size() <= MAX_FOOTPRINT_CELLS);
+        limit(offsets.size() <= MAX_FOOTPRINT_CELLS, "footprint_cells");
         for (var offset : offsets) {
             require(offset instanceof Point, "invalid_geometry");
             var point = (Point) offset;
             require(within(point.x, MAX_FOOTPRINT_OFFSET) && within(point.y, MAX_FOOTPRINT_OFFSET), "invalid_geometry");
         }
         var originalCells = source.getOccupiedCells(new CellPoint(0, 0));
-        limit(originalCells.size() <= MAX_FOOTPRINT_CELLS);
+        limit(originalCells.size() <= MAX_FOOTPRINT_CELLS, "footprint_cells");
         require(originalCells.contains(new CellPoint(0, 0)), "invalid_geometry");
         var dto = source.toDto();
         var id = source.getId().toString();
@@ -351,11 +374,12 @@ final class NativePathSnapshot {
         // The serializer walks the separate vertex index, not the graph stream.
         var vertexIndex = (Map<?, ?>) field(WallTopology.class, "verticesById").get(walls);
         require(vertexIndex != null, "invalid_geometry");
-        limit(vertexIndex.size() <= MAX_VERTICES);
+        limit(vertexIndex.size() <= MAX_VERTICES, "wall_vertices");
         try (var vertices = walls.getVertices(); var edges = walls.getWalls()) {
             var vertexList = vertices.limit(MAX_VERTICES + 1L).toList();
             var wallList = edges.limit(MAX_WALLS + 1L).toList();
-            limit(vertexList.size() <= MAX_VERTICES && wallList.size() <= MAX_WALLS);
+            limit(vertexList.size() <= MAX_VERTICES, "wall_vertices");
+            limit(wallList.size() <= MAX_WALLS, "walls");
             require(vertexList.size() == vertexIndex.size(), "invalid_geometry");
             var ids = new HashSet<String>();
             for (var vertex : vertexList) {
@@ -382,7 +406,8 @@ final class NativePathSnapshot {
             var path = source.getPathIterator(null);
             var coords = new double[6];
             while (!path.isDone()) {
-                limit(++scanned <= MAX_SOURCE_SEGMENTS && ++segments <= maxSegments);
+                limit(++scanned <= MAX_SOURCE_SEGMENTS, "snapshot_mask_segments");
+                limit(++segments <= maxSegments, "input_mask_segments");
                 switch (path.currentSegment(coords)) {
                     case PathIterator.SEG_MOVETO, PathIterator.SEG_LINETO -> require(grid == null
                             ? within(coords[0], MAX_LOCAL_COORDINATE) && within(coords[1], MAX_LOCAL_COORDINATE)
@@ -435,5 +460,7 @@ final class NativePathSnapshot {
         if (!condition) throw new Unavailable(status);
     }
 
-    private static void limit(boolean condition) { require(condition, "work_limit"); }
+    private static void limit(boolean condition, String resource) {
+        if (!condition) throw new Unavailable("work_limit", resource);
+    }
 }

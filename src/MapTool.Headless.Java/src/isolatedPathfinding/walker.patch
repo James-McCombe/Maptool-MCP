@@ -67,7 +67,7 @@
    }
  
    private void onTopologyChanged() {
-@@ -189,27 +214,92 @@
+@@ -189,27 +214,119 @@
      this.footprint = footprint;
    }
  
@@ -114,6 +114,34 @@
 +    this.previewFullMaskBounds = fullMaskBounds;
 +    this.previewClippedNeighbor = false;
 +    this.previewCoveredDomain = false;
++    preparePreviewTopology(sourceMasks);
++    // Every entry into a blocked goal would be rejected by getNeighbors, regardless of the
++    // search window. Preserve the native zero-cost path when start and goal coincide.
++    boolean blockedGoal =
++        !start.equals(goal) && (tokenFootprintIntersectsVBL(goal) || previewTerrainBlocks(goal));
++    previewBudget.check();
++    if (blockedGoal) {
++      throw new PathPreview.Abort(PathPreview.Status.EXHAUSTED);
++    }
++    return calculatePath(start, goal);
++  }
++
++  /** Prepare the same native movement evaluation for an outward search, without a goal window. */
++  void prepareReachability(
++      TokenFootprint footprint,
++      Set<Token.TerrainModifierOperation> terrainIgnored,
++      Map<Zone.TopologyType, Area> sourceMasks) {
++    if (previewBudget == null) {
++      throw new IllegalStateException("Reachability requires a detached walker");
++    }
++    this.footprint = footprint;
++    this.restrictMovement = true;
++    this.terrainModifiersIgnored = terrainIgnored;
++    this.previewWindow = null;
++    preparePreviewTopology(sourceMasks);
++  }
++
++  private void preparePreviewTopology(Map<Zone.TopologyType, Area> sourceMasks) {
 +    // PreviewMasks retains the same map instance while the selected source geometry is unchanged.
 +    // In that case the prepared native topology and previous ray checks remain valid.
 +    if (previewPreparedMasks != sourceMasks) {
@@ -128,15 +156,14 @@
 +      this.previewPreparedMasks = sourceMasks;
 +    }
 +    previewBudget.check();
-+    // Every entry into a blocked goal would be rejected by getNeighbors, regardless of the
-+    // search window. Preserve the native zero-cost path when start and goal coincide.
-+    boolean blockedGoal =
-+        !start.equals(goal) && (tokenFootprintIntersectsVBL(goal) || previewTerrainBlocks(goal));
-+    previewBudget.check();
-+    if (blockedGoal) {
-+      throw new PathPreview.Abort(PathPreview.Status.EXHAUSTED);
++  }
++
++  List<AStarCellPoint> reachableNeighbors(AStarCellPoint node, Set<AStarCellPoint> settled) {
++    if (previewBudget == null || previewWindow != null) {
++      throw new IllegalStateException("Reachability requires outward-search preparation");
 +    }
-+    return calculatePath(start, goal);
++    // The caller applies its explicit cost and coordinate bounds after native edge evaluation.
++    return getNeighbors(node, settled, null);
 +  }
 +
 +  boolean previewClippedNeighbor() {
@@ -181,7 +208,7 @@
      // Get current VBL for map...
      // Using JTS because AWT Area can only intersect with Area and we want to use simple lines here.
      // Render VBL to Geometry class once and store.
-@@ -264,20 +354,52 @@
+@@ -264,20 +381,52 @@
            }
            debugLabels.clear();
          });
@@ -239,7 +266,7 @@
          log.info("Timing out after " + estimatedTimeoutNeeded);
          break;
        }
-@@ -293,7 +415,9 @@
+@@ -293,7 +442,9 @@
        for (AStarCellPoint currentNeighbor :
            getNeighbors(currentNode, closedSet, pathfindingBounds)) {
          currentNeighbor.h = hScore(currentNeighbor, goal);
@@ -250,7 +277,7 @@
  
          if (openSet.containsKey(currentNeighbor)) {
            // check if it is cheaper to get here the way that we just came, versus the previous path
-@@ -323,9 +447,16 @@
+@@ -323,9 +474,16 @@
          If the token moves, we cancel the thread and restart so we're only calculating the most
          recent path request. Clearing the list effectively finishes this thread gracefully.
        */
@@ -268,7 +295,7 @@
        }
      }
  
-@@ -390,6 +521,10 @@
+@@ -390,6 +548,10 @@
              vblEnvelope.getWidth(),
              vblEnvelope.getHeight());
  
@@ -279,7 +306,7 @@
      pathfindingBounds = pathfindingBounds.createUnion(fowExposedArea.getBounds());
      // ... and the footprints of all terrain tokens ...
      for (var cellPoint : terrainCells.keySet()) {
-@@ -418,6 +553,9 @@
+@@ -418,6 +580,9 @@
  
      // Find all the neighbors.
      for (int[] neighborArray : neighborMap) {
@@ -289,7 +316,12 @@
        double terrainMultiplier = 0;
        double terrainAdder = 0;
        boolean terrainIsFree = false;
-@@ -442,6 +580,12 @@
+@@ -438,10 +603,16 @@
+         continue;
+       }
+ 
+-      if (!zone.getGrid().getBounds(node.position).intersects(pathfindingBounds)) {
++      if (pathfindingBounds != null && !zone.getGrid().getBounds(node.position).intersects(pathfindingBounds)) {
          log.debug("Rejected neighbor for being out of bounds: {}", neighbor.position);
          // This position is too far out to possibly be part of the optimal path.
          closedSet.add(neighbor);
@@ -297,12 +329,12 @@
 +      }
 +
 +      // Reject cells outside the current window before consulting the selected geometry.
-+      if (previewBudget != null && !previewWindow.contains(neighbor.position)) {
++      if (previewBudget != null && previewWindow != null && !previewWindow.contains(neighbor.position)) {
 +        previewClippedNeighbor = true;
          continue;
        }
  
-@@ -592,6 +736,9 @@
+@@ -592,6 +763,9 @@
      try {
        blocksMovement = preparedTopology.intersects(centerRay);
      } catch (Exception e) {

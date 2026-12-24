@@ -195,9 +195,9 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            if (sent && operation == "preview_movement_path" && pending.TryRemove(id, out _))
+            if (sent && (operation is "preview_movement_path" or "get_reachable_cells") && pending.TryRemove(id, out _))
             {
-                // Only signal an outstanding preview whose request was actually written.
+                // Only signal an outstanding path calculation whose request was actually written.
                 // The separate acknowledgement cannot reopen the abandoned request.
                 await TrySignalCancellationAsync("cancel_movement_path", new { requestId = id });
             }

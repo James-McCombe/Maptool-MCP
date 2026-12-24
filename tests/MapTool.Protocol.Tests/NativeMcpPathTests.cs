@@ -173,15 +173,17 @@ public partial class NativeMcpServerTests
     }
 
     [TestMethod]
-    public async Task PathCancellationSignalsOnlyItsOwnRequestAndDoesNotCorruptPendingReads()
+    [DataRow("preview_movement_path")]
+    [DataRow("get_reachable_cells")]
+    public async Task PathCancellationSignalsOnlyItsOwnRequestAndDoesNotCorruptPendingReads(string operation)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         using var cancellation = new CancellationTokenSource();
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var adapter = new NativeAdapterProcess(Fixture("""
+        await using var adapter = new NativeAdapterProcess(Fixture($$$"""
             [Console]::WriteLine('{"event":"ready","data":{},"version":1}')
             $preview = [Console]::ReadLine() | ConvertFrom-Json
-            if ($preview.operation -cne 'preview_movement_path') { exit 1 }
+            if ($preview.operation -cne '{{{operation}}}') { exit 1 }
             [Console]::WriteLine('{"event":"preview_received","data":{},"version":1}')
             $read = [Console]::ReadLine() | ConvertFrom-Json
             if ($read.operation -cne 'get_observer_status') { exit 2 }
@@ -201,7 +203,7 @@ public partial class NativeMcpServerTests
             if (e.GetProperty("event").GetString() == "preview_received") received.TrySetResult();
         });
         await adapter.Ready.WaitAsync(deadline.Token);
-        var preview = adapter.RequestAsync("preview_movement_path", null, cancellation.Token);
+        var preview = adapter.RequestAsync(operation, null, cancellation.Token);
         await received.Task.WaitAsync(deadline.Token);
         // The fixture deliberately retains the preview response while an ordinary read completes.
         var result = await adapter.RequestAsync("get_observer_status", null, deadline.Token);

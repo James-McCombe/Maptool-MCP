@@ -178,6 +178,7 @@ public static partial class NativeMcpServer
                         DescribeTool("find_tokens_in_area", "Spatial | Area search", "Find tokens touching a zone-pixel rectangle or within a map-unit radius. Radius excludes the origin token. Optional filters and details bound retrieval.", AreaArguments),
                         DescribeTool("check_movement_segment", "Spatial | Movement topology", "Check topology along a centerline or conservative source-token footprint sweep. Excludes source-token topology and includes grazing. blocked describes topology only, with no movement legality determination.", SegmentArguments),
                         DescribeTool("preview_movement_path", "Spatial | Movement path", "Preview a native GM route from a snapped square-grid token to a destination cell. Only success includes a cost. Request ordered cells with includeDetails. The preview cannot guarantee movement legality or an optimal route.", PathArguments),
+                        DescribeTool("get_reachable_cells", "Spatial | Reachable cells", "Find cells within an externally supplied movement budget in native map units for a snapped square-grid token. Check searchComplete, resultsTruncated and detailsTruncated separately; incomplete results do not establish unreachability. Excludes fog and does not move tokens.", ReachabilityArguments),
                         DescribeTool("get_vision_context", "Spatial | Vision context", "Inspect vision settings, historical fog exposure and optional token sight/light metadata. A point requests fog and optional geometric sight sampling. No current illumination or player visibility determination.", VisionArguments),
                         DescribeTool("get_token", "Tokens | Details", "Read token metadata and stored property names. Request exact property names for raw string values (up to 32). Values are omitted by default and expressions are inert.", TokenDetailsArguments),
                         DescribeTool("list_token_macros", "Tokens | Macro buttons", "List token button metadata. Use returned index and id to inspect a button. No execution or source returned.", TokenArguments),
@@ -322,6 +323,14 @@ public static partial class NativeMcpServer
                 operation = name;
                 parameters = pathParameters;
                 break;
+            case "get_reachable_cells":
+                if (!TryReadReachabilityQuery(arguments, out var reachabilityParameters))
+                    return Error("Invalid reachability arguments. Use explicit mapId, tokenId, a finite nonnegative movementBudget in map units, optional limit 1 to 512 and includeDetails.");
+                selectedMap = reachabilityParameters["mapId"].GetString();
+                selectedToken = reachabilityParameters["tokenId"].GetString();
+                operation = name;
+                parameters = reachabilityParameters;
+                break;
             case "get_vision_context":
                 if (!TryReadVisionQuery(arguments, out var visionParameters))
                     return Error("Invalid vision arguments. Use explicit mapId and optional tokenId and point in zone pixels.");
@@ -401,7 +410,7 @@ public static partial class NativeMcpServer
                 var errorCode = response.GetProperty("error").GetProperty("code").GetString();
                 return Error(errorCode == "state_unavailable" ? "Native campaign state is unavailable." :
                     name == "get_recent_chat" ? "Invalid chat cursor or native request rejected." :
-                    name is "list_tokens" or "get_token" or "list_token_macros" or "inspect_token_macro" or "get_token_footprint" or "preview_movement_path"
+                    name is "list_tokens" or "get_token" or "list_token_macros" or "inspect_token_macro" or "get_token_footprint" or "preview_movement_path" or "get_reachable_cells"
                         ? "Invalid target identifier or native request rejected." : "Invalid map identifier or native request rejected.");
             }
 
@@ -423,6 +432,12 @@ public static partial class NativeMcpServer
                 if (!MatchesString(result, "mapId", selectedMap!) || !MatchesString(result, "tokenId", selectedToken!))
                     return Error("Native runtime returned an unexpected target.");
                 result = ProjectPathResult(result, (Dictionary<string, JsonElement>)parameters!);
+            }
+            else if (name == "get_reachable_cells")
+            {
+                if (!MatchesString(result, "mapId", selectedMap!) || !MatchesString(result, "tokenId", selectedToken!))
+                    return Error("Native runtime returned an unexpected target.");
+                result = ProjectReachabilityResult(result, (Dictionary<string, JsonElement>)parameters!);
             }
             else if (name is "get_distance" or "find_tokens_in_area")
             {

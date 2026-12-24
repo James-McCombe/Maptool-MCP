@@ -60,8 +60,10 @@ RPTools.net development team and the respective contributors. The
 [isolated walker patch](../../../src/MapTool.Headless.Java/src/isolatedPathfinding/walker.patch)
 preserves the original notices and records this project's modifications for
 explicit detached GM inputs, isolated native topology and terrain preparation,
-bounded adaptive search and explicit result status. The `PathPreview` and
-`PreviewMasks` helpers and synthetic fixtures are project sources.
+bounded adaptive search and explicit result status. The patch also exposes the
+same native neighbor evaluation for a standalone bounded outward search.
+The `PathPreview`, `PreviewMasks` and `PathReachability` helpers and synthetic
+fixtures are project sources.
 
 The standalone launcher, regular client and rehearsal client share source
 preparation using the original 1.18.9 JAR and pinned sources. The ordinary

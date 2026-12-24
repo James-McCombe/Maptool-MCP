@@ -48,6 +48,7 @@ public final class PathPreviewTests {
         System.out.printf("Route cases passed: %d successful, %d unavailable%n", successfulRoutes, unavailableRoutes);
         PathPreviewSafetyTests.run();
         PathPreviewAdaptiveTests.run();
+        ReachabilityTests.run();
         verifyWalkerClassSources();
         System.out.println("PASS isolated native pathfinding");
     }

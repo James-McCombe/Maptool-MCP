@@ -14,6 +14,7 @@ import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import net.rptools.maptool.client.MapToolClient;
 import net.rptools.maptool.client.walker.astar.PathPreview;
+import net.rptools.maptool.client.walker.astar.PathReachability;
 import net.rptools.maptool.model.Campaign;
 import net.rptools.maptool.model.GUID;
 import net.rptools.maptool.model.Token;
@@ -28,8 +29,14 @@ final class NativePathPreview {
     private static volatile Thread worker;
     private static boolean closed;
 
-    private record Query(String mapId, String tokenId, int goalX, int goalY, boolean includeDetails) {
-        static Query parse(JsonObject parameters) {
+    private sealed interface Query permits RouteQuery, ReachabilityQuery {
+        String mapId();
+        String tokenId();
+        boolean includeDetails();
+    }
+
+    private record RouteQuery(String mapId, String tokenId, int goalX, int goalY, boolean includeDetails) implements Query {
+        static RouteQuery parse(JsonObject parameters) {
             if (!parameters.keySet().equals(Set.of("mapId", "tokenId", "to"))
                     && !parameters.keySet().equals(Set.of("mapId", "tokenId", "to", "includeDetails")))
                 throw new IllegalArgumentException("Invalid path preview parameters");
@@ -43,10 +50,36 @@ final class NativePathPreview {
                     throw new IllegalArgumentException("Invalid includeDetails");
                 includeDetails = value.getAsBoolean();
             }
-            return new Query(NativeAdapter.requireString(parameters, "mapId"),
+            return new RouteQuery(NativeAdapter.requireString(parameters, "mapId"),
                     NativeAdapter.requireString(parameters, "tokenId"),
                     coordinate(to.getAsJsonObject().get("cellX")),
                     coordinate(to.getAsJsonObject().get("cellY")), includeDetails);
+        }
+    }
+
+    private record ReachabilityQuery(String mapId, String tokenId, double movementBudget, int limit,
+                                     boolean includeDetails) implements Query {
+        static ReachabilityQuery parse(JsonObject parameters) {
+            if (!parameters.keySet().containsAll(Set.of("mapId", "tokenId", "movementBudget"))
+                    || !Set.of("mapId", "tokenId", "movementBudget", "limit", "includeDetails").containsAll(parameters.keySet()))
+                throw new IllegalArgumentException("Invalid reachability parameters");
+            var value = parameters.get("movementBudget");
+            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber())
+                throw new IllegalArgumentException("Invalid movement budget");
+            double budget = value.getAsDouble();
+            if (!Double.isFinite(budget) || budget < 0)
+                throw new IllegalArgumentException("Invalid movement budget");
+            int limit = parameters.has("limit") ? coordinate(parameters.get("limit")) : 512;
+            if (limit < 1 || limit > 512) throw new IllegalArgumentException("Invalid result limit");
+            boolean details = false;
+            if (parameters.has("includeDetails")) {
+                var detail = parameters.get("includeDetails");
+                if (!detail.isJsonPrimitive() || !detail.getAsJsonPrimitive().isBoolean())
+                    throw new IllegalArgumentException("Invalid includeDetails");
+                details = detail.getAsBoolean();
+            }
+            return new ReachabilityQuery(NativeAdapter.requireString(parameters, "mapId"),
+                    NativeAdapter.requireString(parameters, "tokenId"), budget, limit, details);
         }
     }
 
@@ -94,12 +127,36 @@ final class NativePathPreview {
     static void start(MapToolClient client, String id, JsonObject parameters,
                       Consumer<Map<String, Object>> reply,
                       BiFunction<NativePathSnapshot, Long, PathPreview.Result> compute) {
+        if (!canStart(client, id)) return;
+        start(client, id, RouteQuery.parse(parameters), reply, compute);
+    }
+
+    static void startReachability(MapToolClient client, String id, JsonObject parameters,
+                                  Consumer<Map<String, Object>> reply) {
+        if (!canStart(client, id)) return;
+        var query = ReachabilityQuery.parse(parameters);
+        start(client, id, query, reply, (snapshot, timeout) -> snapshot.reachable(
+                query.movementBudget(), query.limit(), query.includeDetails(), timeout));
+    }
+
+    static void startReachability(MapToolClient client, String id, JsonObject parameters,
+                                  Consumer<Map<String, Object>> reply,
+                                  BiFunction<NativePathSnapshot, Long, PathReachability.Result> compute) {
+        if (!canStart(client, id)) return;
+        start(client, id, ReachabilityQuery.parse(parameters), reply, compute);
+    }
+
+    private static boolean canStart(MapToolClient client, String id) {
         if (!EventQueue.isDispatchThread() || closed || !NativeAdapter.pathPreviewAvailable(client)
                 || NativeEvents.synchronizing())
             throw new IllegalStateException("Native path preview unavailable");
         if (id.isBlank()) throw new IllegalArgumentException("Invalid request ID");
-        if (hasRequest(id)) return;
-        Query query = Query.parse(parameters);
+        return !hasRequest(id);
+    }
+
+    private static void start(MapToolClient client, String id, Query query,
+                              Consumer<Map<String, Object>> reply,
+                              BiFunction<NativePathSnapshot, Long, ?> compute) {
         var campaign = client.getCampaign();
         var zone = campaign.getZone(GUID.valueOf(query.mapId()));
         if (zone == null || !zone.getId().toString().equals(query.mapId()))
@@ -114,10 +171,19 @@ final class NativePathPreview {
         }
         NativePathSnapshot snapshot;
         try {
-            snapshot = NativePathSnapshot.capture(client, zone, actor, query.goalX(), query.goalY());
+            snapshot = query instanceof RouteQuery route
+                    ? NativePathSnapshot.capture(client, zone, actor, route.goalX(), route.goalY())
+                    : NativePathSnapshot.captureReachability(client, zone, actor);
         } catch (NativePathSnapshot.Unavailable unavailable) {
             if (!NativeAdapter.pathPreviewAvailable(client)) reply.accept(unavailable(id));
-            else reply.accept(response(id, base(campaignId, query, unavailable.status())));
+            else {
+                var result = base(campaignId, query, unavailable.status());
+                if (query instanceof ReachabilityQuery) {
+                    result.put("failureStage", "snapshot_capture");
+                    if (unavailable.resource() != null) result.put("workLimit", unavailable.resource());
+                }
+                reply.accept(response(id, result));
+            }
             return;
         }
         if (!NativeAdapter.pathPreviewAvailable(client)) {
@@ -135,8 +201,8 @@ final class NativePathPreview {
 
     /** The worker receives only the detached snapshot and posts its result to the model thread. */
     private static void calculate(String id, NativePathSnapshot snapshot,
-                                  BiFunction<NativePathSnapshot, Long, PathPreview.Result> compute) {
-        PathPreview.Result result = null;
+                                  BiFunction<NativePathSnapshot, Long, ?> compute) {
+        Object result = null;
         try {
             result = compute.apply(snapshot, TIMEOUT_MS);
         } catch (RuntimeException | LinkageError ignored) {
@@ -147,7 +213,7 @@ final class NativePathPreview {
         }
     }
 
-    private static void finish(String id, PathPreview.Result result) {
+    private static void finish(String id, Object result) {
         Job job = active;
         if (job == null || !job.id.equals(id)) return;
         // A cancellation or a completed calculation can post while its worker is exiting.
@@ -169,10 +235,12 @@ final class NativePathPreview {
             projected = base(job.campaignId, job.query, "stale");
         } else if (job.cancelled || closed) {
             projected = base(job.campaignId, job.query, "cancelled");
-        } else if (result == null) {
-            projected = base(job.campaignId, job.query, "geometry_error");
+        } else if (job.query instanceof RouteQuery && result instanceof PathPreview.Result route) {
+            projected = project(job, route);
+        } else if (job.query instanceof ReachabilityQuery && result instanceof PathReachability.Result reachability) {
+            projected = projectReachability(job, reachability);
         } else {
-            projected = project(job, result);
+            projected = base(job.campaignId, job.query, "geometry_error");
         }
         job.reply.accept(response(id, projected));
     }
@@ -231,9 +299,21 @@ final class NativePathPreview {
     }
 
     private static Map<String, Object> base(String campaignId, Query query, String status) {
-        return new LinkedHashMap<>(Map.of("campaignId", campaignId,
-                "mapId", query.mapId(), "tokenId", query.tokenId(),
-                "to", cell(query.goalX(), query.goalY()), "status", status));
+        var result = new LinkedHashMap<String, Object>(Map.of("campaignId", campaignId,
+                "mapId", query.mapId(), "tokenId", query.tokenId(), "status", status));
+        if (query instanceof RouteQuery route) {
+            result.put("to", cell(route.goalX(), route.goalY()));
+        } else if (query instanceof ReachabilityQuery reachability) {
+            result.put("movementBudget", reachability.movementBudget());
+            result.put("searchComplete", false);
+            result.put("resultsTruncated", false);
+            result.put("detailsTruncated", false);
+            result.put("reachableCount", 0);
+            result.put("expandedNodes", 0);
+            result.put("destinations", java.util.List.of());
+            if (!status.equals("success")) result.put("failureStage", status.equals("stale") ? "publication" : "worker");
+        }
+        return result;
     }
 
     private static Map<String, Object> project(Job job, PathPreview.Result result) {
@@ -261,6 +341,35 @@ final class NativePathPreview {
             projected.put("detailsStatus", "available");
             projected.put("cells", cells.stream().map(value -> cell(value.x(), value.y())).toList());
         }
+        return projected;
+    }
+
+    private static Map<String, Object> projectReachability(Job job, PathReachability.Result result) {
+        var projected = base(job.campaignId, job.query, result.status().name().toLowerCase(Locale.ROOT));
+        projected.put("expandedNodes", result.expandedNodes());
+        if (result.failureStage() != null) projected.put("failureStage", result.failureStage());
+        if (result.workLimit() != null) projected.put("workLimit", result.workLimit());
+        if (result.status() != PathPreview.Status.SUCCESS && result.status() != PathPreview.Status.WORK_LIMIT
+                && result.status() != PathPreview.Status.TIMEOUT) return projected;
+        var snapshot = job.snapshot;
+        projected.put("start", cell(snapshot.startX(), snapshot.startY()));
+        projected.put("gridMetric", snapshot.gridMetric());
+        projected.put("unitsPerCell", snapshot.unitsPerCell());
+        projected.put("vblBlocksMovement", snapshot.vblBlocksMovement());
+        projected.put("rounding", snapshot.rounding());
+        projected.put("searchComplete", result.searchComplete());
+        projected.put("resultsTruncated", result.resultsTruncated());
+        projected.put("detailsTruncated", result.detailsTruncated());
+        projected.put("reachableCount", result.reachableCount());
+        projected.put("destinations", result.destinations().stream().map(destination -> {
+            var entry = new LinkedHashMap<String, Object>();
+            entry.put("cell", cell(destination.cell().x(), destination.cell().y()));
+            entry.put("distance", destination.distance());
+            entry.put("stepCount", destination.stepCount());
+            if (!destination.cells().isEmpty())
+                entry.put("cells", destination.cells().stream().map(value -> cell(value.x(), value.y())).toList());
+            return entry;
+        }).toList());
         return projected;
     }
 

@@ -133,7 +133,7 @@ final class PreviewMasks {
     while (!path.isDone()) {
       budget.check();
       spendScan(1);
-      limit(++segments <= MAX_SELECTED_SEGMENTS);
+      limit(++segments <= MAX_SELECTED_SEGMENTS, "token_mask_segments");
       switch (path.currentSegment(coordinates)) {
         case PathIterator.SEG_MOVETO:
           rings++;
@@ -287,7 +287,7 @@ final class PreviewMasks {
       var owner = ring.owner;
       if (owner.selected.add(ring.index)) {
         selectedSegmentsRemaining -= ring.segments;
-        limit(selectedSegmentsRemaining >= 0);
+        limit(selectedSegmentsRemaining >= 0, "selected_mask_segments");
         owner.selectedSegments += ring.segments;
         owner.cached = null;
         pending.addLast(ring);
@@ -365,7 +365,7 @@ final class PreviewMasks {
     while (!path.isDone()) {
       budget.check();
       spendScan(1);
-      limit(++input.segments <= maxSegments);
+      limit(++input.segments <= maxSegments, "input_mask_segments");
       ringSegments++;
       switch (path.currentSegment(coordinates)) {
         case PathIterator.SEG_MOVETO -> {
@@ -602,12 +602,12 @@ final class PreviewMasks {
 
   private void spendScan(int segments) {
     scanSegmentsRemaining -= segments;
-    limit(scanSegmentsRemaining >= 0);
+    limit(scanSegmentsRemaining >= 0, "mask_scan_segments");
   }
 
   private void spendIndexPair() {
     budget.check();
-    limit(--indexPairsRemaining >= 0);
+    limit(--indexPairsRemaining >= 0, "mask_index_pairs");
   }
 
   private void reserveConstruction(int segments) {
@@ -616,7 +616,7 @@ final class PreviewMasks {
 
   private void spendConstruction(long pairs) {
     constructionPairsRemaining -= pairs;
-    limit(constructionPairsRemaining >= 0);
+    limit(constructionPairsRemaining >= 0, "mask_construction_pairs");
     budget.check();
   }
 }

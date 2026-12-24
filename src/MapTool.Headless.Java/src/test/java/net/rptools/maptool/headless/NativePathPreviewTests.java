@@ -23,6 +23,7 @@ import net.rptools.maptool.client.MapTool;
 import net.rptools.maptool.client.MapToolClient;
 import net.rptools.maptool.client.walker.WalkerMetric;
 import net.rptools.maptool.client.walker.astar.PathPreview;
+import net.rptools.maptool.client.walker.astar.PathReachability;
 import net.rptools.maptool.model.*;
 import net.rptools.maptool.model.player.LocalPlayer;
 import net.rptools.maptool.model.player.Player;
@@ -38,6 +39,7 @@ import static net.rptools.maptool.headless.NativeSpatialTests.*;
 public final class NativePathPreviewTests {
     private static final Gson GSON = new Gson();
     private static final String PREVIEW = "preview_movement_path";
+    private static final String REACHABLE = "get_reachable_cells";
     private static final String CANCEL = "cancel_movement_path";
     private static final StringWriter output = new StringWriter();
     private static final PrintWriter protocol = new PrintWriter(output, true);
@@ -206,6 +208,8 @@ public final class NativePathPreviewTests {
         try (var pending = hold("policy")) {
             request("busy", PREVIEW, query(2, 0, true));
             unavailable(await("busy"), "busy");
+            request("reach-busy-preview", REACHABLE, reachQuery(5, 512, true));
+            unavailableReachability(await("reach-busy-preview"), "busy");
             request("policy", PREVIEW, query(2, 0, true)); // duplicate active ID
             request("status", "get_status", new JsonObject());
             check(await("status").get("success").getAsBoolean(), "ordinary status remains responsive");
@@ -304,6 +308,7 @@ public final class NativePathPreviewTests {
             error(await("disconnected"), "state_unavailable");
             alive.set(true);
         }
+        runReachability();
         try (var pending = hold("shutdown-preview")) {
             request("shutdown", "shutdown", new JsonObject());
             check(await("shutdown").get("success").getAsBoolean(), "shutdown acknowledged while worker held");
@@ -319,6 +324,222 @@ public final class NativePathPreviewTests {
         client.close();
     }
 
+    private static void runReachability() throws Exception {
+        resetMap();
+        var baseline = campaign.toDto();
+        var selection = NativeAdapter.selection.state();
+        var origin = cell(0, 0);
+        request("reach-zero", REACHABLE, reachQuery(0, 512, true));
+        var zero = result(await("reach-zero"), "success");
+        check(zero.get("searchComplete").getAsBoolean() && !zero.get("resultsTruncated").getAsBoolean()
+                && !zero.get("detailsTruncated").getAsBoolean(), "zero budget has complete search and response");
+        check(zero.get("reachableCount").getAsInt() == 1 && zero.getAsJsonArray("destinations").size() == 1,
+                "zero budget includes origin alone");
+        var zeroDestination = zero.getAsJsonArray("destinations").get(0).getAsJsonObject();
+        check(zeroDestination.get("cell").equals(origin) && zeroDestination.get("distance").getAsDouble() == 0
+                && zeroDestination.get("stepCount").getAsInt() == 0
+                && zeroDestination.getAsJsonArray("cells").size() == 1
+                && zeroDestination.getAsJsonArray("cells").get(0).equals(origin), "origin route details");
+
+        request("reach-open", REACHABLE, reachQuery(5, 512, true));
+        var open = result(await("reach-open"), "success");
+        check(open.get("searchComplete").getAsBoolean() && !open.get("resultsTruncated").getAsBoolean()
+                && !open.get("detailsTruncated").getAsBoolean(), "small open region complete");
+        equal(open, "campaignId", campaign.getId().toString());
+        equal(open, "mapId", map.getId().toString());
+        equal(open, "tokenId", actor.getId().toString());
+        equal(open, "gridMetric", "ONE_TWO_ONE");
+        check(open.get("unitsPerCell").getAsDouble() == 2.5 && open.get("movementBudget").getAsDouble() == 5
+                && open.get("start").equals(origin) && !open.get("vblBlocksMovement").getAsBoolean()
+                && open.has("rounding"), "native snapshot scale, anchor and movement policy");
+        var destinations = open.getAsJsonArray("destinations");
+        check(open.get("reachableCount").getAsInt() == 21 && destinations.size() == 21,
+                "2.5 units per cell, alternating diagonals and 5-unit allowance yield 21 cells");
+        var unique = new java.util.HashSet<JsonElement>();
+        for (var value : destinations) {
+            var destination = value.getAsJsonObject();
+            var endpoint = destination.getAsJsonObject("cell");
+            int x = Math.abs(endpoint.get("cellX").getAsInt());
+            int y = Math.abs(endpoint.get("cellY").getAsInt());
+            int diagonals = Math.min(x, y);
+            double expected = (Math.max(x, y) + diagonals / 2) * 2.5;
+            check(unique.add(endpoint) && expected <= 5 && destination.get("distance").getAsDouble() == expected,
+                    "unique affordable cells with native alternating-diagonal costs");
+            var route = destination.getAsJsonArray("cells");
+            check(route.size() == destination.get("stepCount").getAsInt() + 1
+                    && route.get(0).equals(origin) && route.get(route.size() - 1).equals(endpoint), "ordered route and steps");
+        }
+        check(open.get("expandedNodes").getAsInt() >= destinations.size(), "native expansion accounting");
+        check(!open.toString().contains("must not be exposed"), "no unrelated token properties in reachability response");
+
+        var defaults = reachQuery(5, 512, false);
+        defaults.remove("includeDetails");
+        defaults.remove("limit");
+        request("reach-defaults", REACHABLE, defaults);
+        var defaultResult = result(await("reach-defaults"), "success");
+        check(defaultResult.getAsJsonArray("destinations").size() == 21, "default response limit");
+        for (var value : defaultResult.getAsJsonArray("destinations"))
+            check(!value.getAsJsonObject().has("cells"), "default response omits route details");
+        request("reach-limit", REACHABLE, reachQuery(5, 2, false));
+        var limited = result(await("reach-limit"), "success");
+        check(limited.get("searchComplete").getAsBoolean() && limited.get("resultsTruncated").getAsBoolean()
+                && !limited.get("detailsTruncated").getAsBoolean() && limited.get("reachableCount").getAsInt() == 21
+                && limited.getAsJsonArray("destinations").size() == 2, "response truncation distinct from complete search");
+        for (var value : limited.getAsJsonArray("destinations"))
+            check(!value.getAsJsonObject().has("cells"), "summary response omits paths");
+        check(baseline.equals(campaign.toDto()) && selection.equals(NativeAdapter.selection.state()),
+                "reachability preserves campaign and selection");
+        check(outbound.get() == 0 && Window.getWindows().length == 0, "reachability has no side effects or windows");
+
+        // Geometry added through a synthetic native event affects newly captured reachability.
+        event(mask(false));
+        request("reach-mask-result", REACHABLE, reachQuery(5, 512, true));
+        var blocked = result(await("reach-mask-result"), "success");
+        check(blocked.get("searchComplete").getAsBoolean() && blocked.get("reachableCount").getAsInt() < 21,
+                "captured movement mask changes complete region");
+        for (var value : blocked.getAsJsonArray("destinations"))
+            check(!value.getAsJsonObject().get("cell").equals(cell(2, 0)), "blocked destination excluded");
+
+        resetMap();
+        EventQueue.invokeAndWait(() -> {
+            map.setUnitsPerCell(5);
+            map.setAStarRounding(Zone.AStarRoundingOptions.NONE);
+            var anchor = map.getGrid().convert(new CellPoint(54, 11));
+            actor.setX(anchor.x);
+            actor.setY(anchor.y);
+        });
+        var distant = new Area();
+        for (int i = 0; i < 103; i++) distant.add(new Area(new Rectangle(5000 + 4 * i, 3000, 2, 2)));
+        event(Message.newBuilder().setUpdateMaskTopologyMsg(UpdateMaskTopologyMsg.newBuilder()
+                .setZoneGuid(map.getId().toString()).setType(TopologyTypeDto.MBL)
+                .setArea(Mapper.map(distant))).build());
+        request("reach-dense-preview", PREVIEW, query(62, 11, false));
+        check(result(await("reach-dense-preview"), "success").get("distance").getAsDouble() == 40,
+                "point preview crosses eight cells at the experiment allowance");
+        request("reach-dense-distant", REACHABLE, reachQuery(40, 512, false));
+        var dense = result(await("reach-dense-distant"), "success");
+        check(dense.get("searchComplete").getAsBoolean() && dense.get("reachableCount").getAsInt() == 205
+                && dense.get("start").equals(cell(54, 11)), "snapshot with distant 515 segments preserves complete region");
+        var nearby = new Area();
+        var anchor = map.getGrid().convert(new CellPoint(54, 11));
+        for (int i = 0; i < 103; i++) nearby.add(new Area(new Rectangle(anchor.x + 50 + 4 * (i % 11),
+                anchor.y + 50 + 4 * (i / 11), 2, 2)));
+        event(Message.newBuilder().setUpdateMaskTopologyMsg(UpdateMaskTopologyMsg.newBuilder()
+                .setZoneGuid(map.getId().toString()).setType(TopologyTypeDto.MBL)
+                .setArea(Mapper.map(nearby))).build());
+        request("reach-dense-near", REACHABLE, reachQuery(40, 512, false));
+        var preparationLimit = result(await("reach-dense-near"), "work_limit");
+        equal(preparationLimit, "failureStage", "mask_selection");
+        equal(preparationLimit, "workLimit", "selected_mask_segments");
+        check(preparationLimit.get("expandedNodes").getAsInt() == 0
+                && !preparationLimit.get("searchComplete").getAsBoolean(), "nearby contours retain preparation limit");
+
+        resetMap();
+        for (String input : List.of("-1", "1e9999", "\"5\"", "null")) {
+            var invalid = reachQuery(5, 512, false);
+            invalid.add("movementBudget", JsonParser.parseString(input));
+            request("reach-invalid-budget-" + input, REACHABLE, invalid);
+            error(await("reach-invalid-budget-" + input), "invalid_request");
+        }
+        for (String input : List.of("0", "513", "2.5", "\"2\"")) {
+            var invalid = reachQuery(5, 512, false);
+            invalid.add("limit", JsonParser.parseString(input));
+            request("reach-invalid-limit-" + input, REACHABLE, invalid);
+            error(await("reach-invalid-limit-" + input), "invalid_request");
+        }
+        var invalidDetails = reachQuery(5, 512, false);
+        invalidDetails.addProperty("includeDetails", "true");
+        request("reach-invalid-details", REACHABLE, invalidDetails);
+        error(await("reach-invalid-details"), "invalid_request");
+        var missingBudget = reachQuery(5, 512, false);
+        missingBudget.remove("movementBudget");
+        request("reach-missing-budget", REACHABLE, missingBudget);
+        error(await("reach-missing-budget"), "invalid_request");
+        var extraArgument = reachQuery(5, 512, false);
+        extraArgument.addProperty("unknown", 1);
+        request("reach-invalid-extra", REACHABLE, extraArgument);
+        error(await("reach-invalid-extra"), "invalid_request");
+
+        try (var pending = holdReachability("reach-policy")) {
+            request("preview-busy-reach", PREVIEW, query(2, 0, true));
+            unavailable(await("preview-busy-reach"), "busy");
+            request("reach-busy-reach", REACHABLE, reachQuery(5, 512, true));
+            unavailableReachability(await("reach-busy-reach"), "busy");
+            event(Message.newBuilder().setSetServerPolicyMsg(SetServerPolicyMsg.newBuilder().setPolicy(policy(true).toDto())).build());
+            request("reach-busy-stale", REACHABLE, reachQuery(5, 512, true));
+            unavailableReachability(await("reach-busy-stale"), "busy");
+            check(replies("reach-policy").isEmpty(), "stale reachability worker retains slot until exit");
+            pending.release();
+            unavailableReachability(await("reach-policy"), "stale");
+        }
+        staleReachability("reach-mask-stale", () -> event(mask(false)));
+        staleReachability("reach-token-replaced", () -> event(Message.newBuilder()
+                .setPutTokenMsg(PutTokenMsg.newBuilder().setZoneGuid(map.getId().toString()).setToken(actor.toDto())).build()));
+        staleReachability("reach-map-replaced", () -> event(replacement()));
+
+        resetMap();
+        try (var pending = holdReachability("reach-cancel")) {
+            request("reach-cancel-request", CANCEL, cancel("reach-cancel"));
+            check(await("reach-cancel-request").getAsJsonObject("result").get("accepted").getAsBoolean(),
+                    "shared native cancellation accepts reachability request");
+            pending.release();
+            unavailableReachability(await("reach-cancel"), "cancelled");
+        }
+        try (var pending = holdReachability("reach-disconnect")) {
+            alive.set(false);
+            pending.release();
+            error(await("reach-disconnect"), "state_unavailable");
+            request("reach-disconnected", REACHABLE, reachQuery(5, 512, false));
+            error(await("reach-disconnected"), "state_unavailable");
+            alive.set(true);
+        }
+
+        var originDestination = new PathReachability.Destination(new PathPreview.Cell(0, 0), 0, 0,
+                List.of(new PathPreview.Cell(0, 0)));
+        for (var status : List.of(PathPreview.Status.TIMEOUT, PathPreview.Status.WORK_LIMIT)) {
+            String id = "reach-partial-" + status.name();
+            EventQueue.invokeAndWait(() -> NativePathPreview.startReachability(client, id, reachQuery(5, 512, true),
+                    message -> protocol.println(GSON.toJson(message)), (snapshot, timeout) ->
+                            new PathReachability.Result(status, false, false, false, 1, List.of(originDestination), 1,
+                                    "search", status == PathPreview.Status.WORK_LIMIT ? "expanded_nodes" : null)));
+            var partial = result(await(id), status.name().toLowerCase(java.util.Locale.ROOT));
+            check(!partial.get("searchComplete").getAsBoolean() && !partial.get("resultsTruncated").getAsBoolean()
+                    && partial.get("reachableCount").getAsInt() == 1 && partial.getAsJsonArray("destinations").size() == 1,
+                    "incomplete search preserves proven destinations: " + status);
+            equal(partial, "failureStage", "search");
+            if (status == PathPreview.Status.WORK_LIMIT) equal(partial, "workLimit", "expanded_nodes");
+            else check(!partial.has("workLimit"), "timeout has no work-limit reason");
+        }
+        var longDestination = new PathReachability.Destination(new PathPreview.Cell(256, 0), 640, 256, List.of());
+        EventQueue.invokeAndWait(() -> NativePathPreview.startReachability(client, "reach-details-truncated",
+                reachQuery(640, 512, true), message -> protocol.println(GSON.toJson(message)), (snapshot, timeout) ->
+                        new PathReachability.Result(PathPreview.Status.WORK_LIMIT, false, false, true, 2,
+                                List.of(originDestination, longDestination), 257, "search", "expanded_nodes")));
+        var detailLimited = result(await("reach-details-truncated"), "work_limit");
+        check(detailLimited.get("detailsTruncated").getAsBoolean() && !detailLimited.get("resultsTruncated").getAsBoolean(),
+                "route detail truncation independent of destination truncation");
+        var longSummary = detailLimited.getAsJsonArray("destinations").get(1).getAsJsonObject();
+        check(!longSummary.has("cells") && longSummary.get("distance").getAsDouble() == 640
+                && longSummary.get("stepCount").getAsInt() == 256, "omitted route retains native summary");
+
+        request("reach-recovered", REACHABLE, reachQuery(5, 512, false));
+        check(result(await("reach-recovered"), "success").get("reachableCount").getAsInt() == 21,
+                "worker slot reusable after reachability failures");
+        for (String id : List.of("reach-policy", "reach-mask-stale", "reach-token-replaced", "reach-map-replaced",
+                "reach-cancel", "reach-disconnect", "reach-partial-TIMEOUT", "reach-partial-WORK_LIMIT"))
+            check(replies(id).size() == 1, "exactly one terminal reachability response: " + id);
+        System.out.println("PASS native reachability snapshot, projection and shared worker lifecycle");
+    }
+
+    private static void staleReachability(String id, Action change) throws Exception {
+        resetMap();
+        try (var pending = holdReachability(id)) {
+            change.run();
+            pending.release();
+            unavailableReachability(await(id), "stale");
+        }
+    }
+
     @FunctionalInterface private interface Action { void run() throws Exception; }
 
     private static void stale(String id, Action change) throws Exception {
@@ -330,13 +551,13 @@ public final class NativePathPreviewTests {
         }
     }
 
-    private static final class Hold implements AutoCloseable {
+    private static final class Hold<T> implements AutoCloseable {
         private final CountDownLatch entered = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
         private final AtomicBoolean background = new AtomicBoolean();
-        private final PathPreview.Result outcome;
-        Hold(PathPreview.Result outcome) { this.outcome = outcome; }
-        PathPreview.Result compute(NativePathSnapshot snapshot, long timeout) {
+        private final T outcome;
+        Hold(T outcome) { this.outcome = outcome; }
+        T compute(NativePathSnapshot snapshot, long timeout) {
             background.set(!EventQueue.isDispatchThread());
             entered.countDown();
             // Ignore the expected cancellation interrupt only in this test seam. The
@@ -352,17 +573,33 @@ public final class NativePathPreviewTests {
         @Override public void close() { release(); }
     }
 
-    private static Hold hold(String id) throws Exception {
+    private static Hold<PathPreview.Result> hold(String id) throws Exception {
         return hold(id, new PathPreview.Result(PathPreview.Status.SUCCESS,
                 List.of(new PathPreview.Cell(0, 0), new PathPreview.Cell(1, 0), new PathPreview.Cell(2, 0)), OptionalDouble.of(5)));
     }
 
-    private static Hold hold(String id, PathPreview.Result outcome) throws Exception {
-        var pending = new Hold(outcome);
+    private static Hold<PathPreview.Result> hold(String id, PathPreview.Result outcome) throws Exception {
+        var pending = new Hold<>(outcome);
         try {
             EventQueue.invokeAndWait(() -> NativePathPreview.start(client, id, query(2, 0, true),
                     message -> protocol.println(GSON.toJson(message)), pending::compute));
             check(pending.entered.await(5, TimeUnit.SECONDS) && pending.background.get(), "worker entered off model thread for " + id);
+            return pending;
+        } catch (Throwable failure) {
+            pending.close();
+            throw failure;
+        }
+    }
+
+    private static Hold<PathReachability.Result> holdReachability(String id) throws Exception {
+        var origin = new PathPreview.Cell(0, 0);
+        var outcome = new PathReachability.Result(PathPreview.Status.SUCCESS, true, false, false, 1,
+                List.of(new PathReachability.Destination(origin, 0, 0, List.of(origin))), 1, null, null);
+        var pending = new Hold<>(outcome);
+        try {
+            EventQueue.invokeAndWait(() -> NativePathPreview.startReachability(client, id, reachQuery(0, 512, true),
+                    message -> protocol.println(GSON.toJson(message)), pending::compute));
+            check(pending.entered.await(5, TimeUnit.SECONDS) && pending.background.get(), "reachability worker entered off model thread for " + id);
             return pending;
         } catch (Throwable failure) {
             pending.close();
@@ -389,6 +626,15 @@ public final class NativePathPreviewTests {
     private static JsonObject query(int x, int y, boolean details) {
         return GSON.toJsonTree(Map.of("mapId", map.getId().toString(), "tokenId", actor.getId().toString(),
                 "to", Map.of("cellX", x, "cellY", y), "includeDetails", details)).getAsJsonObject();
+    }
+
+    private static JsonObject reachQuery(double budget, int limit, boolean details) {
+        return GSON.toJsonTree(Map.of("mapId", map.getId().toString(), "tokenId", actor.getId().toString(),
+                "movementBudget", budget, "limit", limit, "includeDetails", details)).getAsJsonObject();
+    }
+
+    private static JsonObject cell(int x, int y) {
+        return GSON.toJsonTree(Map.of("cellX", x, "cellY", y)).getAsJsonObject();
     }
 
     private static JsonObject cancel(String id) { return GSON.toJsonTree(Map.of("requestId", id)).getAsJsonObject(); }
@@ -426,6 +672,13 @@ public final class NativePathPreviewTests {
     private static void unavailable(JsonObject response, String status) {
         check(result(response, status).keySet().equals(Set.of("campaignId", "mapId", "tokenId", "to", "status")),
                 "unavailable result excludes route and distance: " + response);
+    }
+
+    private static void unavailableReachability(JsonObject response, String status) {
+        var result = result(response, status);
+        check(!result.get("searchComplete").getAsBoolean() && !result.get("resultsTruncated").getAsBoolean()
+                && !result.get("detailsTruncated").getAsBoolean() && result.get("reachableCount").getAsInt() == 0
+                && result.getAsJsonArray("destinations").isEmpty(), "unavailable reachability excludes stale destinations");
     }
 
     private static void error(JsonObject response, String code) {
