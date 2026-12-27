@@ -104,7 +104,7 @@ internal sealed class NativeMutationBridge : IDisposable
         _ => false
     });
 
-    private static JsonElement Project(NativeMutationRequest request, string outcome, string reason, bool activityCursorReset,
+    internal static JsonElement Project(NativeMutationRequest request, string outcome, string reason, bool activityCursorReset,
         JsonElement? summary = null) => JsonSerializer.SerializeToElement(new
     {
         outcome, reason, operation = request.Operation, mapId = request.MapId,

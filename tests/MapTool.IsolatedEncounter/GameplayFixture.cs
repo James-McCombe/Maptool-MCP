@@ -168,7 +168,16 @@ internal sealed class GameplayFixture(Action<int>? verifyHost = null)
         await CallAsync(client, 1, "uncertain", token);
         var next = await client.CallToolAsync("advance_initiative", new Dictionary<string, object?>
             { ["mapId"] = Map, ["previewOnly"] = false }, cancellationToken: token);
-        Check(next.IsError == true && next.StructuredContent!.Value.GetProperty("reason").GetString() == "authorization_unavailable");
+        Check(next.IsError == true && next.StructuredContent is not null);
+        var blocked = next.StructuredContent!.Value;
+        Check(blocked.GetProperty("reason").GetString() == "authorization_unavailable" &&
+            blocked.GetProperty("outcome").GetString() == "unsent" &&
+            blocked.GetProperty("operation").GetString() == "advance_initiative" &&
+            blocked.GetProperty("mapId").GetString() == Map &&
+            blocked.GetProperty("target").GetString() == Map &&
+            !blocked.GetProperty("activityCursorReset").GetBoolean());
+        Check(next.Content.OfType<ModelContextProtocol.Protocol.TextContentBlock>()
+            .Any(block => block.Text.Contains("authorization", StringComparison.Ordinal)));
         Check(Approvals == 1 && prompts == 2);
     }
 

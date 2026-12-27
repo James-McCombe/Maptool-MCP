@@ -142,7 +142,16 @@ public static partial class NativeMcpServer
 
         NativeMutationBridge coordinator;
         try { coordinator = bridge(native); }
-        catch (Exception) { return Error("Native mutation authorization is unavailable."); }
+        catch (Exception)
+        {
+            var blocked = NativeMutationBridge.Project(request!, "unsent", "authorization_unavailable", false);
+            return new CallToolResult
+            {
+                IsError = true,
+                StructuredContent = blocked,
+                Content = [new TextContentBlock { Text = "Native mutation authorization is unavailable." }]
+            };
+        }
 
         JsonElement result;
         bool isError;
