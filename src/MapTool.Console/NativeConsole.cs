@@ -7,7 +7,7 @@ namespace MapTool.ConsoleApp;
 internal static class NativeConsole
 {
     internal static ProcessStartInfo? CreateStartInfo(string[] args, out string? error, bool enableMcpObserver = false,
-        string? vanillaCampaignId = null, string? vanillaMapId = null)
+        string? vanillaCampaignId = null, string? vanillaMapId = null, NativeHostCredential? credential = null)
     {
         if ((vanillaCampaignId is null) != (vanillaMapId is null) || (!enableMcpObserver && vanillaCampaignId is not null)
             || args.Contains("--mutation-control", StringComparer.Ordinal))
@@ -29,7 +29,8 @@ internal static class NativeConsole
             error = "Build the native adapter and configure MAPTOOL_JAVA_HOME, MAPTOOL_APP and MAPTOOL_REPO.";
             return null;
         }
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MAPTOOL_GM_PASSWORD")))
+        var password = credential is null ? Environment.GetEnvironmentVariable(NativeHostCredential.Variable) : credential.Password;
+        if (string.IsNullOrEmpty(password))
         {
             error = "MAPTOOL_GM_PASSWORD is required.";
             return null;
@@ -59,6 +60,18 @@ internal static class NativeConsole
 
         error = null;
         return start;
+    }
+
+    internal static NativeAdapterProcess StartMcpAdapter(ProcessStartInfo start, NativeHostCredential credential,
+        NativeLifecycleLog? log = null)
+    {
+        var password = credential.Password ?? throw new InvalidOperationException("GM credential unavailable.");
+        try
+        {
+            start.Environment[NativeHostCredential.Variable] = password;
+            return new NativeAdapterProcess(start, null, log);
+        }
+        finally { start.Environment.Remove(NativeHostCredential.Variable); }
     }
 
     public static async Task<int> RunAsync(string[] args)

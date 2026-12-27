@@ -15,7 +15,12 @@ public static partial class NativeMcpServer
         "Use tools/list for argument contracts and optionally resources/list and resources/read for maptool://guide/ workflows. " +
         "No campaign mutations, macro execution or rules interpretation.";
 
-    private static string GetDiscoveryInstructions(bool mutationEnabled) => mutationEnabled
+    private static string GetDiscoveryInstructions(bool mutationEnabled, bool connectionControls) => !connectionControls
+        ? DiscoveryInstructions.Replace("The first valid tool call starts one persistent native session. ",
+            "The GM starts the host's MapTool connection. ", StringComparison.Ordinal)
+            .Replace("Use connect_maptool, disconnect_maptool or reconnect_maptool to manage the native connection. ",
+                "", StringComparison.Ordinal)
+        : mutationEnabled
         ? DiscoveryInstructions.Replace("Read-only access", "Controlled access", StringComparison.Ordinal)
             .Replace("No campaign mutations, macro execution or rules interpretation.",
                 "Mutation tools preview by default within the authorized vanilla map. Each execution requires a separate human approval. Stop on uncertainty. No macro execution or rules interpretation.", StringComparison.Ordinal)
@@ -137,7 +142,7 @@ public static partial class NativeMcpServer
         }).ToArray()
     };
 
-    private static ReadResourceResult ReadGuide(string? uri, bool mutationEnabled)
+    private static ReadResourceResult ReadGuide(string? uri, bool mutationEnabled, bool connectionControls)
     {
         // Compare full strings without URI parsing, normalization or external resolution.
         foreach (var guide in mutationEnabled ? Guides.Append(MutationGuide) : Guides)
@@ -147,6 +152,16 @@ public static partial class NativeMcpServer
                 ? guide.Text.Replace("This interface cannot execute macros or change the campaign.",
                     "This interface cannot execute macros. See the mutations guide for separately approved vanilla operations.", StringComparison.Ordinal)
                 : guide.Text;
+            if (!connectionControls && guide.Name == "session")
+                guideText = """
+                    # Session and token inspection
+
+                    Discovery and reads do not start Java. The GM controls the host's shared connection.
+                    Poll get_status until connectionReady is true and confirm
+                    the campaign before reading its data. Use list_maps to obtain map IDs and
+                    list_tokens to obtain token IDs. See tools/list for request schemas.
+                    This interface exposes hidden GM data to trusted consumers and permits campaign reads only.
+                    """;
             return new ReadResourceResult
             {
                 Contents = [new TextResourceContents { Uri = uri, MimeType = GuideMimeType, Text = guideText }]

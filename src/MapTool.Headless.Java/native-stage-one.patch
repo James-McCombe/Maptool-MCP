@@ -120,14 +120,37 @@
      pin = requestPublicKeyMsg.getPin();
      var publicKey = new PublicPrivateKeyStore().getKeys().join();
      var publicKeyUploadBuilder = PublicKeyUploadMsg.newBuilder();
-@@ -336,6 +344,19 @@
+@@ -302,6 +310,7 @@
+ 
+       client.getPlayer().setPasswordSalt(useAuthTypeMsg.getSalt().toByteArray());
+       var iv = useAuthTypeMsg.getIv().toByteArray();
++      boolean allChallengesRejected = useAuthTypeMsg.getAuthType() == AuthTypeEnum.SHARED_PASSWORD;
+       for (int i = 0; i < useAuthTypeMsg.getChallengeCount(); i++) {
+         try {
+           Key key = client.getPlayer().getPassword();
+@@ -319,7 +328,12 @@
+           break;
+         } catch (Exception e) {
+           // ignore exception unless is the last one
++          allChallengesRejected &= e instanceof javax.crypto.AEADBadTagException;
+           if (i == useAuthTypeMsg.getChallengeCount() - 1) {
++            if (allChallengesRejected && Boolean.getBoolean("maptool.stageOne")) {
++              net.rptools.maptool.headless.StageOne.recordFailure(
++                  "Password challenges did not authenticate");
++            }
+             throw e;
+           }
+         }
+@@ -336,6 +350,21 @@
      client
          .getPlayer()
          .setRole(connectionSuccessfulMsg.getRoleDto() == RoleDto.GM ? Role.GM : Role.PLAYER);
 +    // Stage 1 deliberately defers framework initialization, which can execute macros.
 +    if (Boolean.getBoolean("maptool.stageOne")) {
 +      if (!client.getPlayer().isGM()) {
-+        net.rptools.maptool.headless.StageOne.recordFailure("Server did not grant GM role");
++        net.rptools.maptool.headless.StageOne.recordFailure(
++            connectionSuccessfulMsg.getRoleDto() == RoleDto.PLAYER
++                ? "Server granted player role" : "Server did not grant GM role");
 +        future.completeExceptionally(new Failure("Server did not grant GM role"));
 +        return;
 +      }

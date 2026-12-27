@@ -32,10 +32,12 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
     private readonly Task eventDelivery;
     private volatile Exception? terminalFailure;
+    private volatile string? startupFailure;
     public event Action<JsonElement>? EventReceived;
     internal int ProcessId => process.Id;
     public Task Completion => reader;
     public Task Ready => ready.Task;
+    internal string? StartupFailure => startupFailure;
     internal string? CleanupOutcome { get; private set; }
     internal bool CleanupVerified { get; private set; }
     internal bool? ProcessRunning
@@ -120,6 +122,21 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
                 var message = document.RootElement.Clone();
                 if (message.TryGetProperty("event", out var name))
                 {
+                    // Record known startup failures before the queued callbacks or EOF can
+                    // begin retirement. Never retain arbitrary native reason text here.
+                    if (!ready.Task.IsCompleted && name.GetString() == "runtime_error" &&
+                        message.TryGetProperty("data", out var details) && details.ValueKind == JsonValueKind.Object &&
+                        details.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String)
+                    {
+                        startupFailure ??= reason.GetString() switch
+                        {
+                            "Authentication rejected: INVALID_PASSWORD" => "password_rejected",
+                            "Password challenges did not authenticate" => "password_challenge_failed",
+                            "Server granted player role" => "gm_role_not_granted",
+                            "Campaign initialization timeout" => "synchronization_failed",
+                            _ => null
+                        };
+                    }
                     if (name.GetString() == "disconnected")
                     {
                         bool? transportAlive = message.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object &&

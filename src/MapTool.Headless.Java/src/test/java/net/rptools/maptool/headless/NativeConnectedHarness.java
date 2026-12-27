@@ -23,6 +23,7 @@ public final class NativeConnectedHarness {
                 "local-first", "raw-peer", "raw-asset", "raw-channel", "malformed", "unknown", "wrong-heartbeat",
                 "raw-join", "roster", "addon-duplicate", "addon-case-duplicate", "addon-repeat-add",
                 "addon-noop-remove", "addon-clear", "async-handshake", "authentication-failure", "handshake-disconnect",
+                "incorrect-password-challenge", "player-role",
                 "status", "inbound-peer", "inbound-peer-link", "inbound-asset", "observer-inbound-asset",
                 "wrong-inbound-chunk", "campaign-drift", "datastore-drift", "inbound-malformed", "cleanup-inbound")) {
             run(root, "transport-" + scenario, NativeConnectedTransportTests.class,

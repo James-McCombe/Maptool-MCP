@@ -55,20 +55,45 @@ final class NativeConnectedTransportTests {
             libraries.addLibraries(addOn(namespace, reference.version(), "0".repeat(32)));
         }
         libraries.addLibraries(addOn(reference.namespace(), reference.version(), reference.assetKey()));
-        var success = ConnectionSuccessfulMsg.newBuilder().setRoleDto(RoleDto.GM)
+        boolean wrongPassword = scenario.equals("incorrect-password-challenge");
+        boolean playerRole = scenario.equals("player-role");
+        var success = ConnectionSuccessfulMsg.newBuilder().setRoleDto(playerRole ? RoleDto.PLAYER : RoleDto.GM)
                 .setAddOnLibraryListDto(libraries)
                 .setGameDataDto(DataStoreDto.newBuilder().setDataStoreType("default")).build();
         var transport = new ScriptedConnection(name, success);
+        if (playerRole) {
+            // The restricted fixture guard denies player-role frames before the native
+            // handshake sees them. Exercise the production client's check directly.
+            var client = new MapToolClient(new LocalPlayer(name, TEST_PASSWORD), transport);
+            MapTool.initializeStageOne(client);
+            try {
+                client.start();
+                check(transport.awaitHandshake(), "player-role handshake completed");
+                check("Server granted player role".equals(StageOne.failure.get()), "player role classified separately");
+                check(!client.getPlayer().isGM(), "player role does not grant GM access");
+                check(transport.applicationMessages().isEmpty(), "player role cannot send application frames");
+            } finally {
+                client.close();
+            }
+            return;
+        }
         boolean invalidHandshake = duplicateHandshake || scenario.equals("authentication-failure")
-                || scenario.equals("handshake-disconnect");
+                || scenario.equals("handshake-disconnect") || wrongPassword;
         if (scenario.startsWith("async-") || invalidHandshake) transport.asynchronousHandshake(scenario);
-        var client = new NativeConnectedFixtureClient(new LocalPlayer(name, TEST_PASSWORD), transport, OWNER, PLAYER);
+        var client = new NativeConnectedFixtureClient(
+                new LocalPlayer(name, wrongPassword ? "synthetic-incorrect-password" : TEST_PASSWORD),
+                transport, OWNER, PLAYER);
         MapTool.initializeStageOne(client);
         try {
             client.start();
             check(transport.awaitHandshake(), "scripted native handshake completed or failed");
             if (invalidHandshake) {
                 check(!client.clean() && StageOne.failure.get() != null, "invalid handshake permanently rejected");
+                if (wrongPassword) {
+                    check("Password challenges did not authenticate".equals(StageOne.failure.get()),
+                            "locally rejected password challenge classified");
+                    check(transport.handshakeFrames == 1, "no password challenge response sent");
+                }
                 rejects(() -> client.getServerCommand().heartbeat(name));
                 check(transport.applicationMessages().isEmpty(), "invalid handshake cannot send application frames");
                 return;
@@ -329,7 +354,10 @@ final class NativeConnectedTransportTests {
                         if (handshakeMode.equals("handshake-disconnect")) {
                             disconnect();
                             handshakeDone.countDown();
-                        } else deliverBytes(request);
+                        } else {
+                            deliverBytes(request);
+                            if (handshakeMode.equals("incorrect-password-challenge")) handshakeDone.countDown();
+                        }
                     });
                 } else if (handshakeFrames == 1) {
                     var auth = HandshakeMsg.parseFrom(bytes).getClientAuthMessage();

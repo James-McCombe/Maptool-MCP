@@ -79,6 +79,7 @@ public static partial class NativeMcpServer
 
     internal static async Task<int> RunConsoleAsync(string[] args)
     {
+        using var credential = new NativeHostCredential(Environment.GetEnvironmentVariable(NativeHostCredential.Variable));
         if (!TryReadMcpLaunchOptions(args, out var targetArgs, out int nativeTimeoutSeconds,
             out var campaignId, out var mapId, out var error))
         {
@@ -104,10 +105,12 @@ public static partial class NativeMcpServer
             await RunCoreAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), log =>
             {
                 var start = NativeConsole.CreateStartInfo(targetArgs, out _, enableMcpObserver: true,
-                    vanillaCampaignId: campaignId, vanillaMapId: mapId);
-                return start is not null ? new NativeAdapterProcess(start, null, log) :
-                    throw new InvalidOperationException("Native runtime unavailable.");
-            }, mutationOptions, cancellation.Token, TimeSpan.FromSeconds(nativeTimeoutSeconds + 60));
+                    vanillaCampaignId: campaignId, vanillaMapId: mapId, credential: credential);
+                if (start is null) throw new InvalidOperationException("Native runtime unavailable.");
+                return NativeConsole.StartMcpAdapter(start, credential, log);
+            }, mutationOptions, cancellation.Token, TimeSpan.FromSeconds(nativeTimeoutSeconds + 60),
+                new NativeCredentialInput(credential, NativeOwnerPrompt.IsAvailable, NativeCredentialPrompt.RequestAsync,
+                    TimeSpan.FromMinutes(2)));
             return 0;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return 0; }
@@ -122,6 +125,10 @@ public static partial class NativeMcpServer
     public static Task RunAsync(Stream input, Stream output, Func<NativeAdapterProcess> startAdapter,
         CancellationToken cancellationToken = default, TimeSpan? readinessTimeout = null) =>
         RunCoreAsync(input, output, log => AttachLog(startAdapter(), log), null, cancellationToken, readinessTimeout);
+
+    internal static Task RunWithCredentialAsync(Stream input, Stream output, Func<NativeAdapterProcess> startAdapter,
+        NativeCredentialInput credentialInput, CancellationToken cancellationToken) =>
+        RunCoreAsync(input, output, log => AttachLog(startAdapter(), log), null, cancellationToken, null, credentialInput);
 
     internal static Task RunWithMutationsAsync(Stream input, Stream output, Func<NativeAdapterProcess> startAdapter,
         NativeMutationOptions options, CancellationToken cancellationToken = default, TimeSpan? readinessTimeout = null)
@@ -139,7 +146,8 @@ public static partial class NativeMcpServer
     }
 
     private static async Task RunCoreAsync(Stream input, Stream output, Func<NativeLifecycleLog, NativeAdapterProcess> startAdapter,
-        NativeMutationOptions? mutationOptions, CancellationToken cancellationToken, TimeSpan? readinessTimeout)
+        NativeMutationOptions? mutationOptions, CancellationToken cancellationToken, TimeSpan? readinessTimeout,
+        NativeCredentialInput? credentialInput = null)
     {
         var readyWithin = readinessTimeout ?? TimeSpan.FromMinutes(2);
         if (readyWithin <= TimeSpan.Zero || readyWithin > TimeSpan.FromMinutes(11))
@@ -148,47 +156,9 @@ public static partial class NativeMcpServer
         var log = NativeLifecycleLog.Create();
         log.Write("mcp_session_started", new { });
         var connections = new McpConnections(() => startAdapter(log), mutationOptions, readyWithin, sessionEnded.Token,
-            log.HostSessionId);
+            log.HostSessionId, credentialInput);
         using var closeOnCancellation = sessionEnded.Token.Register(() => _ = connections.CloseAsync());
-        var options = new McpServerOptions
-        {
-            ServerInfo = new Implementation { Name = "MapTool", Version = NativeBuildIdentity.Current.Version ?? "unknown" },
-            ServerInstructions = GetDiscoveryInstructions(mutationOptions is not null),
-            Capabilities = new ServerCapabilities { Tools = new ToolsCapability(), Resources = new ResourcesCapability() },
-            Handlers = new McpServerHandlers
-            {
-                ListResourcesHandler = (_, _) => ValueTask.FromResult(ListGuides(mutationOptions is not null)),
-                ReadResourceHandler = (context, _) => ValueTask.FromResult(ReadGuide(context.Params?.Uri, mutationOptions is not null)),
-                ListToolsHandler = (_, _) => ValueTask.FromResult(new ListToolsResult
-                {
-                    Tools =
-                    [
-                        DescribeTool("get_status", "Session | Status", "Read runtime build identity, connection, authentication, synchronization and cleanup status. The first valid tool call starts the initial connection. Poll while Connecting or synchronizing.", NoArguments),
-                        DescribeConnectionTool("connect_maptool", "Connect to the configured MapTool server. Poll get_status until ready. Repeated calls reuse an active connection.", true),
-                        DescribeConnectionTool("disconnect_maptool", "Close the native MapTool connection and verify cleanup. The MCP host remains available.", true),
-                        DescribeConnectionTool("reconnect_maptool", "Replace the native connection after verified cleanup. Poll get_status for fresh authentication and synchronization.", false),
-                        DescribeTool("list_maps", "Session | Maps", "List native maps and IDs for mapId arguments.", NoArguments),
-                        DescribeTool("get_encounter", "Session | Initiative", "Read map initiative. current is a zero-based index or -1. Use activityCursor to begin get_recent_activity and refresh after gaps.", EncounterArguments),
-                        DescribeTool("get_recent_activity", "History | Map activity", "Read retained map observations with combined filters and non-consuming cursors. Omit after for latest matches. Page with nextCursor and unchanged filters. Property comparisons can be incomplete. Refresh state after a gap.", ActivityArguments),
-                        DescribeTool("get_recent_chat", "History | Chat", "Read bounded, inert received GM-session chat across maps. Omit after for latest matches. Page with nextCursor and unchanged filters. Chat cursors are separate from activity. Evicted messages are unavailable.", ChatArguments),
-                        DescribeTool("list_tokens", "Tokens | List", "List token summaries, including hidden tokens, on the chosen map.", EncounterArguments),
-                        DescribeTool("get_map_geometry", "Spatial | Map geometry", "Read native coordinate and grid settings. Map dimensions are metadata. Playable space is unbounded and grid measures can be unavailable.", EncounterArguments),
-                        DescribeTool("get_token_footprint", "Spatial | Token footprint", "Read native token bounds in zone pixels and occupied grid cells (up to 256 with count and truncation). Check availability, including unsnapped, gridless and unsupported geometry.", TokenArguments),
-                        DescribeTool("get_distance", "Spatial | Distance", "Measure in map units between token, zone-pixel or grid-cell endpoints. Grid uses closest occupied cells, center uses Euclidean centers, bounds uses rectangle gaps. Check status.", DistanceArguments),
-                        DescribeTool("find_tokens_in_area", "Spatial | Area search", "Find tokens touching a zone-pixel rectangle or within a map-unit radius. Radius excludes the origin token. Optional filters and details bound retrieval.", AreaArguments),
-                        DescribeTool("check_movement_segment", "Spatial | Movement topology", "Check topology along a centerline or conservative source-token footprint sweep. Excludes source-token topology and includes grazing. blocked describes topology only, with no movement legality determination.", SegmentArguments),
-                        DescribeTool("preview_movement_path", "Spatial | Movement path", "Preview a native GM route from a snapped square-grid token to a destination cell. Only success includes a cost. Request ordered cells with includeDetails. The preview cannot guarantee movement legality or an optimal route.", PathArguments),
-                        DescribeTool("get_reachable_cells", "Spatial | Reachable cells", "Find cells within an externally supplied movement budget in native map units for a snapped square-grid token. Check searchComplete, resultsTruncated and detailsTruncated separately; incomplete results do not establish unreachability. Excludes fog and does not move tokens.", ReachabilityArguments),
-                        DescribeTool("get_vision_context", "Spatial | Vision context", "Inspect vision settings, historical fog exposure and optional token sight/light metadata. A point requests fog and optional geometric sight sampling. No current illumination or player visibility determination.", VisionArguments),
-                        DescribeTool("get_token", "Tokens | Details", "Read token metadata and stored property names. Request exact property names for raw string values (up to 32). Values are omitted by default and expressions are inert.", TokenDetailsArguments),
-                        DescribeTool("list_token_macros", "Tokens | Macro buttons", "List token button metadata. Use returned index and id to inspect a button. No execution or source returned.", TokenArguments),
-                        DescribeTool("inspect_token_macro", "Tokens | Macro inspection", "Inspect a listed button using index and id. Static lexical hints can miss dynamic calls or match falsely. Library namespace/version only. includeSource retrieves raw definition. Never executes.", InspectMacroArguments),
-                        .. (mutationOptions is null ? Array.Empty<Tool>() : MutationTools)
-                    ]
-                }),
-                CallToolHandler = (context, cancellation) => connections.CallAsync(context.Params, cancellation)
-            }
-        };
+        var options = CreateServerOptions(connections.CallAsync, mutationOptions is not null);
 
         try
         {
@@ -212,10 +182,61 @@ public static partial class NativeMcpServer
         {
             log.Write("mcp_session_disposal_started", new { adapterStarted = connections.AdapterStarted });
             sessionEnded.Cancel();
-            await connections.CloseAsync();
+            try { await connections.CloseAsync(); }
+            finally { credentialInput?.Credential.Dispose(); }
             log.Write("mcp_session_disposal_completed", new { });
         }
     }
+
+    private static McpServerOptions CreateServerOptions(
+        Func<CallToolRequestParams?, CancellationToken, ValueTask<CallToolResult>> callTool,
+        bool mutationEnabled, bool connectionControls = true) => new()
+        {
+            ServerInfo = new Implementation { Name = "MapTool", Version = NativeBuildIdentity.Current.Version ?? "unknown" },
+            ServerInstructions = GetDiscoveryInstructions(mutationEnabled, connectionControls),
+            Capabilities = new ServerCapabilities { Tools = new ToolsCapability(), Resources = new ResourcesCapability() },
+            Handlers = new McpServerHandlers
+            {
+                ListResourcesHandler = (_, _) => ValueTask.FromResult(ListGuides(mutationEnabled)),
+                ReadResourceHandler = (context, _) => ValueTask.FromResult(ReadGuide(context.Params?.Uri, mutationEnabled, connectionControls)),
+                ListToolsHandler = (_, _) => ValueTask.FromResult(new ListToolsResult
+                {
+                    Tools =
+                    [
+                        DescribeTool("get_status", "Session | Status", "Read runtime build identity, connection, authentication, synchronization and cleanup status. " +
+                            (connectionControls ? "The first valid tool call starts the initial connection. " : "The GM controls the shared connection. ") +
+                            "Poll while Connecting or synchronizing.", NoArguments),
+                        .. (connectionControls ? new[] {
+                        DescribeConnectionTool("connect_maptool", "Connect to the configured MapTool server. Poll get_status until ready. Repeated calls reuse an active connection.", true),
+                        DescribeConnectionTool("disconnect_maptool", "Close the native MapTool connection and verify cleanup. The MCP host remains available.", true),
+                        DescribeConnectionTool("reconnect_maptool", "Replace the native connection after verified cleanup. Poll get_status for fresh authentication and synchronization.", false),
+                        } : Array.Empty<Tool>()),
+                        DescribeTool("list_maps", "Session | Maps", "List native maps and IDs for mapId arguments.", NoArguments),
+                        DescribeTool("get_encounter", "Session | Initiative", "Read map initiative. current is a zero-based index or -1. Use activityCursor to begin get_recent_activity and refresh after gaps.", EncounterArguments),
+                        DescribeTool("get_recent_activity", "History | Map activity", "Read retained map observations with combined filters and non-consuming cursors. Omit after for latest matches. Page with nextCursor and unchanged filters. Property comparisons can be incomplete. Refresh state after a gap.", ActivityArguments),
+                        DescribeTool("get_recent_chat", "History | Chat", "Read bounded, inert received GM-session chat across maps. Omit after for latest matches. Page with nextCursor and unchanged filters. Chat cursors are separate from activity. Evicted messages are unavailable.", ChatArguments),
+                        DescribeTool("list_tokens", "Tokens | List", "List token summaries, including hidden tokens, on the chosen map.", EncounterArguments),
+                        DescribeTool("get_map_geometry", "Spatial | Map geometry", "Read native coordinate and grid settings. Map dimensions are metadata. Playable space is unbounded and grid measures can be unavailable.", EncounterArguments),
+                        DescribeTool("get_token_footprint", "Spatial | Token footprint", "Read native token bounds in zone pixels and occupied grid cells (up to 256 with count and truncation). Check availability, including unsnapped, gridless and unsupported geometry.", TokenArguments),
+                        DescribeTool("get_distance", "Spatial | Distance", "Measure in map units between token, zone-pixel or grid-cell endpoints. Grid uses closest occupied cells, center uses Euclidean centers, bounds uses rectangle gaps. Check status.", DistanceArguments),
+                        DescribeTool("find_tokens_in_area", "Spatial | Area search", "Find tokens touching a zone-pixel rectangle or within a map-unit radius. Radius excludes the origin token. Optional filters and details bound retrieval.", AreaArguments),
+                        DescribeTool("check_movement_segment", "Spatial | Movement topology", "Check topology along a centerline or conservative source-token footprint sweep. Excludes source-token topology and includes grazing. blocked describes topology only, with no movement legality determination.", SegmentArguments),
+                        DescribeTool("preview_movement_path", "Spatial | Movement path", "Preview a native GM route from a snapped square-grid token to a destination cell. Only success includes a cost. Request ordered cells with includeDetails. The preview cannot guarantee movement legality or an optimal route.", PathArguments),
+                        DescribeTool("get_reachable_cells", "Spatial | Reachable cells", "Find cells within an externally supplied movement budget in native map units for a snapped square-grid token. Check searchComplete, resultsTruncated and detailsTruncated separately; incomplete results do not establish unreachability. Excludes fog and does not move tokens.", ReachabilityArguments),
+                        DescribeTool("get_vision_context", "Spatial | Vision context", "Inspect vision settings, historical fog exposure and optional token sight/light metadata. A point requests fog and optional geometric sight sampling. No current illumination or player visibility determination.", VisionArguments),
+                        DescribeTool("get_token", "Tokens | Details", "Read token metadata and stored property names. Request exact property names for raw string values (up to 32). Values are omitted by default and expressions are inert.", TokenDetailsArguments),
+                        DescribeTool("list_token_macros", "Tokens | Macro buttons", "List token button metadata. Use returned index and id to inspect a button. No execution or source returned.", TokenArguments),
+                        DescribeTool("inspect_token_macro", "Tokens | Macro inspection", "Inspect a listed button using index and id. Static lexical hints can miss dynamic calls or match falsely. Library namespace/version only. includeSource retrieves raw definition. Never executes.", InspectMacroArguments),
+                        .. (mutationEnabled ? MutationTools : Array.Empty<Tool>())
+                    ]
+                }),
+                CallToolHandler = (context, cancellation) => !connectionControls &&
+                    context.Params?.Name is "connect_maptool" or "disconnect_maptool" or "reconnect_maptool" or
+                        "move_token" or "advance_initiative"
+                    ? ValueTask.FromResult(Error("Tool unavailable."))
+                    : callTool(context.Params, cancellation)
+            }
+        };
 
     private static async Task ObserveTransportAsync(StreamServerTransport transport, CancellationTokenSource sessionEnded, NativeLifecycleLog log)
     {

@@ -13,6 +13,8 @@ if (args.Length == 1 && args[0] is "--help" or "-h")
 }
 if (args.FirstOrDefault() == "--mcp")
     return await NativeMcpServer.RunConsoleAsync(args.Skip(1).ToArray());
+if (args.FirstOrDefault() == "--mcp-http")
+    return await NativeMcpServer.RunHttpConsoleAsync(args.Skip(1).ToArray());
 if (args.FirstOrDefault() != "--legacy-protocol")
     return await NativeConsole.RunAsync(args.Where(arg => arg != "--interactive").ToArray());
 args = args.Skip(1).ToArray();

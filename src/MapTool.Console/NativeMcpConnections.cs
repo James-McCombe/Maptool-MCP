@@ -8,7 +8,7 @@ public static partial class NativeMcpServer
 {
     private sealed class McpConnections(Func<NativeAdapterProcess> startAdapter,
         NativeMutationOptions? mutationOptions, TimeSpan readinessTimeout, CancellationToken sessionToken,
-        string hostSessionId)
+        string hostSessionId, NativeCredentialInput? credentialInput, bool startOnRead = true)
     {
         private sealed class Connection(NativeAdapterProcess adapter)
         {
@@ -19,13 +19,16 @@ public static partial class NativeMcpServer
             public NativeMutationBridge? Bridge;
             public int Requests;
             public bool Retiring;
+            public bool Failed;
         }
 
         private readonly object gate = new();
         private readonly JsonElement runtime = NativeBuildIdentity.Current.RuntimeStatus(hostSessionId);
         private Connection? current;
         private Task? transition;
-        private bool lazyStart = true, closed, cleanupFault, mutationUncertain, everStarted;
+        private Task? credentialPrompt;
+        private CancellationTokenSource? cancelPrompt;
+        private bool lazyStart = startOnRead, closed, cleanupFault, mutationUncertain, everStarted;
         private string? lastCleanup, lastFailure;
         private string? transitionState;
         public bool AdapterStarted { get { lock (gate) return everStarted; } }
@@ -35,7 +38,56 @@ public static partial class NativeMcpServer
         private void StartLocked()
         {
             lazyStart = false;
+            if (credentialPrompt is not null) return;
             lastFailure = null;
+            if (credentialInput is { Credential.Password: null } input)
+            {
+                if (!input.IsAvailable())
+                {
+                    lastFailure = "gm_password_environment_required";
+                    return;
+                }
+                var stopped = new CancellationTokenSource();
+                cancelPrompt = stopped;
+                credentialPrompt = Task.Run(() => AcquireCredentialAsync(input, stopped));
+                return;
+            }
+            StartAdapterLocked();
+        }
+
+        private async Task AcquireCredentialAsync(NativeCredentialInput input, CancellationTokenSource stopped)
+        {
+            using var deadline = new CancellationTokenSource(input.Timeout);
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token, deadline.Token, sessionToken);
+            string? password = null;
+            bool promptFailed = false;
+            try
+            {
+                if (!attempt.IsCancellationRequested) password = await input.RequestAsync(attempt.Token);
+            }
+            catch (OperationCanceledException) when (attempt.IsCancellationRequested) { }
+            catch (Exception) { promptFailed = true; }
+
+            lock (gate)
+            {
+                credentialPrompt = null;
+                cancelPrompt = null;
+                bool cancelled = stopped.IsCancellationRequested;
+                stopped.Dispose();
+                if (closed || sessionToken.IsCancellationRequested || cancelled) return;
+                if (deadline.IsCancellationRequested) lastFailure = "credential_prompt_timeout";
+                else if (promptFailed) lastFailure = "credential_prompt_failed";
+                else if (string.IsNullOrEmpty(password)) lastFailure = "credential_prompt_cancelled";
+                else
+                {
+                    input.Credential.SetManual(password);
+                    StartAdapterLocked();
+                }
+            }
+        }
+
+        private void StartAdapterLocked()
+        {
             try
             {
                 var connection = new Connection(startAdapter());
@@ -81,6 +133,7 @@ public static partial class NativeMcpServer
             lock (gate)
             {
                 if (current != connection || connection.Retiring) return;
+                connection.Failed = true;
                 lastFailure = reason;
                 BeginStopLocked(connection, reconnect: false);
             }
@@ -120,7 +173,19 @@ public static partial class NativeMcpServer
                 lastCleanup = verified ? connection.Adapter.CleanupOutcome : "incomplete_cleanup";
                 cleanupFault = !verified;
                 if (!verified) lastFailure = "cleanup_incomplete";
-                else current = null;
+                else
+                {
+                    // Verified cleanup drains stdout even if a disconnect started retirement
+                    // before the adapter reported the credential rejection.
+                    var failure = connection.Adapter.StartupFailure;
+                    if (failure is "password_rejected" or "password_challenge_failed" or "gm_role_not_granted")
+                    {
+                        lastFailure = failure;
+                        credentialInput?.Credential.ClearManual();
+                    }
+                    else if (connection.Failed && failure is not null) lastFailure = failure;
+                    current = null;
+                }
                 transitionState = null;
                 if (verified && reconnect && !closed && !sessionToken.IsCancellationRequested) StartLocked();
                 transition = null;
@@ -134,7 +199,8 @@ public static partial class NativeMcpServer
             {
                 closed = true;
                 lazyStart = false;
-                pending = transition;
+                cancelPrompt?.Cancel();
+                pending = transition ?? credentialPrompt;
                 if (pending is null && current is { Retiring: false } connection)
                     pending = BeginStopLocked(connection, reconnect: false);
             }
@@ -143,7 +209,8 @@ public static partial class NativeMcpServer
 
         private CallToolResult StatusLocked(JsonElement? nativeStatus = null)
         {
-            var state = cleanupFault ? "Faulted" : transitionState ?? (current is null ? "Disconnected" : "Connecting");
+            var state = cleanupFault ? "Faulted" : transitionState ?? (credentialPrompt is not null
+                ? "AwaitingCredential" : current is null ? "Disconnected" : "Connecting");
             var status = nativeStatus is { ValueKind: JsonValueKind.Object } result && !cleanupFault && transitionState is null && current is not null
                 ? result : Unavailable("get_status", state).StructuredContent!.Value;
             var fields = status.EnumerateObject().ToDictionary(p => p.Name, p => p.Value);
@@ -178,6 +245,8 @@ public static partial class NativeMcpServer
                     lazyStart = false;
                     if (name == "disconnect_maptool")
                     {
+                        cancelPrompt?.Cancel();
+                        pending = credentialPrompt;
                         if (current is not null) pending = BeginStopLocked(current, reconnect: false);
                     }
                     else if (current is null) StartLocked();

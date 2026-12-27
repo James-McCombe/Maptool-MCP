@@ -24,8 +24,88 @@ The root JAR's pinned SHA-256 is `23cad5dc002750980adb3398a77a5f3f71a4fea4e6533e
 
 ### Connect with an existing build
 
-Use the previously verified Release DLL, compiled adapter classes, pinned JAR, installed app JARs and a Java 21 runtime. The MCP process must inherit `MAPTOOL_GM_PASSWORD`. Session-scoped GM
-credential management is a future [roadmap requirement](ROADMAP.md#current-stage-reliable-maptool-mcp-api); it is not implemented. Set its working directory to the repository root or supply `MAPTOOL_REPO`. Confirm the server address, port, campaign and distinct GM login locally. The pinned upstream source checkout and `javac` are needed to rebuild the adapter, not to start an already-built MCP. A working build does not need to be rebuilt merely to connect.
+Use a verified Release DLL, compiled adapter classes, pinned JAR, installed app
+JARs and a Java 21 runtime. Builds with host-owned credential support accept
+`MAPTOOL_GM_PASSWORD` at startup or prompt on the first connection request
+from an interactive Windows desktop. Without an interactive desktop, supply
+the environment credential. Set the working directory to the repository root
+or supply `MAPTOOL_REPO`. Confirm the server address, port, campaign and
+distinct GM login locally. The pinned upstream checkout and `javac` are needed
+to rebuild the adapter.
+
+### Host-owned credential acceptance
+
+The owner accepted the core milestone after observing live validation with the
+isolated staged host and compiled demonstration driver. Both the inherited
+environment credential and native masked dialog led to GM authentication and
+campaign synchronization. The owner observed graceful disconnect, credential
+reuse on reconnection and explicit Java adapter replacement, fresh acquisition
+after C# host restart, and native dialog cancellation. This evidence applies
+to the staged build. Registered deployment and independent Codex attachment
+have separate acceptance boundaries.
+
+### Local Streamable HTTP transport
+
+The opt-in launch form is `--mcp-http --listen-port <local-port> --host <MapTool-host> --port <MapTool-port> --username <GM-session-name>`.
+The endpoint is `http://127.0.0.1:<local-port>/mcp`. Before launch, provision
+`MAPTOOL_MCP_HTTP_TOKEN` locally as 32 random bytes encoded in hexadecimal.
+Supply it to the authorized client as a bearer token. Keep it separate from
+`MAPTOOL_GM_PASSWORD`, which is reserved for native MapTool authentication.
+The endpoint accepts the exact loopback Host and requests without an Origin
+header. The token grants trusted GM read access, including hidden data.
+
+The GM launches the executable from an interactive Windows terminal. After
+binding the listener, startup requests the native connection. An inherited
+`MAPTOOL_GM_PASSWORD` takes precedence, otherwise the GM uses the native masked
+dialog. Type `disconnect` to retire Java and `connect` to reconnect with the
+retained credential or retry credential acquisition. Type `exit` or press
+Ctrl+C to stop the host and clear its credential.
+
+HTTP initialization and discovery are available while the host is connecting.
+Use `get_status` to check readiness. HTTP clients share the host's native
+connection and cannot start, replace or retire it or invoke mutation tools.
+Ending an initialize-era stateful MCP session leaves the Java adapter and
+credential in the host for the next authorized session. The existing stdio
+workflow retains its launch and EOF behavior.
+
+### Standalone HTTP owner acceptance
+
+The owner accepted the standalone HTTP milestone on the isolated Release
+build from the working tree based on `3f1a275`. The staged console DLL SHA-256
+was `5460A2BFF8C33B498F0817DEC16BD99EA27D8F8A0CF636570F574E2BAAFADA74`.
+The GM independently launched the authenticated loopback host. Codex attached
+using a separate bearer-token configuration. `get_status` reported GM role,
+a connected and ready session, and completed synchronization. `list_maps`
+returned Grasslands.
+
+The first Codex session exited while C# and Java remained running. A second
+Codex session attached and repeated both read-only requests successfully. The
+host PID `2600`, Java PID `2372`, host session ID
+`ad7594c2791e4118ac9863846362189a`, and adapter instance ID
+`91480847e50a42e1ab36846ac2ac9cdd` remained unchanged.
+
+The GM then issued `exit` in the host terminal. Java acknowledged shutdown,
+disconnected natively, exited with code `0`, and completed all adapter
+readers. Cleanup reported `graceful_shutdown` in 637 ms, with neither a
+deadline overrun nor a forced fallback.
+
+This UAT covers read-only loopback HTTP with the tested Codex client and
+explicit exit from the GM terminal. The separate
+[credential acceptance](#host-owned-credential-acceptance) covers both
+credential acquisition methods in the staged demo. This HTTP run did not
+identify which credential source it used, so direct live inheritance of an
+already configured GM password in standalone HTTP is not independently
+established by this record. Existing stdio behavior has focused offline
+coverage. This run did not revalidate the registered stdio deployment or its
+live EOF shutdown, and did not time idle HTTP session expiry.
+
+The pinned SDK treats initialize-era stateful HTTP as a compatibility mode.
+Recheck client negotiation and session behavior when upgrading the SDK or
+Codex. Access remains local and read-only with one shared attachment token
+for trusted GM consumers. Low-severity Win32 prompt diagnostic improvements,
+consumer-specific authorization, and
+[event subscriptions](ROADMAP.md#following-step-event-driven-capabilities)
+remain open.
 
 ### Rebuild the native Java adapter
 

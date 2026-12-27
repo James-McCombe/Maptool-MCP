@@ -66,13 +66,16 @@ shutdown records for the active host, so graceful shutdown remains inconclusive.
 Embedded runtime build identity passed focused offline validation and P0 live
 deployment verification from the published revision. Initial consumer onboarding
 succeeded, including runtime identity, GM readiness, map and token inspection.
-The separate graceful host shutdown acceptance remains inconclusive.
+Graceful shutdown on Codex-owned stdio EOF remains inconclusive in live testing.
 
 Keep this stage active until its outstanding acceptance criteria are resolved.
-A future separately approved requirement is session-scoped GM credential
-management: support credentials scoped to a connection or session, with safe
-acquisition, use and retirement. Existing connections use inherited credentials;
-this future requirement does not authorize implementation or storage changes.
+The core host-scoped GM credential milestone is accepted. See the
+[owner-observed acceptance evidence](CODEX-MCP-SETUP.md#host-owned-credential-acceptance).
+The owner accepted independent Codex attachment and reattachment to the
+same read-only loopback HTTP host and native adapter, including graceful
+shutdown from the GM terminal. See
+[standalone HTTP owner acceptance](CODEX-MCP-SETUP.md#standalone-http-owner-acceptance)
+for evidence and remaining compatibility and validation limits.
 
 The C# MCP host is the persistent API process. Its Java adapter is a replaceable MapTool
 connection. Conversation changes should not intentionally disconnect the
@@ -93,8 +96,8 @@ Continue with the [consumer feedback loop](CONSUMER-EXPERIMENTS.md): observe
 realistic independent consumer tasks, classify concrete gaps, make proportionate
 improvements and validate them with another consumer. Prefer native MapTool
 functionality and reuse existing implementations. Each experiment and further
-implementation requires owner approval; the outstanding host shutdown evidence
-remains tracked independently.
+implementation requires owner approval. Live shutdown of the Codex-owned
+stdio host remains tracked separately from the accepted HTTP terminal exit.
 
 The accepted implementation history remains relevant. This includes macro
 discovery and inspection, the native Java runtime and legacy protocol
@@ -325,7 +328,8 @@ The list below includes both established capabilities and potential extensions.
 - [x] Bounded encounter activity retrieval through cursor polling.
 - [x] Focused activity filters, observed raw property changes and recent GM chat retrieval (offline).
 - [x] Standard MCP tool metadata, server instructions and optional static guide resources (offline).
-- [x] Explicit generic connect, disconnect and reconnect operations with a persistent C# MCP host (implemented; focused offline validation and live phases A/B passed; graceful host shutdown acceptance outstanding).
+- [x] Explicit generic connect, disconnect and reconnect operations with a persistent C# MCP host (focused offline validation and live phases A/B passed; live Codex-owned stdio EOF shutdown remains inconclusive).
+- [x] Standalone authenticated loopback HTTP with host-owned credentials and adapter lifetime. [Owner UAT](CODEX-MCP-SETUP.md#standalone-http-owner-acceptance) verified Codex attachment, reattachment, and graceful GM terminal shutdown.
 - [x] Token macro discovery and inspection.
 - [ ] Approved execution using the shared persistent session.
 - [x] Encounter state inspection.

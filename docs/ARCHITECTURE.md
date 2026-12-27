@@ -71,8 +71,9 @@ to the 15-tool interface at that milestone. The owner accepted 1E and 1F after
 live observation. The original 1D spatial queries remain partially verified
 after the [corrective GM checks](../CHANGELOG.md). MVP 1D.4 adds a sixteenth tool
 and is accepted through [five GM desktop comparisons](../CHANGELOG.md#mvp-1d4d-desktop-validation).
-Broader desktop parity remains open. Shared consumer transport, filtered event
-notifications, HTTP, a progressive capability registry and procedural AI skills
+Broader desktop parity remains open. The opt-in loopback HTTP host supports
+read-only consumer attachment to one shared connection. Filtered event
+notifications, a progressive capability registry and procedural AI skills
 remain future proposals.
 Java resolves each inspection target against the synchronized native model.
 C# checks returned identities and explicitly projects the creature responses,
@@ -220,9 +221,11 @@ and visibility controls to both events and queries before exposing information
 to consumers with differing privileges. Subscriptions, access to a tool's
 description and receipt of events confer no execution or mutation authority.
 Per-consumer visibility enforcement and shared notification delivery remain
-future work. Existing MCP processes serve trusted GM consumers through local
-stdio. Each C# MCP host owns at most one active Java native connection at a
-time. Connection management is independent of the MCP transport lifetime.
+future work. Existing MCP modes serve trusted GM consumers through local
+stdio or authenticated loopback HTTP. Each C# MCP host owns at most one active
+Java native connection at a time. The HTTP host owns the adapter and credential
+across consumer detachment. Only the GM terminal controls its lifecycle.
+Stdio retains its initial lazy startup and retires its adapter at EOF.
 Explicit connect, disconnect and reconnect operations use the same ownership
 boundary as initial lazy startup. Retirement stops new campaign requests,
 cancels outstanding requests and revokes the connection's mutation bridge.

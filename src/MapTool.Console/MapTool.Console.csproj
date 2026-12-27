@@ -5,6 +5,7 @@
   <ItemGroup>
     <ProjectReference Include="../MapTool.Protocol/MapTool.Protocol.csproj" />
     <PackageReference Include="ModelContextProtocol.Core" Version="2.5.0" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />
     <InternalsVisibleTo Include="MapTool.Protocol.Tests" />
     <InternalsVisibleTo Include="MapTool.IsolatedEncounter" />
   </ItemGroup>

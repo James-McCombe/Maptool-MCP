@@ -35,6 +35,50 @@ decision. The ordinary native execution gate remains closed. See
 and [the detailed runtime record](docs/HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition).
 Historical Milestone 6 below concerns the legacy persistent C# client.
 
+## Secure Multi-Agent Access and Credential Isolation
+
+**High priority.** This independent infrastructure workstream is a prerequisite
+for integrating local LLMs and specialized AI agents with MapTool MCP.
+
+- [x] Provide read-only, authenticated loopback HTTP access to one persistent
+  MapTool connection across Codex sessions. See
+  [standalone HTTP owner acceptance](docs/CODEX-MCP-SETUP.md#standalone-http-owner-acceptance).
+- [x] Keep the GM password inside the trusted C# MCP host and connection
+  component. At host startup, check the existing GM password environment
+  variable first and preserve the existing Codex authentication workflow
+  without modification. If the variable is absent, obtain the GM password
+  through a secure masked dialog; retain it only in host-process memory and
+  reuse it automatically across disconnects, reconnections and Java adapter
+  restarts. Discard it when the host shuts down. Never persist a manually
+  entered password to disk, configuration files or persistent environment
+  variables, or expose it through MCP tools, model context, event payloads or
+  diagnostic logging. Local LLMs and other MCP consumers must not provide or
+  manage MapTool credentials. If authentication fails, allow the GM to retry
+  through the masked dialog without disclosing the rejected value; cancellation
+  aborts the pending connection attempt cleanly. In a non-interactive host,
+  do not block waiting for input: fail the connection attempt with a
+  credential-free diagnostic explaining that a password environment variable
+  is required. This refines the [session-scoped credential management and
+  connection lifecycle requirements](docs/ROADMAP.md#current-stage-reliable-maptool-mcp-api),
+  including credential acquisition, use and retirement; keep that roadmap item
+  as the lifecycle cross-reference rather than duplicating it here.
+  See [owner-observed acceptance](docs/CODEX-MCP-SETUP.md#host-owned-credential-acceptance).
+- [ ] Improve low-severity Win32 prompt diagnostics for native failures while
+  keeping credential values out of diagnostics.
+- [ ] Establish per-agent tool permissions, data visibility restrictions,
+  action authorization, and audit records attributable to each agent.
+- [ ] Enforce these safeguards through deterministic code at the authorization
+  boundary.
+- [ ] Limit initial local LLM testing to restricted read-only capabilities.
+- [ ] Evaluate [event subscriptions and consumer session requirements](docs/ROADMAP.md#following-step-event-driven-capabilities)
+  separately from the accepted HTTP transport.
+
+Preserve the existing host, Java adapter, campaign cache, event processing,
+pathfinding, and tool implementations wherever practical.
+
+Investigation, implementation, deployment, and live testing each require
+separate owner authorization.
+
 ## Read-only MVP expansion
 
 Keep MapTool 1.18.9, the existing overlay, GM-only stdio session and passive
