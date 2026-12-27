@@ -43,6 +43,9 @@ for integrating local LLMs and specialized AI agents with MapTool MCP.
 - [x] Provide read-only, authenticated loopback HTTP access to one persistent
   MapTool connection across Codex sessions. See
   [standalone HTTP owner acceptance](docs/CODEX-MCP-SETUP.md#standalone-http-owner-acceptance).
+- [x] Deploy permanent standalone loopback HTTP and verify shared host access
+  from local VS Code Codex and ChatGPT desktop local Codex. See
+  [deployment and client acceptance](docs/CODEX-MCP-SETUP.md#everyday-http-deployment-and-client-acceptance).
 - [x] Keep the GM password inside the trusted C# MCP host and connection
   component. At host startup, check the existing GM password environment
   variable first and preserve the existing Codex authentication workflow
@@ -65,6 +68,15 @@ for integrating local LLMs and specialized AI agents with MapTool MCP.
   See [owner-observed acceptance](docs/CODEX-MCP-SETUP.md#host-owned-credential-acceptance).
 - [ ] Improve low-severity Win32 prompt diagnostics for native failures while
   keeping credential values out of diagnostics.
+- [x] Return the structured `authorization_unavailable` result when an
+  uncertain mutation blocks a subsequent write, preserving the mutation lockout.
+  Accepted in `63cecbf`. See the
+  [full C# regression evidence](docs/CODEX-MCP-SETUP.md#structured-mutation-authorization-regression).
+- [ ] Investigate the older offline socket-constructor fixture's dependency on
+  Microsoft OpenJDK and verify compatibility with the intended Temurin JDK.
+- [ ] Update the registered stdio deployment to the current repository location
+  through the [normal deployment procedure](docs/CODEX-MCP-SETUP.md#deploy-and-verify-a-registered-mcp-build).
+  Confirm the restarted client inherits the user-configured `MAPTOOL_JAVA_HOME`.
 - [ ] Establish per-agent tool permissions, data visibility restrictions,
   action authorization, and audit records attributable to each agent.
 - [ ] Enforce these safeguards through deterministic code at the authorization

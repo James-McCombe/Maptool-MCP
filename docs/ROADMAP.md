@@ -76,6 +76,9 @@ same read-only loopback HTTP host and native adapter, including graceful
 shutdown from the GM terminal. See
 [standalone HTTP owner acceptance](CODEX-MCP-SETUP.md#standalone-http-owner-acceptance)
 for evidence and remaining compatibility and validation limits.
+The permanent deployment and multi-client milestone is also accepted.
+See [everyday HTTP deployment and client acceptance](CODEX-MCP-SETUP.md#everyday-http-deployment-and-client-acceptance)
+for the VS Code and desktop local Codex evidence and operating procedure.
 
 The C# MCP host is the persistent API process. Its Java adapter is a replaceable MapTool
 connection. Conversation changes should not intentionally disconnect the

@@ -107,6 +107,103 @@ consumer-specific authorization, and
 [event subscriptions](ROADMAP.md#following-step-event-driven-capabilities)
 remain open.
 
+### Everyday HTTP deployment and client acceptance
+
+The owner accepted the permanent deployment of
+`63cecbfe11ce20cce0199793a1087b345e9e88b8` in
+`%LOCALAPPDATA%\MapToolMCP\releases\63cecbf`. The user-scoped attachment
+token was provisioned without exposing its value. The persistent
+`maptool_http` entry points to `http://127.0.0.1:51783/mcp` and references
+the token by environment variable name. The existing stdio entry was
+disabled and preserved.
+
+The GM launched the host independently. VS Code Codex and ChatGPT desktop
+local Codex both returned Grasslands through `list_maps`. Their `get_status`
+calls reported GM role, a ready connection, completed synchronization,
+host PID `39672`, host session ID `c7c842f3b7a7489c8e567cd5a7622829`, and
+the installed build commit. Both attached to that same host without starting
+separate MCP processes. The [earlier standalone UAT](#standalone-http-owner-acceptance)
+establishes CLI compatibility, detach and reattach, and graceful shutdown.
+
+Use an interactive Windows terminal to start the installed release. Supply
+the confirmed native MapTool target and a distinct GM session username:
+
+```powershell
+$release = Join-Path $env:LOCALAPPDATA 'MapToolMCP\releases\63cecbf'
+$env:MAPTOOL_REPO = $release
+$env:MAPTOOL_APP = 'C:\Program Files\Maptool 1.18.9\app'
+$mapHost = Read-Host 'MapTool server host'
+$mapPort = [int](Read-Host 'MapTool server port')
+$gmName = Read-Host 'Distinct MapTool GM session username'
+Set-Location -LiteralPath $release
+& "$release\host\MapTool.Console.exe" --mcp-http --listen-port 51783 `
+    --host $mapHost --port $mapPort --username $gmName --timeout 60
+```
+
+Start from a terminal that inherited the configured `MAPTOOL_JAVA_HOME`
+and attachment token. The GM password is separate. The host uses an
+inherited GM credential or opens its masked dialog. Open a local Codex
+session and use `get_status` to check readiness. Type `exit` in the GM
+terminal and verify Java exits for normal shutdown. A host restart can reuse
+the same token and registration. See the
+[launcher acceptance](#standalone-launcher-and-desktop-shortcut-acceptance)
+for the client refresh behavior observed after a restart.
+
+To rotate the token, stop the host, replace the user-scoped value with 32
+fresh random bytes encoded as 64 hexadecimal characters, and fully restart
+the host and clients to inherit it. To revoke it, stop the host, remove the
+user value and close processes retaining copies. Removing the user value
+alone does not revoke a token held by a running host. Keep values out of
+commands, logs, config files and model context.
+
+HTTP remains loopback-only and read-only. The shared bearer token grants
+trusted GM reads, including hidden data. The Windows user environment is
+readable by software running as that user. Shell environment exclusions
+reduce accidental inheritance and do not provide vault protection or
+consumer-specific authorization. This registration applies to local Codex
+sessions. Regular cloud-hosted ChatGPT conversations cannot reach the
+Windows loopback endpoint.
+
+### Standalone launcher and desktop shortcut acceptance
+
+The owner accepted the locally authored
+`%LOCALAPPDATA%\MapToolMCP\Start-MapToolMCP.ps1` after static validation
+and a successful run in Windows PowerShell 5.1 under the existing
+`RemoteSigned` policy. The script was unsigned. No execution policy or
+certificate changes were required.
+
+The owner gracefully stopped the previous host and used the desktop shortcut
+to start C# host PID `42900` and Java adapter PID `35528`. The native masked
+GM password dialog appeared and MapTool connected. The persistent attachment
+token and `maptool_http` registration were reused without reprovisioning.
+
+For everyday use, start MapTool, launch the GM host from the desktop
+shortcut, and complete GM authentication before opening VS Code and Codex.
+Use `maptool_http` to check readiness with `get_status`. To stop the host,
+type `exit` in the GM terminal and verify Java exits before relaunching.
+
+After the observed host restart, a new Codex conversation in the still-running
+VS Code client could not discover `maptool_http`. Fully restarting VS Code
+restored tool discovery, GM readiness and live Grasslands map access. If tools
+are missing after a host restart, wait for the host to connect, then fully
+restart VS Code and open Codex again. Token rotation is unnecessary for this
+recovery. This observation establishes a client refresh limitation in the
+tested workflow. Its cause has not been isolated to the MapTool MCP server.
+
+Low-priority operational follow-up: investigate a client-accessible MCP reload
+or reconnection operation that refreshes discovery after a host restart
+without restarting the editor.
+
+### Structured mutation authorization regression
+
+The owner accepted `63cecbf` after locked restore and a clean Release build
+of candidate tree `57eb0f21a2b52e82d2ee41896aaf773ef65e0671`. The full C#
+suite passed 552 tests with zero failures or skips, using Eclipse Temurin
+21.0.13.1+2 and the existing guarded offline Java callback fixtures.
+Both `mismatch` and `partial` passed. After an uncertain mutation, the
+host still blocks subsequent writes before dispatch and now returns the
+structured `authorization_unavailable` error. This evidence is offline.
+
 ### Rebuild the native Java adapter
 
 Use a Java 21 **JDK** with `java` and `javac`, the pinned upstream source checkout, the repository-root JAR, installed MapTool 1.18.9 dependency JARs, PowerShell and Git. Set the three local paths below. Rebuild after relevant Java source, overlay or dependency changes, or when compiled classes are missing or incompatible. The native launcher checks its pinned application JAR.
