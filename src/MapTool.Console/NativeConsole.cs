@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace MapTool.ConsoleApp;
 
-internal static class NativeConsole
+internal static partial class NativeConsole
 {
     internal static ProcessStartInfo? CreateStartInfo(string[] args, out string? error, bool enableMcpObserver = false,
         string? vanillaCampaignId = null, string? vanillaMapId = null, NativeHostCredential? credential = null)
@@ -23,11 +23,31 @@ internal static class NativeConsole
         var build = Path.Combine(root, "artifacts", "native-headless");
         var classes = Path.Combine(build, "classes");
         var jar = Path.Combine(root, "MapTool-1.18.9.jar");
-        if (!Directory.Exists(classes) || !Directory.Exists(app) || !File.Exists(jar) ||
-            !File.Exists(Path.Combine(javaHome, "bin", "java.exe")))
+        var production = Environment.GetEnvironmentVariable("MAPTOOL_HEADLESS_PRODUCTION_ARTIFACT");
+        var java = Path.Combine(javaHome, "bin", "java.exe");
+        string classpath;
+        if (!string.IsNullOrWhiteSpace(production))
+        {
+            if (vanillaCampaignId is not null)
+            {
+                error = "The external Headless artifact selection supports read-only sessions.";
+                return null;
+            }
+            if (!File.Exists(java) || !NativeHeadlessArtifact.TryResolve(root, production, app, out classpath))
+            {
+                error = "The selected Headless production artifact could not be verified.";
+                return null;
+            }
+        }
+        else if (!Directory.Exists(classes) || !Directory.Exists(app) || !File.Exists(jar) || !File.Exists(java))
         {
             error = "Build the native adapter and configure MAPTOOL_JAVA_HOME, MAPTOOL_APP and MAPTOOL_REPO.";
             return null;
+        }
+        else
+        {
+            classpath = string.Join(Path.PathSeparator, new[] { classes, jar }.Concat(
+                Directory.EnumerateFiles(app, "*.jar").Where(p => Path.GetFileName(p) != "MapTool.jar")));
         }
         var password = credential is null ? Environment.GetEnvironmentVariable(NativeHostCredential.Variable) : credential.Password;
         if (string.IsNullOrEmpty(password))
@@ -37,9 +57,10 @@ internal static class NativeConsole
         }
         var data = Path.Combine(build, "session-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
-        var start = new ProcessStartInfo(Path.Combine(javaHome, "bin", "java.exe"));
-        var classpath = string.Join(Path.PathSeparator, new[] { classes, jar }.Concat(
-            Directory.EnumerateFiles(app, "*.jar").Where(p => Path.GetFileName(p) != "MapTool.jar")));
+        var start = new ProcessStartInfo(java);
+        if (!string.IsNullOrWhiteSpace(production))
+            foreach (var name in new[] { "JDK_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS" })
+                start.Environment.Remove(name);
         if (enableMcpObserver)
         {
             start.ArgumentList.Add("-Dmaptool.mcpObserver=true");
@@ -76,6 +97,8 @@ internal static class NativeConsole
 
     public static async Task<int> RunAsync(string[] args)
     {
+        if (args.Any(arg => arg is "-console" or "-status" or "-hide-console" or "-start" or "-start-console" or "-shutdown"))
+            return await RunOwnerAsync(args);
         if (args.Contains("--vanilla-single-writer", StringComparer.Ordinal))
         {
             Console.Error.WriteLine("--vanilla-single-writer is available only in --mcp mode.");
@@ -95,66 +118,7 @@ internal static class NativeConsole
         {
             await using var adapter = new NativeAdapterProcess(start, e => Console.WriteLine(e.GetRawText()));
             await adapter.Ready.WaitAsync(TimeSpan.FromMinutes(2), cancellation.Token);
-            Console.WriteLine("Commands: get_status, get_campaign_info, get_runtime_info, list_maps, list_tokens <mapId>, get_token <mapId> <tokenId>, get_initiative <mapId>, get_current_map, set_current_map <mapId>, get_selected_tokens, select_tokens <mapId> [tokenIds...], clear_selection, list_macros <all|context|campaign|gm|token|library>, inspect_macro, list_add_on_libraries, get_add_on_archive <namespace> <assetKey>, cancel_add_on_archive <namespace> <assetKey>, inspect_add_on_script <namespace> <assetKey> <path>, shutdown");
-            while (!cancellation.IsCancellationRequested)
-            {
-                var input = Task.Run(Console.ReadLine).WaitAsync(cancellation.Token);
-                if (await Task.WhenAny(input, adapter.Completion) == adapter.Completion)
-                    throw new IOException("Native runtime terminated unexpectedly.");
-                var line = await input;
-                if (line is null || line.Trim() == "shutdown") break;
-                var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                if (parts.Length == 0) continue;
-                if (parts[0] == "inspect_macro")
-                {
-                    bool panel = parts.Length >= 2 && parts[1] is "campaign" or "gm";
-                    bool token = parts.Length >= 2 && parts[1] is "token" or "library";
-                    int indexPosition = panel ? 2 : 4;
-                    if ((!panel && !token) || parts.Length < indexPosition + 1 ||
-                        parts.Length > indexPosition + 2 || !int.TryParse(parts[indexPosition], out int index))
-                    {
-                        Console.Error.WriteLine("Usage: inspect_macro <campaign|gm> <index> [id], or inspect_macro <token|library> <mapId> <tokenId> <index> [id]");
-                        continue;
-                    }
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
-                    timeout.CancelAfter(TimeSpan.FromSeconds(30));
-                    var inspected = await adapter.InspectMacroAsync(parts[1], index,
-                        parts.Length == indexPosition + 2 ? parts[indexPosition + 1] : "",
-                        token ? parts[2] : null, token ? parts[3] : null, timeout.Token);
-                    Console.WriteLine(inspected.GetRawText());
-                    continue;
-                }
-                var expected = parts[0] switch
-                {
-                    "get_status" or "get_campaign_info" or "get_runtime_info" or "list_maps" or "get_current_map" or "get_selected_tokens" or "clear_selection" or "list_add_on_libraries" => 1,
-                    "list_tokens" or "get_initiative" or "set_current_map" or "list_macros" => 2,
-                    "get_token" or "get_add_on_archive" or "cancel_add_on_archive" => 3,
-                    "inspect_add_on_script" when parts.Length >= 4 => parts.Length,
-                    "select_tokens" when parts.Length >= 2 => parts.Length,
-                    _ => 0
-                };
-                if (parts.Length != expected)
-                {
-                    Console.Error.WriteLine("Invalid command.");
-                    continue;
-                }
-                using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
-                requestTimeout.CancelAfter(TimeSpan.FromSeconds(30));
-                var response = parts[0] switch
-                {
-                    "list_macros" => await adapter.ListMacrosAsync(parts[1], requestTimeout.Token),
-                    "get_add_on_archive" => await adapter.GetAddOnArchiveAsync(parts[1], parts[2], requestTimeout.Token),
-                    "cancel_add_on_archive" => await adapter.CancelAddOnArchiveAsync(parts[1], parts[2], requestTimeout.Token),
-                    "inspect_add_on_script" => await adapter.InspectAddOnScriptAsync(parts[1], parts[2],
-                        line.Split(' ', 4, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[3],
-                        requestTimeout.Token),
-                    _ => await adapter.RequestAsync(parts[0],
-                    parts[0] == "select_tokens" ? new { mapId = parts[1], tokenIds = parts.Skip(2).ToArray() } :
-                    parts.Length == 3 ? new { mapId = parts[1], tokenId = parts[2] } :
-                    parts.Length == 2 ? new { mapId = parts[1] } : null, requestTimeout.Token)
-                };
-                Console.WriteLine(response.GetRawText());
-            }
+            await RunCommandsAsync(adapter.RequestAsync, cancellation.Token, adapter.Completion);
             using var shutdownTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             await adapter.ShutdownAsync(shutdownTimeout.Token);
             return 0;
@@ -166,5 +130,91 @@ internal static class NativeConsole
             return 1;
         }
         finally { Console.CancelKeyPress -= handler; }
+    }
+
+    private static async Task RunCommandsAsync(Func<string, object?, CancellationToken, Task<JsonElement>> request,
+        CancellationToken cancellation, Task? completion = null, OwnerControllerConnection? owner = null,
+        string? monitorLog = null)
+    {
+        Console.WriteLine(owner is not null
+            ? "Commands: get_status, get_campaign_info, list_maps, list_tokens <mapId>, get_current_map, list_prepared_libraries, list_library_references, show_activity, detach, -hide-console" + (owner.NotificationsEnabled ? ", runtime_snapshot" : "")
+            : "Commands: get_status, get_campaign_info, get_runtime_info, list_maps, list_tokens <mapId>, get_token <mapId> <tokenId>, get_initiative <mapId>, get_current_map, set_current_map <mapId>, get_selected_tokens, select_tokens <mapId> [tokenIds...], clear_selection, list_macros <all|context|campaign|gm|token|library>, inspect_macro, list_add_on_libraries, get_add_on_archive <namespace> <assetKey>, cancel_add_on_archive <namespace> <assetKey>, inspect_add_on_script <namespace> <assetKey> <path>, shutdown");
+        while (!cancellation.IsCancellationRequested)
+        {
+            var input = Task.Run(Console.ReadLine).WaitAsync(cancellation);
+            if (completion is not null && await Task.WhenAny(input, completion) == completion)
+                throw new IOException("Native runtime terminated unexpectedly.");
+            var line = await input;
+            if (line is null || (owner is null && line.Trim() == "shutdown")) break;
+            var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length == 0) continue;
+            if (owner is not null)
+            {
+                if (parts.Length == 1 && parts[0] is "detach" or "-hide-console") break;
+                if (parts.Length == 1 && parts[0] == "show_activity")
+                {
+                    ShowOwnerActivity(monitorLog, owner.JavaPid);
+                    continue;
+                }
+                if (parts[0] is not ("get_status" or "get_campaign_info" or "list_maps" or "list_tokens" or
+                    "get_current_map" or "list_prepared_libraries" or "list_library_references") &&
+                    !(parts[0] == "runtime_snapshot" && owner.NotificationsEnabled))
+                {
+                    Console.Error.WriteLine("operation_not_allowed");
+                    continue;
+                }
+            }
+            if (parts[0] == "inspect_macro")
+            {
+                bool panel = parts.Length >= 2 && parts[1] is "campaign" or "gm";
+                bool token = parts.Length >= 2 && parts[1] is "token" or "library";
+                int indexPosition = panel ? 2 : 4;
+                if ((!panel && !token) || parts.Length < indexPosition + 1 ||
+                    parts.Length > indexPosition + 2 || !int.TryParse(parts[indexPosition], out int index))
+                {
+                    Console.Error.WriteLine("Usage: inspect_macro <campaign|gm> <index> [id], or inspect_macro <token|library> <mapId> <tokenId> <index> [id]");
+                    continue;
+                }
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                string id = parts.Length == indexPosition + 2 ? parts[indexPosition + 1] : "";
+                var inspected = await request("inspect_macro", token
+                    ? new { category = parts[1], index, id, mapId = parts[2], tokenId = parts[3] }
+                    : (object)new { category = parts[1], index, id }, timeout.Token);
+                Console.WriteLine(inspected.GetRawText());
+                continue;
+            }
+            var expected = parts[0] switch
+            {
+                "get_status" or "get_campaign_info" or "get_runtime_info" or "list_maps" or "get_current_map" or "get_selected_tokens" or "clear_selection" or "list_add_on_libraries"
+                    => 1,
+                "list_prepared_libraries" or "list_library_references" or "runtime_snapshot" when owner is not null => 1,
+                "list_tokens" or "get_initiative" or "set_current_map" or "list_macros" => 2,
+                "get_token" or "get_add_on_archive" or "cancel_add_on_archive" => 3,
+                "inspect_add_on_script" when parts.Length >= 4 => parts.Length,
+                "select_tokens" when parts.Length >= 2 => parts.Length,
+                _ => 0
+            };
+            if (parts.Length != expected)
+            {
+                Console.Error.WriteLine("Invalid command.");
+                continue;
+            }
+            using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            requestTimeout.CancelAfter(TimeSpan.FromSeconds(30));
+            object? parameters = parts[0] switch
+            {
+                "list_macros" => new { scope = parts[1] },
+                "get_add_on_archive" or "cancel_add_on_archive" => new { @namespace = parts[1], assetKey = parts[2] },
+                "inspect_add_on_script" => new { @namespace = parts[1], assetKey = parts[2],
+                    path = line.Split(' ', 4, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[3] },
+                "select_tokens" => new { mapId = parts[1], tokenIds = parts.Skip(2).ToArray() },
+                _ => parts.Length == 3 ? new { mapId = parts[1], tokenId = parts[2] } :
+                    parts.Length == 2 ? new { mapId = parts[1] } : null
+            };
+            var response = await request(parts[0], parameters, requestTimeout.Token);
+            if (owner is null) Console.WriteLine(response.GetRawText());
+            else WriteOwnerResponse(response);
+        }
     }
 }

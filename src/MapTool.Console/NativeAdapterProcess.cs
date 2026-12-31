@@ -20,12 +20,16 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     private bool shutdownRequestSent;
     private bool shutdownAcknowledged;
     private bool nativeDisconnected;
+    private bool applicationMode;
+    private bool nativeShutdownIncomplete;
+    private bool nativeLateCleanupReported;
     private bool processExitObserved;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> pending = new();
     private readonly SemaphoreSlim writer = new(1);
     private readonly List<Task> cancellationWrites = [];
     private bool disposing;
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Action<JsonElement>? observeNativeEvent;
     private readonly Task reader;
     private readonly Task diagnostics;
     private readonly Channel<JsonElement> events = Channel.CreateUnbounded<JsonElement>(
@@ -48,9 +52,11 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     public NativeAdapterProcess(ProcessStartInfo startInfo, Action<JsonElement>? onEvent = null)
         : this(startInfo, onEvent, null) { }
 
-    internal NativeAdapterProcess(ProcessStartInfo startInfo, Action<JsonElement>? onEvent, NativeLifecycleLog? lifecycleLog)
+    internal NativeAdapterProcess(ProcessStartInfo startInfo, Action<JsonElement>? onEvent, NativeLifecycleLog? lifecycleLog,
+        Action<JsonElement>? observeNativeEvent = null)
     {
         LifecycleLog = lifecycleLog;
+        this.observeNativeEvent = observeNativeEvent;
         startInfo.UseShellExecute = false;
         startInfo.RedirectStandardInput = true;
         startInfo.RedirectStandardOutput = true;
@@ -145,7 +151,32 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
                         nativeDisconnected = transportAlive == false;
                         LogLifecycle("native_disconnected", new { pid = processId, transportAlive });
                     }
-                    events.Writer.TryWrite(message);
+                    if (name.GetString() == "ready" && !ready.Task.IsCompleted)
+                    {
+                        applicationMode = message.TryGetProperty("data", out var readyData) &&
+                            readyData.ValueKind == JsonValueKind.Object &&
+                            readyData.TryGetProperty("mode", out var mode) &&
+                            mode.ValueKind == JsonValueKind.String && mode.GetString() == "application";
+                    }
+                    if (applicationMode && message.TryGetProperty("data", out var shutdownData) &&
+                        shutdownData.ValueKind == JsonValueKind.Object &&
+                        shutdownData.TryGetProperty("reason", out var shutdownReason) &&
+                        shutdownReason.ValueKind == JsonValueKind.String)
+                    {
+                        if (name.GetString() == "shutdown_incomplete" &&
+                            shutdownReason.GetString() == "registration_deadline_expired" && !nativeShutdownIncomplete)
+                        {
+                            nativeShutdownIncomplete = true;
+                            LogLifecycle("java_shutdown_incomplete", new { reason = "registration_deadline_expired" });
+                        }
+                        if (nativeShutdownIncomplete && name.GetString() == "runtime_error" &&
+                            shutdownReason.GetString() == "TimeoutException")
+                            nativeLateCleanupReported = true;
+                    }
+                    // The owner observer only projects and enqueues fixed-size hints. Run it
+                    // before correlating a later reply from the same native stdout stream.
+                    observeNativeEvent?.Invoke(message);
+                    if (observeNativeEvent is null || EventReceived is not null) events.Writer.TryWrite(message);
                     if (name.GetString() == "ready") ready.TrySetResult();
                     continue;
                 }
@@ -324,10 +355,14 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     public Task<JsonElement> ClearSelectionAsync(CancellationToken cancellationToken)
         => RequestAsync("clear_selection", null, cancellationToken);
 
-    public async Task ShutdownAsync(CancellationToken cancellationToken)
+    public Task ShutdownAsync(CancellationToken cancellationToken)
+        => ShutdownAsync(cancellationToken, null);
+
+    private async Task ShutdownAsync(CancellationToken cancellationToken, Action? onAcknowledged)
     {
         var response = await RequestAsync("shutdown", null, cancellationToken);
         shutdownAcknowledged = response.GetProperty("success").GetBoolean();
+        if (shutdownAcknowledged) onAcknowledged?.Invoke();
         LogLifecycle("java_shutdown_acknowledgment", new { pid = processId, success = shutdownAcknowledged });
         if (!shutdownAcknowledged)
             throw new IOException("Adapter rejected shutdown.");
@@ -341,7 +376,7 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     {
         var elapsed = Stopwatch.StartNew();
         bool deadlineReached = false, fallbackInvoked = false, shutdownFailed = false, completed = false;
-        bool childAlreadyExited = false;
+        bool childAlreadyExited = false, supervisorTerminationInitiated = false;
         Task? shutdown = null;
         int? exitCode = null;
         LogLifecycle("adapter_disposal_started", new { pid = processId });
@@ -353,13 +388,21 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
                 childAlreadyExited = process.HasExited;
                 if (!childAlreadyExited)
                 {
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                    using var deadlineLog = timeout.Token.Register(() => LogLifecycle("adapter_disposal_deadline_reached", new { pid = processId, seconds = 10 }));
+                    const int requestBudgetSeconds = 10;
+                    // Allow Java's 15-second registration wait plus the existing 10-second
+                    // supervisor allowance for EDT admission, worker cleanup and process exit.
+                    const int applicationExitBudgetSeconds = 15 + requestBudgetSeconds;
+                    int budgetSeconds = requestBudgetSeconds;
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(requestBudgetSeconds));
                     try
                     {
                         if (ready.Task.IsCompletedSuccessfully && !reader.IsCompleted)
                         {
-                            shutdown = ShutdownAsync(timeout.Token);
+                            shutdown = ShutdownAsync(timeout.Token, applicationMode ? () =>
+                            {
+                                Volatile.Write(ref budgetSeconds, applicationExitBudgetSeconds);
+                                timeout.CancelAfter(TimeSpan.FromSeconds(applicationExitBudgetSeconds));
+                            } : null);
                             await shutdown.WaitAsync(timeout.Token);
                         }
                         process.StandardInput.Close();
@@ -373,10 +416,16 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
                             fallbackInvoked = true;
                             LogLifecycle("java_process_tree_fallback_invoked", new { pid = processId, deadlineReached = timeout.IsCancellationRequested });
                             process.Kill(entireProcessTree: true);
+                            supervisorTerminationInitiated = true;
                         }
                         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
                     }
-                    finally { deadlineReached = timeout.IsCancellationRequested; }
+                    finally
+                    {
+                        deadlineReached = timeout.IsCancellationRequested;
+                        if (deadlineReached) LogLifecycle("adapter_disposal_deadline_reached",
+                            new { pid = processId, seconds = Volatile.Read(ref budgetSeconds) });
+                    }
                 }
                 exitCode = process.ExitCode;
                 processExitObserved = true;
@@ -416,16 +465,18 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
             LogLifecycle("adapter_readers_completed", new { pid = processId, stdout = reader.Status.ToString(), stderr = diagnostics.Status.ToString(), events = eventDelivery.Status.ToString() });
             string outcome = !completed || !reader.IsCompletedSuccessfully || !diagnostics.IsCompletedSuccessfully || !eventDelivery.IsCompletedSuccessfully
                 ? "incomplete_cleanup"
-                : fallbackInvoked ? (deadlineReached ? "timeout_fallback" : "forced_termination")
+                : supervisorTerminationInitiated ? (deadlineReached ? "timeout_fallback" : "forced_termination")
+                : applicationMode && nativeShutdownIncomplete ? "incomplete_cleanup"
                 : !shutdownRequestSent && childAlreadyExited ? "unexpected_child_exit"
                 : shutdownRequestSent && !shutdownAcknowledged ? "shutdown_unacknowledged"
-                : shutdownAcknowledged && !nativeDisconnected ? "native_disconnection_unconfirmed"
+                : shutdownAcknowledged && !applicationMode && !nativeDisconnected ? "native_disconnection_unconfirmed"
                 : shutdownFailed || deadlineReached ? "shutdown_failed"
-                : shutdownAcknowledged && nativeDisconnected && exitCode == 0 ? "graceful_shutdown" : "shutdown_unconfirmed";
+                : shutdownAcknowledged && (applicationMode || nativeDisconnected) && exitCode == 0 ? "graceful_shutdown" : "shutdown_unconfirmed";
             CleanupOutcome = outcome;
             CleanupVerified = completed && exitCode.HasValue && reader.IsCompletedSuccessfully &&
                 diagnostics.IsCompletedSuccessfully && eventDelivery.IsCompletedSuccessfully;
-            LogLifecycle("adapter_cleanup_complete", new { pid = processId, outcome, elapsedMs = elapsed.ElapsedMilliseconds, exitCode, deadlineReached, fallbackInvoked, shutdownRequestSent, shutdownAcknowledged, nativeDisconnected });
+            LogLifecycle("adapter_cleanup_complete", new { pid = processId, outcome, elapsedMs = elapsed.ElapsedMilliseconds, exitCode, deadlineReached, fallbackInvoked, shutdownRequestSent, shutdownAcknowledged, nativeDisconnected,
+                applicationMode, nativeShutdownIncomplete, nativeLateCleanupReported, supervisorTerminationInitiated });
         }
     }
 }

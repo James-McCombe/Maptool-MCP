@@ -47,9 +47,9 @@ public partial class NativeMcpServerTests
     }
 
     private static async Task RunSessionAsync(Func<NativeAdapterProcess> start,
-        Func<McpClient, CancellationToken, Task> test, TimeSpan? readinessTimeout = null)
+        Func<McpClient, CancellationToken, Task> test, TimeSpan? readinessTimeout = null, TimeSpan? sessionTimeout = null)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var deadline = new CancellationTokenSource(sessionTimeout ?? TimeSpan.FromSeconds(30));
         var requests = new Pipe();
         var responses = new Pipe();
         using var input = requests.Reader.AsStream();
@@ -281,7 +281,8 @@ public partial class NativeMcpServerTests
             var tools = await client.ListToolsAsync(cancellationToken: token);
             CollectionAssert.AreEquivalent(new[] { "get_status", "connect_maptool", "disconnect_maptool", "reconnect_maptool", "list_maps", "get_encounter", "list_tokens", "get_token",
                 "list_token_macros", "inspect_token_macro", "get_recent_activity", "get_recent_chat", "get_map_geometry", "get_token_footprint",
-                "get_distance", "find_tokens_in_area", "check_movement_segment", "get_vision_context", "preview_movement_path", "get_reachable_cells" },
+                "get_distance", "find_tokens_in_area", "check_movement_segment", "get_vision_context", "preview_movement_path", "get_reachable_cells" }
+                .Concat(NativeDiscoveryToolNames).ToArray(),
                 tools.Select(tool => tool.Name).ToArray());
             foreach (var tool in tools)
             {
@@ -596,7 +597,7 @@ public partial class NativeMcpServerTests
                 }
                 'list_tokens' {
                   if ($r.parameters.mapId -ceq 'map-fixture') {
-                    $response.result = @(@{id='token-a';name='Same Name';x=15;y=-10;visible=$false;layer='GM';private='fixture-private-diagnostic'}, @{id='token-b';name='Same Name';x=50;y=60;visible=$true;layer='TOKEN'})
+                    $response.result = @(@{id='token-a';name='Same Name';x=15;y=-10;visible=$false;layer='GM';tokenType='PC';private='fixture-private-diagnostic'}, @{id='token-b';name='Same Name';x=50;y=60;visible=$true;layer='TOKEN';tokenType='NPC'}, @{id='token-c';name='Same Name';x=0;y=0;visible=$true;layer='TOKEN';tokenType='fixture-private-diagnostic'}, @{id='token-d';name='Same Name';x=0;y=0;visible=$true;layer='TOKEN';tokenType=$null}, @{id='token-e';name='Same Name';x=0;y=0;visible=$true;layer='TOKEN'})
                   } elseif ($r.parameters.mapId -ceq 'empty-map') {
                     $response.result = @()
                   } else {
@@ -604,11 +605,18 @@ public partial class NativeMcpServerTests
                   }
                 }
                 'get_token_details' {
-                  if ($r.parameters.mapId -cne 'map-fixture' -or ($r.parameters.tokenId -cne 'token-a' -and $r.parameters.tokenId -cne 'wrong-return')) {
+                  if ($r.parameters.mapId -cne 'map-fixture' -or $r.parameters.tokenId -cnotin @('token-a','token-b','token-c','token-d','token-e','wrong-return')) {
                     $response = @{id=$r.id;success=$false;error=@{code='invalid_request';message='fixture-private-diagnostic'}}
                   } else {
                     if ($null -eq $r.parameters.properties -or ($r.parameters.properties.Count -ne 0 -and (($r.parameters.properties -join ',') -cne 'HP,Missing'))) { exit 1 }
                     $response.result = '{"campaignId":"campaign-fixture","mapId":"map-fixture","tokenId":"token-a","name":"Same Name","x":15,"y":-10,"visible":false,"layer":"GM","propertyNames":["HP","Note"],"properties":{},"missingProperties":[],"private":"fixture-private-diagnostic"}' | ConvertFrom-Json
+                    if ($r.parameters.tokenId -cne 'wrong-return') { $response.result.tokenId = $r.parameters.tokenId }
+                    switch -CaseSensitive ($r.parameters.tokenId) {
+                      'token-a' { $response.result | Add-Member -NotePropertyName tokenType -NotePropertyValue 'PC' }
+                      'token-b' { $response.result | Add-Member -NotePropertyName tokenType -NotePropertyValue 'NPC' }
+                      'token-c' { $response.result | Add-Member -NotePropertyName tokenType -NotePropertyValue 'fixture-private-diagnostic' }
+                      'token-d' { $response.result | Add-Member -NotePropertyName tokenType -NotePropertyValue $null }
+                    }
                     if ($r.parameters.properties.Count -gt 0) {
                       $response.result.properties = @{HP='[1+2]';Note='fixture-private-diagnostic'}
                       $response.result.missingProperties = @('Missing')
@@ -648,11 +656,15 @@ public partial class NativeMcpServerTests
             var listing = Success(await client.CallToolAsync("list_tokens", MapArgument("map-fixture"), cancellationToken: token));
             Assert.AreEqual("map-fixture", listing.GetProperty("mapId").GetString());
             var tokens = listing.GetProperty("tokens");
-            Assert.AreEqual(2, tokens.GetArrayLength());
+            Assert.AreEqual(5, tokens.GetArrayLength());
             Assert.AreEqual("token-a", tokens[0].GetProperty("id").GetString());
             Assert.AreEqual("token-b", tokens[1].GetProperty("id").GetString());
             Assert.IsFalse(tokens[0].GetProperty("visible").GetBoolean());
             Assert.AreEqual(-10, tokens[0].GetProperty("y").GetInt32());
+            Assert.AreEqual("PC", tokens[0].GetProperty("tokenType").GetString());
+            Assert.AreEqual("NPC", tokens[1].GetProperty("tokenType").GetString());
+            for (int index = 2; index < tokens.GetArrayLength(); index++)
+                Assert.AreEqual(JsonValueKind.Null, tokens[index].GetProperty("tokenType").ValueKind);
             var empty = Success(await client.CallToolAsync("list_tokens", MapArgument("empty-map"), cancellationToken: token));
             Assert.AreEqual(0, empty.GetProperty("tokens").GetArrayLength());
             Error(await client.CallToolAsync("list_tokens", MapArgument("missing-map"), cancellationToken: token));
@@ -661,6 +673,14 @@ public partial class NativeMcpServerTests
             Assert.AreEqual("token-a", brief.GetProperty("tokenId").GetString());
             Assert.AreEqual(0, brief.GetProperty("properties").EnumerateObject().Count());
             Assert.AreEqual(2, brief.GetProperty("propertyNames").GetArrayLength());
+            Assert.AreEqual("PC", brief.GetProperty("tokenType").GetString());
+            var npc = Success(await client.CallToolAsync("get_token", TokenArguments(tokenId: "token-b"), cancellationToken: token));
+            Assert.AreEqual("NPC", npc.GetProperty("tokenType").GetString());
+            foreach (string unknownId in new[] { "token-c", "token-d", "token-e" })
+            {
+                var unknown = Success(await client.CallToolAsync("get_token", TokenArguments(tokenId: unknownId), cancellationToken: token));
+                Assert.AreEqual(JsonValueKind.Null, unknown.GetProperty("tokenType").ValueKind);
+            }
 
             var requested = TokenArguments();
             requested["properties"] = new[] { "HP", "Missing" };
@@ -702,7 +722,8 @@ public partial class NativeMcpServerTests
             Error(await client.CallToolAsync("inspect_token_macro", stale, cancellationToken: token));
         });
         CollectionAssert.AreEqual(new[] { "get_observer_status", "list_tokens", "list_tokens", "list_tokens",
-            "get_token_details", "get_token_details", "get_token_details", "get_token_details", "list_token_macros",
+            "get_token_details", "get_token_details", "get_token_details", "get_token_details", "get_token_details",
+            "get_token_details", "get_token_details", "get_token_details", "list_token_macros",
             "inspect_token_macro", "inspect_token_macro", "inspect_token_macro", "inspect_token_macro", "shutdown" }, operations.ToArray());
     }
 

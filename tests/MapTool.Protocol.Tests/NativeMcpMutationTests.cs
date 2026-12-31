@@ -173,7 +173,7 @@ public partial class NativeMcpServerTests
         }, async (client, token) =>
         {
             var tools = await client.ListToolsAsync(cancellationToken: token);
-            Assert.HasCount(22, tools);
+            Assert.HasCount(22 + NativeDiscoveryToolNames.Length, tools);
             var advance = tools.Single(tool => tool.Name == "advance_initiative");
             var move = tools.Single(tool => tool.Name == "move_token");
             foreach (var tool in new[] { advance, move })

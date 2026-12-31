@@ -47,6 +47,8 @@ public static partial class NativeMcpServer
 
             Replace placeholders with native IDs from list_maps and list_tokens.
 
+            Both list_tokens and get_token report native tokenType: PC, NPC or null if unknown. Use the native value; names and stored properties do not establish classification.
+
             get_encounter ({"mapId":"MAP"}) returns initiative including current (zero-based, -1 means none) and activityCursor.
 
             get_token ({"mapId":"MAP","tokenId":"TOKEN"}) lists propertyNames. Request only needed stored strings, for example get_token ({"mapId":"MAP","tokenId":"TOKEN","properties":["Example"]}). Check missingProperties. Expressions remain inert.

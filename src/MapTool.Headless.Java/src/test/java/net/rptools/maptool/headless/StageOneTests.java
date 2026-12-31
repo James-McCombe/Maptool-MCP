@@ -398,6 +398,7 @@ public final class StageOneTests {
             zone.setBackgroundPaint(new DrawableColorPaint(0));
             var target = new Token();
             target.setName("Duplicate label");
+            target.setType(Token.Type.PC);
             target.setPropertyType("Fixture");
             target.setX(100);
             target.setY(200);
@@ -416,6 +417,7 @@ public final class StageOneTests {
             zone.putToken(target);
             var sibling = new Token();
             sibling.setName("Duplicate label");
+            sibling.setType(Token.Type.NPC);
             sibling.setProperty("HP", "999");
             sibling.getMacroPropertiesMap(false).put(9, MacroButtonProperties.fromDto(button));
             zone.putToken(sibling);
@@ -435,7 +437,19 @@ public final class StageOneTests {
             var gson = new Gson();
             var tokens = gson.toJsonTree(NativeAdapter.execute(client, "list_tokens", mapQuery)).getAsJsonArray();
             check(tokens.size() == 2 && !tokens.toString().contains("secret property"), "focused map tokens");
+            var types = new java.util.HashMap<String, String>();
+            for (var value : tokens) {
+                var summary = value.getAsJsonObject();
+                types.put(summary.get("id").getAsString(), summary.get("tokenType").getAsString());
+            }
+            check("PC".equals(types.get(target.getId().toString())) && "NPC".equals(types.get(sibling.getId().toString())),
+                    "native token type in summaries independent of duplicate names and layers");
             var details = gson.toJsonTree(NativeAdapter.execute(client, "get_token_details", query)).getAsJsonObject();
+            check(details.get("tokenType").getAsString().equals("PC"), "PC detail classification");
+            var siblingQuery = mapQuery.deepCopy();
+            siblingQuery.addProperty("tokenId", sibling.getId().toString());
+            check(gson.toJsonTree(NativeAdapter.execute(client, "get_token_details", siblingQuery)).getAsJsonObject()
+                    .get("tokenType").getAsString().equals("NPC"), "NPC detail classification");
             check(details.get("campaignId").getAsString().equals(campaign.getId().toString())
                     && details.get("mapId").getAsString().equals(zone.getId().toString())
                     && details.get("tokenId").getAsString().equals(target.getId().toString()), "exact token identity");
@@ -533,6 +547,35 @@ public final class StageOneTests {
             client.getPlayer().setRole(net.rptools.maptool.model.player.Player.Role.GM);
             check(baseline.equals(campaign.toDto()) && baselineSelection.equals(NativeAdapter.selection.state())
                     && target.getProperty("marker") == null, "campaign, selection and execution preserved");
+            // Inject malformed/missing native state only into the detached fixture. The normal
+            // Token.getType() getter can normalize unsupported values to NPC, so prove both
+            // projections report null and never change the original field.
+            try {
+                var field = Token.class.getDeclaredField("tokenType");
+                field.setAccessible(true);
+                Object original = field.get(target);
+                var observerSerializer = NativeAdapter.class.getDeclaredField("observerGson");
+                observerSerializer.setAccessible(true);
+                Gson wire = (Gson) observerSerializer.get(null);
+                try {
+                    for (String unknown : new String[] {null, "", "unsupported-native-type"}) {
+                        field.set(target, unknown);
+                        var unknownListing = JsonParser.parseString(wire.toJson(NativeAdapter.execute(client, "list_tokens", mapQuery))).getAsJsonArray();
+                        var unknownSummary = java.util.stream.StreamSupport.stream(unknownListing.spliterator(), false)
+                                .map(JsonElement::getAsJsonObject)
+                                .filter(value -> value.get("id").getAsString().equals(target.getId().toString())).findFirst().orElseThrow();
+                        check(unknownSummary.get("tokenType").isJsonNull(), "unknown summary classification serializes explicitly");
+                        var unknownDetails = JsonParser.parseString(wire.toJson(NativeAdapter.execute(client, "get_token_details", query))).getAsJsonObject();
+                        check(unknownDetails.get("tokenType").isJsonNull(), "unknown detail classification serializes explicitly");
+                        check(java.util.Objects.equals(field.get(target), unknown), "unknown native value not normalized by read");
+                    }
+                } finally {
+                    field.set(target, original);
+                }
+            } catch (ReflectiveOperationException error) {
+                throw new AssertionError(error);
+            }
+            check(baseline.equals(campaign.toDto()), "token type fixture restored without side effects");
             // The adapter's public IPC additionally enforces a live transport. Direct
             // execute() above allows deterministic validation on this disconnected fixture.
             try {

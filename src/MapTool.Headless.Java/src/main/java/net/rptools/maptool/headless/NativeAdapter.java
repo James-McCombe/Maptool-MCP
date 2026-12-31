@@ -279,6 +279,30 @@ public final class NativeAdapter {
         return zone;
     }
 
+    private static String tokenType(Token token) {
+        // MapTool 1.18.9's getType() writes NPC back for an unsupported stored value.
+        // Read the pinned native field without triggering that normalization or serializing
+        // unrelated token data. An unavailable or unrecognized value stays unknown.
+        try {
+            var field = Token.class.getDeclaredField("tokenType");
+            if (!field.trySetAccessible()) return null;
+            var raw = field.get(token);
+            if (Token.Type.PC.name().equals(raw)) return Token.Type.PC.name();
+            if (Token.Type.NPC.name().equals(raw)) return Token.Type.NPC.name();
+        } catch (ReflectiveOperationException | SecurityException ignored) {
+            // The classification is optional metadata if the pinned field is inaccessible.
+        }
+        return null;
+    }
+
+    private static Map<String, Object> tokenSummary(Token token) {
+        var result = new LinkedHashMap<String, Object>(Map.of("name", token.getName(),
+                "x", token.getX(), "y", token.getY(), "visible", token.isVisible(),
+                "layer", token.getLayer().name()));
+        result.put("tokenType", tokenType(token));
+        return result;
+    }
+
     private static Map<String, Object> tokenDetails(Token token, JsonObject parameters) {
         var requested = new LinkedHashSet<String>();
         if (parameters.has("properties")) {
@@ -300,10 +324,11 @@ public final class NativeAdapter {
             if (names.contains(name)) properties.put(name, Objects.toString(token.getProperty(name), ""));
             else missing.add(name);
         }
-        return Map.of("name", token.getName(), "x", token.getX(), "y", token.getY(),
-                "visible", token.isVisible(), "layer", token.getLayer().name(),
-                "propertyNames", names.stream().sorted().toList(),
-                "properties", properties, "missingProperties", missing);
+        var result = tokenSummary(token);
+        result.put("propertyNames", names.stream().sorted().toList());
+        result.put("properties", properties);
+        result.put("missingProperties", missing);
+        return result;
     }
 
     static Object execute(MapToolClient client, String operation, JsonObject parameters) {
@@ -390,9 +415,11 @@ public final class NativeAdapter {
             case "list_tokens" -> {
                 if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
                 var zone = queryMap(client.getCampaign(), parameters);
-                yield zone.getAllTokens().stream().map(t -> Map.of("id", t.getId().toString(),
-                        "name", t.getName(), "x", t.getX(), "y", t.getY(),
-                        "visible", t.isVisible(), "layer", t.getLayer().name())).toList();
+                yield zone.getAllTokens().stream().map(t -> {
+                    var result = tokenSummary(t);
+                    result.put("id", t.getId().toString());
+                    return result;
+                }).toList();
             }
             case "get_token_details", "list_token_macros", "inspect_token_macro", "get_token_footprint" -> {
                 if (!client.getPlayer().isGM()) throw new IllegalStateException("GM session required");
@@ -471,7 +498,8 @@ public final class NativeAdapter {
             Object result = execute(client, operation, parameters);
             var response = Map.of("id", id, "success", true, "result", result);
             if (Set.of("get_observer_status", "get_map_geometry", "get_token_footprint",
-                    "get_distance", "find_tokens_in_area", "check_movement_segment", "get_vision_context").contains(operation))
+                    "get_distance", "find_tokens_in_area", "check_movement_segment", "get_vision_context",
+                    "list_tokens", "get_token_details").contains(operation))
                 sendObserverStatus(response);
             else send(response);
             if (operation.equals("shutdown")) {

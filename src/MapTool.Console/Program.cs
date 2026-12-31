@@ -436,6 +436,8 @@ static void PrintUsage() => Console.Error.WriteLine(
     "Usage: dotnet run --project src/MapTool.Console -- --host <host> --port <port> --username <name>\n" +
     "Native runtime is the default; use --legacy-protocol as the first argument for previous standalone C# commands.\n" +
     "Use --mcp as the first argument for the MCP stdio server (read-only by default).\n" +
+    "Use -console <local-pipe-name> or -status <local-pipe-name> for an existing application owner.\n" +
+    "Use --mcp --runtime-owner <local-pipe-name> [--runtime-events] to attach to a running Windows application owner.\n" +
     "For an approved vanilla single-writer map, use --mcp --host 127.0.0.1 --port <port> --username <name> --vanilla-single-writer <CAMPAIGNID>/<MAPID>. Both IDs are uppercase 32-character hex. Individual mutation approval requires an interactive Windows dialog.\n" +
     "Native mode requires MAPTOOL_GM_PASSWORD and a built Java adapter. Legacy mode supports masked password input, snapshots, --auth-only, --watch, and confirmed mutations.");
 

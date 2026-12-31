@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/MapTool.Console/NativeAdapterProcess.cs" Link="NativeAdapterProcess.cs" />
+    <Compile Include="../../src/MapTool.Console/NativeLifecycleLog.cs" Link="NativeLifecycleLog.cs" />
+  </ItemGroup>
+</Project>

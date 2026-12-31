@@ -33,7 +33,10 @@ public partial class NativeMcpServerTests
                 Assert.IsTrue(tool.ProtocolTool.Annotations?.DestructiveHint == false);
                 Assert.AreEqual(lifecycle, tool.ProtocolTool.Annotations?.OpenWorldHint);
             }
-            Assert.IsTrue(tools.Sum(tool => tool.ProtocolTool.Description?.Length ?? 0) < 3600);
+            var staticGuideTools = tools.Where(tool => !NativeDiscoveryToolNames.Contains(tool.Name)).ToArray();
+            var nativeDiscoveryTools = tools.Where(tool => NativeDiscoveryToolNames.Contains(tool.Name)).ToArray();
+            Assert.IsTrue(staticGuideTools.Sum(tool => tool.ProtocolTool.Description?.Length ?? 0) < 3600);
+            Assert.IsTrue(nativeDiscoveryTools.Sum(tool => tool.ProtocolTool.Description?.Length ?? 0) < 500);
 
             var resources = await client.ListResourcesAsync(cancellationToken: token);
             CollectionAssert.AreEquivalent(new[] { "maptool://guide/session", "maptool://guide/spatial",
@@ -64,7 +67,8 @@ public partial class NativeMcpServerTests
                     examples.Add((toolName, args));
                 }
             }
-            CollectionAssert.AreEquivalent(tools.Select(tool => tool.Name).ToArray(),
+            // Native discovery has its own repository guide and focused discovery tests.
+            CollectionAssert.AreEquivalent(staticGuideTools.Select(tool => tool.Name).ToArray(),
                 examples.Select(example => example.Tool).Distinct(StringComparer.Ordinal).ToArray());
 
             foreach (string uri in new[] { "maptool://guide/missing", "maptool://guide/session?extra=1",
