@@ -7,6 +7,8 @@ security or architectural uncertainty require it.
 
 ## Mandatory project invariants
 
+- Apply the [shared startup MVP gate](docs/DEVELOPMENT.md#shared-startup-mvp) before proposing or implementing Headless startup or integration work. Challenge misaligned proposals and record deliberate owner-approved scope changes.
+
 - Keep MapTool MCP independently useful with vanilla MapTool and any game
   system. Keep protocol implementation, console, MCP integration, rules and AI
   orchestration separate. Do not add game-specific behavior to the generic
@@ -30,17 +32,19 @@ security or architectural uncertainty require it.
   discoverable MCP tools and keep procedural skills separate.
 - Prefer deterministic code for established mechanics and calculations; use AI
   reasoning for judgement, tactics, narrative and interpretation.
-- An explicit owner assignment authorizes the work within its stated scope.
-  Complete that work independently; interpret restrictions according to the
-  operations they prohibit, since a restriction on one operation does not
-  prohibit unrelated authorized work. Make routine implementation and
-  documentation decisions without repeated approval requests. Preserve
+- Default to one primary Codex agent on one clearly scoped, owner-assigned
+  increment. Make routine decisions within that scope, validate the change,
+  and report the result so the owner can select the next increment. Preserve
   unrelated owner changes. See `docs/DEVELOPMENT.md` for execution guidance.
 - Implement only approved scope. Work incrementally, preserve established
-  architecture and naming, prefer targeted changes, and avoid speculative
-  infrastructure. Raise significant uncertainty, risks and scope changes.
+  architecture, naming and implementation decisions unless the owner authorizes
+  a change. Prefer small, targeted changes that can be tested independently.
+  Avoid speculative refactoring, unrelated cleanup and unnecessary abstractions.
+  Separate investigation from implementation when the cause or fix is uncertain.
+  Raise significant uncertainty, risks and scope changes.
   Owner approval is required for significant architectural decisions, scope
-  changes and milestone acceptance. Stop at requested owner-review boundaries.
+  changes and milestone acceptance. Stop after the assigned increment for owner
+  review.
   Backlog entries do not authorize implementation. Do not modify `BACKLOG.md`
   without explicit owner authorization.
 - Preserve human authority over campaign mutations. Command execution
@@ -107,9 +111,9 @@ security or architectural uncertainty require it.
 - **This file (`AGENTS.md`)**: repository invariants, owner boundaries and
   loading map.
 - **`docs/DEVELOPMENT.md`**: consult when planning work, reuse assessment,
-  orchestration, delegation, review or handoff. At milestone start, retrieve
-  the active milestone and relevant forward-compatibility requirements from
-  `BACKLOG.md`.
+  delegation, review or handoff. At the start of an assigned increment, retrieve
+  the relevant backlog item and applicable forward-compatibility requirements
+  from `BACKLOG.md`.
 
 ### Load for the task
 
@@ -177,7 +181,7 @@ security or architectural uncertainty require it.
   recovery. Keep integration testing isolated from personal instances and
   campaigns. Bound agent watch runs, use a distinct test username, and verify
   process exit and TCP disconnection before reporting cleanup.
-- Report concise command output and exact build/test results. At owner review,
-  summarize behavior, changed files, validation, documentation/review
-  findings, live status, limitations, assumptions, remaining work, Git status
-  and any commit identifiers.
+- At owner review, report changes, validation performed and exact results,
+  remaining risks or blockers, and the recommended next increment. Include
+  review findings, live status and artifact or revision identity when they
+  affect acceptance.

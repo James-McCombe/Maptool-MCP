@@ -110,12 +110,59 @@ The MCP startup deadline allows another 60 seconds for setup.
    and ordered participants. `entries[current]` identifies the current turn
    when `current` is nonnegative. A value of `-1` means no active turn.
 
+### Attach MCP to an existing application owner
+
+On Windows, launch [MapTool.RuntimeOwner](src/MapTool.RuntimeOwner/README.md)
+independently and wait for its `owner_ready` event. Start the MCP stdio
+host with `--mcp --runtime-owner <local-pipe-name>` using the same Windows
+account and elevation as the owner. For example:
+
+```powershell
+dotnet run --project src/MapTool.Console -- --mcp --runtime-owner maptool-local-runtime
+```
+
+The standard connected launcher still uses `--mcp` and its existing target
+options. Owner attachment uses a separate, explicit mode. Use
+`get_status` to verify `ApplicationReady`, the Java PID and the controller
+session ID. To detach, close the MCP session. Start a new MCP host with
+the same pipe name to reconnect to the in-memory campaign. Only the
+runtime owner controls application shutdown.
+
+See the [owner-mode tool contract](docs/PROTOCOL.md#runtime-owner-mcp-stdio-attachment).
+
+### Attach the interactive console
+
+Wait for the Windows [runtime owner](src/MapTool.RuntimeOwner/README.md)
+and detach any active MCP controller. Run the existing console with
+`-console <local-pipe-name>`. It prints the controller session, Java PID,
+application status and current campaign. Use `-status <local-pipe-name>`
+for a one-shot query and detach. These commands use the same owner pipe
+as MCP and require the same Windows account and elevation.
+
+To pop up a dedicated console, launch the same `-console` command in a
+new Windows terminal window. Use `-hide-console` inside that console to
+detach and close the dedicated window, or close the window through its
+host. If you opened it inside an existing terminal tab, detach returns
+to that tab. Leaving the console closed allows MCP to attach again.
+The owner remains in control of application startup and shutdown.
+
+With a concurrent runtime owner, add `--runtime-events` to the MCP or
+interactive console invocation to receive redacted runtime hints. Use
+`runtime_snapshot` to read current state after a delivery gap. See the
+[owner notification usage](src/MapTool.RuntimeOwner/README.md#opt-in-runtime-notifications).
+
+Pass `--monitor-log <mcp-lifecycle.jsonl>` with `-console` to display
+recent MCP commands for that Java PID, and use `show_activity` to refresh
+the fixed metadata. See the [sequential controller contract](docs/PROTOCOL.md#runtime-owner-console-attachment).
+
 ## Creature inspection (MVP 1B)
 
 To inspect the current participant, take `mapId` and the active entry's
 `tokenId` from `get_encounter`. For a creature outside initiative, call
 `list_tokens` with the map ID and use a token's `id` as `tokenId`. The GM
 view includes hidden tokens. Names can repeat.
+Both token summaries and detailed inspection include native `tokenType`
+(`PC`, `NPC` or null when unavailable). Use this field for native classification.
 
 | Tool | Arguments and result |
 | --- | --- |

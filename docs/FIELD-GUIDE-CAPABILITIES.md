@@ -9,6 +9,15 @@ under the explicitly authorized and scoped vanilla mutation mode. Discovery
 available without starting Java. Use the live tool schemas for exact argument
 validation and the referenced protocol sections for detailed contracts.
 
+## Future consumer discovery
+
+Extend tool and guide discovery to cover event categories, subscription and
+delivery options, and campaign and framework resources as they become available.
+Start with summaries, then retrieve relevant tool and event schemas, resource
+details and optional role guidance on demand. See the
+[future subscription design](ARCHITECTURE.md#future-event-subscriptions-and-independent-consumers)
+and [role examples](SKILL-BIBLE.md#future-role-based-workflows).
+
 ## Common rules for all capabilities
 
 - **Read** means no campaign mutation. A first valid campaign-data request can
@@ -63,8 +72,8 @@ See [observer usage](../README.md#read-only-mcp-observer-mvp-1a) and
 
 | Tool | Purpose and inputs | Output and limitations | Side effects and authority | Related |
 | --- | --- | --- | --- | --- |
-| `list_tokens` | Discover tokens and select native IDs on one map, `mapId`. | Token summaries including ID, name, position, layer and visibility. Includes hidden tokens; names can repeat. | Read. | `get_token`, `find_tokens_in_area` |
-| `get_token` | Inspect one token and only needed stored values, `mapId`, `tokenId`, optional `properties` (up to 32 exact distinct names). | Metadata, position, property names, requested raw stored strings and `missingProperties`. Expressions are inert. No rules interpretation or inclusion of every stored value by default. | Read. | `list_tokens`, `get_recent_activity`, `get_token_footprint` |
+| `list_tokens` | Discover tokens and select native IDs on one map, `mapId`. | Token summaries including ID, name, position, layer, visibility and native `tokenType` (`PC`, `NPC` or null if unavailable). Includes hidden tokens; names can repeat. | Read. | `get_token`, `find_tokens_in_area` |
+| `get_token` | Inspect one token and only needed stored values, `mapId`, `tokenId`, optional `properties` (up to 32 exact distinct names). | Metadata including native `tokenType`, position, property names, requested raw stored strings and `missingProperties`. Expressions are inert. No rules interpretation or inclusion of every stored value by default. | Read. | `list_tokens`, `get_recent_activity`, `get_token_footprint` |
 | `get_token_footprint` | Determine the token's actual bounds or occupied cells, `mapId`, `tokenId`. | Native position, snap flags, footprint bounds and occupied-cell status/count/truncation, with up to 256 cells. Gridless, unsnapped and unsupported geometry may lack occupancy. | Read. | `get_map_geometry`, `get_distance`, `check_movement_segment` |
 
 See [token inspection](../README.md#creature-inspection-mvp-1b) and

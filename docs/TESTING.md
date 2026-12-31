@@ -76,22 +76,25 @@ for broader validation.
 
 ## Model allocation
 
-- **GPT-6 Luna — Light** handles routine compilation, test execution,
-  regression runs and accurate result reporting. Delegate independent deterministic
-  testing when parallel execution provides meaningful benefit, following
-  [DEVELOPMENT.md](DEVELOPMENT.md#parallel-testing-and-regression-delegation).
-- **GPT-6.2 Sol — Medium** coordinates validation as primary orchestrator and
-  investigates meaningful failures when evidence needs reasoning beyond
-  deterministic diagnostics.
-- **GPT-6 Astra — Medium** independently reviews difficult cross-system,
-  security or architectural failures when an independent perspective adds
-  value.
-- **GPT-6.3 Astra — High** is reserved for exceptionally difficult reasoning
-  that warrants it.
+The primary agent directly performs routine builds, tests, evidence checks
+and reporting. Delegate only when there is a clear benefit, such as independent
+review of a high-risk change. See the [development guidance](DEVELOPMENT.md#delegation).
 
-Escalate based on uncertainty, complexity and consequences of error, not test
-duration or task length. Luna should report failures accurately and preserve
-evidence; it should not automatically launch repeated troubleshooting.
+- **GPT-6.2 Sol — Light** handles routine compilation, focused validation and
+  straightforward implementation.
+- **GPT-6.2 Sol — Medium** is the default for substantive implementation,
+  debugging, investigations and validation across components.
+- **GPT-6 Luna — Light** handles explicitly scoped mechanical checks, simple
+  documentation and tasks requiring minimal reasoning.
+- **GPT-6 Astra — Medium** handles exceptional complexity, architectural
+  investigations and independent high-risk reviews.
+
+Choose based on expected total completion cost, including retries, context,
+supervision overhead and owner time. Do not select Luna solely for lower
+individual request cost. Prefer Sol when it is more likely to complete the
+assigned increment reliably. Prefer isolating a failing case or narrowing the
+increment before escalating capability. Preserve evidence and follow the
+failure handling guidance below.
 
 ## Failure handling
 

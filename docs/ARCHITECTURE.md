@@ -201,6 +201,56 @@ movement legality, player visibility or optimal tactical choice. See the
 
 ### Event awareness and information delivery
 
+#### Future event subscriptions and independent consumers
+
+MapTool MCP should be a persistent, framework-agnostic integration platform.
+It provides communication, access to authoritative MapTool state, tools and
+event distribution. Independent consumers discover capabilities and choose
+their workflows. Keep AI reasoning, orchestration, scheduling and inference
+management outside the core wherever practical.
+
+Consumers should be able to connect without subscribing, discover event
+categories and schemas, subscribe or unsubscribe by category, and change
+delivery preferences during a session. Pull consumers can retrieve queued
+events periodically or on demand. Push consumers can receive notifications
+where the client and transport support them. Keep notifications compact and
+use existing tools to retrieve authoritative detail within consumer permissions.
+
+Connectivity, subscription state and processing availability are separate.
+A connected consumer may be busy, idle or waiting. Push delivery must not
+require interrupting active inference. Event delivery frequency, inference
+frequency and model residency are independent. A lightweight client can stay
+connected and retain event awareness while its model is inactive or unloaded.
+Consumers choose polling intervals and inference schedules. They may poll
+infrequently when idle, poll more often in exploration or combat, switch
+between push and pull, suspend inference or process queued events when there
+is meaningful work.
+
+An optional external orchestrator may send authorized wakeup or task-available
+messages to specialized consumers. Keep coordination messages separate from
+authoritative MapTool events, with attributable origin metadata and controls
+on who may send and receive them. The MCP may route messages. Workflow and
+inference decisions stay external.
+
+Open design decisions include:
+
+- Queue ownership, ordering, limits and overflow.
+- Acknowledgements and delivery guarantees.
+- Consumer identity and authorization.
+- Disconnection, reconnection and event replay.
+- Backpressure and handling busy consumers.
+- Coordination message routing.
+- Transport support for push and pull.
+- Subscription lifetime and persistence.
+
+The shared consumer transport investigation should assess future compatibility
+with these requirements within its initial implementation scope. Protocols,
+queue implementations, public API names and scheduling mechanisms remain open.
+See the [capability index](FIELD-GUIDE-CAPABILITIES.md#future-consumer-discovery)
+and [workflow guidance](SKILL-BIBLE.md#future-role-based-workflows).
+
+#### Delivery and shared session boundaries
+
 The delivery principle is **push awareness, pull detail**. Keep native state
 maintenance independent of how or when consumers receive information. Future
 delivery interfaces should allow consumers to receive targeted, compact event
@@ -343,6 +393,85 @@ verified archive preparation and synthetic controlled initialization are
 implemented through Increment 5. Ordinary native operation remains passive.
 Additional API migration, real framework initialization and general callback
 completion require separate approval. See [current runtime disposition](HEADLESS-RUNTIME-INVESTIGATION.md#current-disposition).
+
+#### Application-mode child shutdown
+
+`NativeAdapterProcess` owns the Java process and its redirected stdin,
+stdout and stderr. Disposal sends shutdown when the adapter is ready
+and waits for actual process exit and reader completion. The response
+acknowledges receipt of the request. For connected mode the existing
+10-second disposal budget and native disconnection check apply.
+
+If the ready event identifies application mode, the successful
+acknowledgement starts a 25-second exit budget. This gives Java's
+15-second registration wait the existing 10-second supervisor allowance
+for EDT scheduling, cleanup and exit. An acknowledgement may arrive
+before the EDT can admit shutdown. If the EDT stays blocked, Java may
+emit no deadline diagnostic. The exit budget still bounds the
+supervisor's wait before it attempts whole-process termination.
+
+The lifecycle log records the fixed Java deadline reason, the child exit
+code and whether the supervisor initiated process-tree termination.
+It also records whether Java reported the timeout after late cleanup.
+Application mode requires exit code 0 for a graceful shutdown and has
+no multiplayer disconnect event. The supervisor's reader and process
+verification establishes that the child was reaped and its streams
+closed. The outcome and termination metadata describe native cleanup
+separately. The supervisor writes selected lifecycle metadata to its
+local JSON-lines log and forwards it to stderr. Raw child stderr is
+drained without copying arbitrary native messages into the log.
+
+The installed MCP launcher still starts connected mode. The application-mode
+integration test uses the same supervisor class and the packaged Java
+adapter without building the console. Closing the MCP transport can
+trigger disposal through a surviving host. Losing the process that owns
+the last writer to Java stdin produces EOF, which starts Java cleanup.
+A console detaching while that pipe remains owned does not produce EOF.
+A future independent runtime needs a durable owner of the Java process
+and a separate attachable control channel for individual controllers.
+
+#### Independent local application owner
+
+[MapTool.RuntimeOwner](../src/MapTool.RuntimeOwner/README.md) is a separate
+Windows user-session process that owns an application-mode Java child.
+The owner retains the Java stdin, stdout and stderr handles for the entire
+application lifetime. A protected same-user named pipe supplies one active
+controller session at a time by default. Controller disconnect revokes only that
+session. An already dispatched operation retains native ownership and
+its previous reply route is discarded. A subsequent controller uses a
+fresh session ID and the same Java process. The controller pipe cannot
+issue application shutdown. The owner requests shutdown on its private
+Java channel and reuses the existing drain and process-exit supervision.
+
+Desktop MapTool also separates application exit from remote connection
+loss. Its application frame owns the lifecycle. Headless uses a separate
+process owner to preserve that distinction across local controllers.
+The production MCP stdio host can attach with `--mcp --runtime-owner`.
+It uses its existing tool registration, validation and result projection
+with a serial named-pipe request transport. MCP transport EOF or process
+exit closes the controller session. The owner keeps Java's private
+stdin and handles, and drops any reply for the retired session.
+The installed connected-mode launchers continue to own their own Java
+children. The interactive console can instead attach with `-console`
+and uses the same owner-pipe transport as MCP. Hiding, closing or
+leaving an attached console releases only its controller session. The
+independent owner and Java can run while no console is open. A subsequent
+console or MCP connection gets a fresh session ID. This remains the default sequential handoff. The owner can opt into
+two independent controller sessions using `--concurrent`. Both instances
+are reserved before readiness. Each owns its handle and reply route, and
+the owner binds observe or operate permission at attachment. There is
+one owner-wide command slot with immediate busy responses. Detaching
+revokes only that route and does not free native work that has already
+been dispatched. Owner shutdown closes admission to both routes before
+starting the existing native drain.
+
+A controller can opt into redacted runtime hints with its own bounded
+buffer. RuntimeOwner observes native application campaign events and
+confirmed library operations, then sends hints over the attached pipe.
+MCP and the console relay them independently of private responses.
+After a sequence gap, a controller can read a fresh snapshot through
+the same native slot. See the [notification contract](PROTOCOL.md#runtime-notifications)
+and [concurrent controller design](CONCURRENT-CONTROLLER-DESIGN.md).
 
 ### Offline native mutation safety foundation (MVP 2B)
 

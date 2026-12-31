@@ -223,6 +223,8 @@ authorization or change to milestone priorities.
   state and provide explicit gap, reconnection and recovery behavior. The
   current trusted-GM stdio observer provides cursor polling, with future push
   delivery, consumer subscriptions and player-level filtering still deferred.
+  See the [future subscription and consumer design](docs/ARCHITECTURE.md#future-event-subscriptions-and-independent-consumers)
+  for delivery choices and open queue and replay decisions.
 - Keep Robo-GM orchestration and agents, game-system rules providers and
   campaign memory independently accessible as separate future projects. See
   [MCP integration](docs/ROADMAP.md#mcp-integration) and
@@ -414,7 +416,30 @@ The persistent bidirectional session and distinction between movement previews a
 
 ## Deferred development candidates
 
-The following developer workflow and integration testing work remains deferred, with no authorization implied.
+The following work remains deferred, with no authorization implied.
+
+### Deferred candidate — Standalone MapTool MCP desktop launcher
+
+- [ ] Explore a Windows desktop application and shortcut that let end users
+  launch and operate MapTool MCP without Codex, PowerShell, or manual
+  environment variable configuration. Provide basic MapTool connection
+  settings and reuse [MCP-managed credential acquisition](#secure-multi-agent-access-and-credential-isolation).
+- [ ] Provide connect, disconnect, reconnect, and graceful shutdown controls,
+  an option to minimize to the Windows system tray, and current connection,
+  synchronization, and listener status.
+- [ ] Show a bounded, timestamped log of recent operational events, including
+  host startup, connection attempts and successes, disconnects, reconnect
+  requests, authentication outcomes, listener connections, and shutdown.
+  Consume existing [structured lifecycle events](docs/CODEX-MCP-SETUP.md#durable-lifecycle-evidence)
+  and show only safe event summaries that exclude credentials and sensitive
+  payloads. Keep the launcher log separate from the deferred comprehensive
+  MCP Activity Monitor. Both can use the same underlying activity infrastructure.
+- [ ] Preserve the existing headless and Codex launch workflows. Investigate
+  [shared consumer transport and access control](#secure-multi-agent-access-and-credential-isolation)
+  when the launcher needs to serve multiple consumers. Consider installer and
+  upgrade support as follow-up work.
+
+UI framework and dependency decisions are deferred.
 
 ### Deferred candidate — Token Macro Discovery and Execution
 

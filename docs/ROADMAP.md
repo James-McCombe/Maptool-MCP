@@ -53,6 +53,14 @@ orchestrator, a combat agent, an NPC agent or another application. The MCP
 owns centralized authorization and synchronized state. Consumers own
 judgement and decisions about when to call capabilities.
 
+## Headless integration priority
+
+The current shared startup milestone is HM-02.4. Headless owns
+native personal-session startup, GM and roster settlement and final
+readiness. MCP integration supports that milestone where a demonstrated
+dependency requires it. Additional controller and monitoring capabilities
+are deferred for the startup MVP. See the [shared MVP gate](DEVELOPMENT.md#shared-startup-mvp).
+
 ## Current Stage: Reliable MapTool MCP API
 
 The current lifecycle implementation has passed focused automated validation.
@@ -112,6 +120,10 @@ or overlay expansion retains the separate upstream compatibility assessment
 prerequisite. Existing fixtures do not establish real-framework readiness.
 
 ## Following Step: Event-Driven Capabilities
+
+The [event subscription and consumer design](ARCHITECTURE.md#future-event-subscriptions-and-independent-consumers)
+guides future delivery and external coordination. Evaluate compatibility in the
+shared consumer transport investigation without expanding its initial implementation scope.
 
 Explore native event subscription, deterministic filtering and coalescing,
 compact notifications, event-listener consumers, multiple independent

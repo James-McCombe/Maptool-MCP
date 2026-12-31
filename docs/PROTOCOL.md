@@ -6,6 +6,8 @@ Established behaviour and limitations for MapTool 1.18.9. See [supported version
 
 - [Authentication and session modes](#authentication-and-session-modes)
 - [Framing and message limits](#framing-and-message-limits)
+- [Runtime owner MCP stdio attachment](#runtime-owner-mcp-stdio-attachment)
+- [Runtime owner console attachment](#runtime-owner-console-attachment)
 - [Authoritative token inspection](#authoritative-token-inspection)
 - [Watch cache and transient events](#watch-cache-and-transient-events)
 - [Persistent session lifecycle](#persistent-session-lifecycle)
@@ -58,6 +60,153 @@ native child protocol is described under [adapter IPC](#persistent-native-adapte
 Legacy inspection and mutation sections describe the explicit C# mode,
 and the source investigations retain historical findings about the native
 desktop and peer execution paths.
+
+## Runtime owner MCP stdio attachment
+
+`--mcp --runtime-owner <local-pipe-name>` attaches to an already-running
+[Windows application owner](../src/MapTool.RuntimeOwner/README.md). It accepts
+only a local pipe name and cannot be combined with connected target or
+mutation options. Owner mode uses MCP stdio and a separate named-pipe
+controller connection. Java still uses the original application IPC
+over the owner's private standard streams.
+
+`get_status` reads Java application status and adds `javaPid` and
+`controllerSessionId` from the owner greeting. The available tools are
+`get_status`, `list_maps`, `list_tokens`, `get_campaign_info`,
+`create_campaign`, `prepare_library`, `register_prepared_library` and
+`list_prepared_libraries`. Campaign creation takes no arguments and only
+installs the first campaign. Library operations use the exact
+launcher-authorized archive identity. The registration tool also requires
+the prepared asset's key. Discovery advertises this subset in owner mode.
+
+Close the MCP session to detach, then start another MCP controller with
+the same endpoint. A submitted operation remains Java-owned when MCP
+disconnects. Its old reply is discarded. A newly attached controller
+receives `runtime_busy` until it settles. If an MCP request times out
+after sending, the controller closes its pipe to prevent a late reply
+from contaminating later requests. Reattach and inspect state before
+retrying. Owner mode exposes no shutdown or connected-session controls.
+
+## Runtime owner concurrent sessions
+
+The owner option `--concurrent` reserves two Windows-local, same-user
+pipe instances. Default owner invocations still use the original
+single-controller protocol with a version 1 greeting.
+
+In concurrent mode the owner first emits `controller_auth_required`
+with version 2. The client sends a JSON line with `operation: attach`
+and optionally `operateGrant`. The owner emits `controller_attached`
+with version 2 and `data.sessionId`, `data.generation`, `data.javaPid`
+and `data.permission`. The generation increases for each attachment in
+that owner process. Session identity and permission come only from the
+server. MCP and the interactive console perform this handshake
+automatically. For provisioning, see the
+[runtime owner grant contract](../src/MapTool.RuntimeOwner/README.md#concurrent-profile-permissions).
+
+An observe session can read application and campaign state. The operate
+grant additionally enables the existing campaign and authorized library
+commands. Writes without operate receive `permission_denied`. Requests
+still contain only `id`, `operation` and `parameters`. Attempts to grant
+permission, revoke a peer or shut down the runtime are outside the
+controller command set.
+
+Both sessions share one execution slot. A competing valid command
+receives `runtime_busy` without queuing. A disconnected session loses
+its response route while already dispatched work stays in the slot
+until native settlement. A raw request ID may be reused across different
+sessions. Neither the reply nor its correlation is transferred to
+another session. `get_status` exposes only the latest coarse
+`lastDetachedOutcome` and excludes the detached command's private result.
+RuntimeOwner shutdown closes command admission, offers a final stopping
+hint to subscribers and closes both routes before running the existing
+Java drain on its private control pipe.
+
+### Runtime notifications
+
+An attached version 2 observer or operator can send
+`subscribe_runtime` with empty `parameters`. It receives an ordinary private
+reply with `runtimeId`, the current `sequence` and `requiresSnapshot` before
+the first unsolicited frame. Every opted-in session owns its own cursor
+and delivery buffer. Further subscription attempts on that session
+return `already_subscribed`. Controllers cannot request another session's
+subscription or response stream. Version 1 and version 2 sessions without
+a subscription receive only their request replies.
+
+A notification on the owner pipe has this shape. The console prints
+the same envelope. The MCP stdio host sends its `data` as the parameters of
+`notifications/maptool/runtime` after the MCP initialized notification.
+
+```json
+{"event":"runtime_event","data":{"version":1,"runtimeId":"6724c6b6481742f0a6d10857e2599871","sequence":42,"type":"operation_started","timestamp":"2026-12-30T18:00:00Z","campaignId":"D6217243E558499CA8B1A73FD7B78A71","operationId":"9fabed92f36a40deabc9c5e263e8e4a1","data":{"origin":"a9559e732b1c4e5f8a82bf56a80a9d4e","generation":2,"operation":"list_maps","busy":true}}}
+```
+
+| Type | Source and data |
+|---|---|
+| `runtime_state_changed` | Native readiness or error, or owner-observed loss of Java. Only `state` is shared. A new attachment obtains readiness from a snapshot. |
+| `campaign_created`, `campaign_replaced` | Native application IPC after campaign installation on the EDT. Includes `campaignGeneration`. |
+| `library_prepared`, `library_registered` | First confirmed preparation or registration for the current campaign and asset. Use authorized queries for identity and state. |
+| `library_disposed` | The previous campaign's confirmed library was retired before successful replacement. Carries the old campaign ID and `reason: campaign_replaced`. |
+| `operation_started`, `operation_completed`, `operation_failed` | Owner dispatch and settlement. Includes originating session ID, attachment generation, allowed operation name and busy status. Settlement adds a coarse outcome. |
+| `shutdown_started` | Owner-only shutdown was requested and command admission is closed. The shared hint is best effort and carries `state: stopping`. |
+| `event_gap` | Inclusive `fromSequence` and `toSequence` with reason `owner_buffer_overflow` or `controller_buffer_overflow`. The envelope sequence is `toSequence`. This is a delivery notice. |
+
+A runtime ID identifies a single owner lifetime. The owner generates one
+increasing sequence for published events. Nullable campaign and operation
+IDs apply when an event has that context. Operation IDs are owner-generated
+and independent of client request IDs. The payload contains no arguments,
+result bodies, credentials, raw errors, archive contents or script source.
+
+Each owner subscription and opted-in frontend relay buffers up to 32 queued
+events. A full queue drops the oldest pending hints and reports their range
+before the next retained event. The pipe writer serializes that session's
+frames. If the session cannot deliver within the existing write deadline,
+that route closes independently. Snapshot reads and events share no event
+queue with other sessions. Terminal hints have a 150 ms best-effort window
+before the owner closes the pipes. Delivery does not establish native cleanup.
+
+Clients can reattach and subscribe with
+`{"runtimeId":"6724c6b6481742f0a6d10857e2599871","afterSequence":42}`.
+A different epoch or a sequence different from the new baseline sets
+`requiresSnapshot`. There is no replay. After attachment, a gap or a
+changed epoch, call `runtime_snapshot` with empty parameters. This read uses
+the single native slot to return application `status`, current `campaign`,
+`campaignGeneration`, `maps`, `registeredLibraries` (namespace and version),
+`registrationUncertain`, `runtimeId`, `sequence`, `busy: false` and a null
+`operationId`. Java can report uncertain registration after a partial failure.
+In that case the registered list contains confirmed entries only. If a command holds the slot, the request returns `runtime_busy` with `busy: true` and
+the outstanding operation ID when available. Retry after settlement.
+After a successful snapshot, discard hints through its sequence and use
+newer hints to decide when to refresh. The snapshot cannot recreate
+events or reconcile a private command result.
+
+## Runtime owner console attachment
+
+On Windows, use `-console <local-pipe-name> [--runtime-events] [--monitor-log <mcp-lifecycle.jsonl>]`
+to start an interactive owner session or `-status <local-pipe-name>` for
+a one-shot status and campaign query. Both use the same named-pipe
+transport and request correlation as MCP. The console displays the
+session ID and Java PID from the owner greeting. A second controller
+that cannot attach because the sole pipe instance is occupied receives
+`runtime_busy` after its attach wait.
+
+The attached console accepts the existing read commands supported by the
+application owner. These include `get_status`, `get_campaign_info`,
+`list_maps`, `list_tokens <mapId>`, `get_current_map`,
+`list_library_references` and `list_prepared_libraries`.
+`detach`, in-session `-hide-console`, and console EOF release the pipe.
+A dedicated console closes when the controller exits. Closing its window
+also releases its process-owned pipe. The application remains active.
+`shutdown` is unavailable to the attached console. The reserved
+`-start`, `-start-console` and `-shutdown` launcher operations are outside
+the attachment path. Use the runtime owner's existing control channel
+for application shutdown.
+
+When a monitor log is supplied, `show_activity` projects up to 20 recent
+MCP records for the current Java PID from that file. It displays origin,
+session and execution IDs, operation, outcome, a bounded error code
+and duration. It omits request arguments, response payloads and raw
+native error messages. Attached sessions take no password. Existing
+connected workflows handle credentials separately from command text.
 
 ## Framing and message limits
 
@@ -1209,6 +1358,11 @@ use `list_maps` and `get_encounter`. Both reject reads during reconciliation.
 `list_tokens`, `get_token`, `list_token_macros` and `inspect_token_macro`.
 The MCP `get_token` calls the internal `get_token_details` query. The existing
 console `get_token` continues to call IPC `get_token` for all stored properties.
+The MCP token summaries and details expose native `tokenType` as `PC`, `NPC`
+or JSON null when missing or unsupported. The Java adapter reads the pinned
+native stored token type without calling the getter that normalizes malformed
+values. C# validates the classification and returns null for absent or
+unrecognized values, including older adapter responses. The field is additive.
 MVP 1C exposes `get_recent_activity` and adds `activityCursor` to the
 encounter result.
 MVP 1D exposes the [spatial queries](#native-spatial-queries-ipc-mvp-1d)
@@ -1386,7 +1540,9 @@ with a stable name, descriptive title, short description,
 input schema and read-only/idempotent annotations. Title groups are Session,
 Tokens, Spatial and History. Invocations continue to use the stable names.
 The three connection tools extended the default catalogue to 19 tools.
-Reachable-cell enumeration adds one read-only tool, bringing the total to 20.
+Reachable-cell enumeration brought the total to 20 tools.
+[Native macro and function discovery](NATIVE-MACRO-DISCOVERY.md) adds four
+read-only tools to the default catalogue.
 `connect_maptool`, `disconnect_maptool` and `reconnect_maptool` take empty
 arguments and operate on the configured native connection. Their results use
 the `get_status` schema, which retains native fields and adds `adapterRunning`,

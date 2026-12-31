@@ -5,6 +5,19 @@ for consumers to combine existing MapTool MCP capabilities. They explain how to
 obtain evidence for a generic task, leaving game rules and decisions to the
 consumer or human GM. They are documentation, not additional MCP tools.
 
+## Future role-based workflows
+
+Start with the [capability index](FIELD-GUIDE-CAPABILITIES.md#future-consumer-discovery)
+and load relevant schemas and guidance as needed. An encounter assistant may
+follow encounter changes and retrieve current initiative. An exploration
+assistant may follow movement and query nearby state. A historian may
+retrieve queued observations on demand and check current state after a gap.
+Use campaign and framework resources where available and authorized.
+
+These are optional examples for the [future consumer design](ARCHITECTURE.md#future-event-subscriptions-and-independent-consumers).
+Consumers choose capabilities, delivery and timing according to their role and
+circumstances. Guidance and discovery confer no additional permissions.
+
 ## Contents
 
 - [Start with an authorized observation](#start-with-an-authorized-observation)
@@ -78,6 +91,12 @@ unsupported grid is not a resolved location. See [spatial queries](../README.md#
 3. Check availability, result counts and truncation. Request `includeDetails`
    when needed, then inspect selected tokens with `get_token` and only the
    necessary stored property names (up to 32 exact names per request).
+
+Use `list_tokens` or `get_token` for native `tokenType` when distinguishing
+player-character (`PC`) and non-player-character (`NPC`) tokens. A null value
+means the classification is unavailable. Names, initiative membership and
+stored properties do not establish this classification. Native token type also
+does not establish ownership, allegiance or a consumer's decision authority.
 
 The token visibility flag does not establish whether a creature can perceive
 the token. Where relevant, `get_vision_context` gives limited fog, sight, light
