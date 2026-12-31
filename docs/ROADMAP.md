@@ -55,11 +55,11 @@ judgement and decisions about when to call capabilities.
 
 ## Headless integration priority
 
-The current shared startup milestone is HM-02.4. Headless owns
-native personal-session startup, GM and roster settlement and final
-readiness. MCP integration supports that milestone where a demonstrated
-dependency requires it. Additional controller and monitoring capabilities
-are deferred for the startup MVP. See the [shared MVP gate](DEVELOPMENT.md#shared-startup-mvp).
+HM-02.5 connects the existing Headless readiness boundary to early
+RuntimeOwner attachment. Headless owns the native personal session, GM and
+roster settlement, and the final readiness event. RuntimeOwner projects
+startup progress and gates controller commands. MVP acceptance is the
+next shared decision. See the [shared MVP gate](DEVELOPMENT.md#shared-startup-mvp).
 
 ## Current Stage: Reliable MapTool MCP API
 

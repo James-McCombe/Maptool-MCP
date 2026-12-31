@@ -1,5 +1,37 @@
 # Application-mode supervisor integration tests
 
+Run `startup.py` with the Headless checkout, packaged adapter JAR, pinned
+engine JAR, JDK, built RuntimeOwner DLL, built console DLL and a new
+evidence directory. It holds the guarded blank profile at native roster
+settlement and attaches production MCP and console clients. The Java
+input tracer checks that startup status and rejected requests remain in
+the owner. The fixture then qualifies native readiness, classified
+roster failure, abrupt JVM exit, owner cancellation and services-only
+startup in disposable processes.
+
+Append `--get-tokens` to run the focused native console acceptance case.
+It checks observe versus operate admission, both console modes, all
+three `getTokens` arities, and parity with the native line parser and
+a desktop-path chat dispatch. The disposable fixture also exercises
+hidden output, an explicit local message, a native active-map change,
+parser errors, context cleanup, and graceful shutdown. It also checks
+native `setProperty()` on distinct client and personal-server models,
+cross-map targeting, preservation of unrelated properties, invalid
+or detached targets, and rejection after disconnect.
+The same fixture compares native token width and height on active and
+inactive maps, exercises invalid token ownership, and checks the JVM
+class trace for renderer and frame initialization.
+It checks all nine drawing getters against native model values on two
+maps, including explicit map name and GUID, missing and wrong-map
+inputs, and an explicit drawing read with no current map.
+It also compares token pixel and cell coordinates, footprint names and
+native occupied cells across square-grid and gridless maps. Initiative
+checks cover empty, single-entry, and ordered multi-entry lists,
+including duplicate entries, holding, round, and current index.
+The spatial filter checks cover native distance metrics, unit scaling,
+inclusive range limits, source context, multi-cell area overlap,
+inactive maps, gridless cases, and invalid ownership.
+
 This Windows harness compiles the production `NativeAdapterProcess` and
 `NativeLifecycleLog` sources into a test executable. It uses the Headless
 checkout's guarded native resource fixture and the pinned MapTool 1.18.9

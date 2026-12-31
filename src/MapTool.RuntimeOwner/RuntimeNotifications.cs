@@ -2,14 +2,28 @@
 using System.Text.Json;
 using System.Threading.Channels;
 
-internal sealed class RuntimeNotifications
+internal sealed class RuntimeNotifications(bool blankCampaign)
 {
     internal const int Capacity = 32;
     private readonly object gate = new();
     private readonly HashSet<Subscription> subscribers = [];
     private long sequence, campaignGeneration;
     private string? campaignId, preparedAsset, registeredAsset, campaignOperation;
+    private StartupStatus startup = new("ApplicationStarting", blankCampaign ? "blank-campaign" : null);
     internal string RuntimeId { get; } = Guid.NewGuid().ToString("N");
+
+    internal sealed record StartupStatus(string state, string? startupProfile, string? campaignState = null,
+        string? failureCode = null)
+    {
+        public string mode => "application";
+        public bool connected => false;
+        public bool executionReady => false;
+    }
+
+    internal StartupStatus Startup
+    {
+        get { lock (gate) return startup; }
+    }
 
     internal sealed record Frame(int version, string runtimeId, long sequence, string type, DateTimeOffset timestamp,
         string? campaignId, string? operationId, object data);
@@ -59,8 +73,40 @@ internal sealed class RuntimeNotifications
         {
             switch (name)
             {
+                case "application_startup":
+                    if (startup.state != "ApplicationStarting" || !frame.TryGetProperty("data", out var progress) ||
+                        StringField(progress, "startupProfile") != "blank-campaign") break;
+                    var phase = StringField(progress, "campaignState");
+                    if (phase is "Pending" or "Creating" or "Stopping")
+                    {
+                        startup = startup with { campaignState = phase };
+                        Publish("application_startup", null, startup);
+                    }
+                    else if (phase == "Cancelled") FailStartupLocked("startup_cancelled", phase);
+                    else if (phase == "Failed")
+                    {
+                        var code = StringField(progress, "failureCode");
+                        FailStartupLocked(code is "campaign_preparation_failed" or "campaign_installation_failed" or
+                            "map_load_failed" or "personal_session_start_failed" or "personal_roster_failed" or
+                            "personal_player_zone_failed" or "startup_interrupted" ? code : "startup_failed", phase);
+                    }
+                    break;
                 case "ready":
-                    Publish("runtime_state_changed", null, new { state = "ready" });
+                    if (startup.state != "ApplicationStarting") break;
+                    if (frame.TryGetProperty("data", out var ready) &&
+                        StringField(ready, "mode") == "application" && StringField(ready, "state") == "ApplicationReady" &&
+                        (startup.startupProfile is null || (StringField(ready, "startupProfile") == "blank-campaign" &&
+                            StringField(ready, "campaignState") == "Installed" && StringField(ready, "mapLoadState") == "Loaded" &&
+                            StringField(ready, "personalSessionState") == "Established")))
+                    {
+                        startup = startup with
+                        {
+                            state = "ApplicationReady",
+                            campaignState = startup.startupProfile is null ? null : "Installed"
+                        };
+                        Publish("runtime_state_changed", null, new { state = "ready" });
+                    }
+                    else FailStartupLocked("invalid_application_ready", "Failed");
                     break;
                 case "campaign_initialized":
                 case "campaign_changed":
@@ -75,10 +121,23 @@ internal sealed class RuntimeNotifications
                         new { campaignGeneration });
                     break;
                 case "runtime_error":
-                    Publish("runtime_state_changed", null, new { state = "error" });
+                    if (startup.state == "ApplicationReady") Publish("runtime_state_changed", null, new { state = "error" });
+                    else FailStartupLocked("startup_failed", "Failed");
                     break;
             }
         }
+    }
+
+    internal void FailStartup(string code, bool cancelled = false)
+    {
+        lock (gate) FailStartupLocked(code, cancelled ? "Cancelled" : "Failed");
+    }
+
+    private void FailStartupLocked(string code, string phase)
+    {
+        if (startup.state != "ApplicationStarting") return;
+        startup = startup with { state = "ApplicationFailed", campaignState = phase, failureCode = code };
+        Publish("application_startup", null, startup);
     }
 
     internal void Start(string id, string origin, long generation, string operation)
@@ -125,7 +184,8 @@ internal sealed class RuntimeNotifications
         lock (gate)
         {
             if (requested) Publish("shutdown_started", null, new { state = "stopping" });
-            else Publish("runtime_state_changed", null, new UnavailableState());
+            else Publish("runtime_state_changed", null,
+                startup.state == "ApplicationFailed" ? startup : new UnavailableState());
             pending = subscribers.Select(subscriber => subscriber.FinalHintDelivered.Task).ToArray();
         }
         try { await Task.WhenAll(pending).WaitAsync(TimeSpan.FromMilliseconds(150)); }

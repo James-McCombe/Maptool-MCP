@@ -217,7 +217,7 @@ internal sealed class OwnerControllerConnection : IDisposable
     }
 
     internal static bool IsAuditedOperation(string? operation) => operation is
-        "get_status" or "get_campaign_info" or "list_maps" or "list_tokens" or "get_current_map" or
+        "get_status" or "get_campaign_info" or "list_maps" or "list_tokens" or "get_tokens_function" or "execute_native_line" or "get_current_map" or
         "create_campaign" or "list_library_references" or "prepare_library" or "register_prepared_library" or
         "list_prepared_libraries" or "runtime_snapshot" or "subscribe_runtime";
 
@@ -225,11 +225,17 @@ internal sealed class OwnerControllerConnection : IDisposable
         "runtime_busy" or "permission_denied" or "state_unavailable" or "operation_not_allowed" or "runtime_unavailable" or
         "library_not_authorized" or "library_not_prepared" or "registration_uncertain" or "preparation_failed" or
         "registration_failed" or "invalid_request" or "campaign_preparation_failed" or "preparation_in_progress" or
-        "registration_in_progress" ? code : "native_request_rejected";
+        "registration_in_progress" or "native_function_failed" ? code : "native_request_rejected";
 
     internal static JsonElement PublicError(JsonElement error)
     {
         var code = SafeErrorCode(error.GetProperty("code").GetString());
+        if (code == "native_function_failed" && error.TryGetProperty("message", out var message) &&
+            message.ValueKind == JsonValueKind.String)
+            return JsonSerializer.SerializeToElement(new { code, message = message.GetString() });
+        if (code == "state_unavailable" && error.TryGetProperty("state", out var state) &&
+            state.ValueKind == JsonValueKind.String && state.GetString() is "ApplicationStarting" or "ApplicationFailed")
+            return JsonSerializer.SerializeToElement(new { code, state = state.GetString() });
         if (code == "runtime_busy" && error.TryGetProperty("busy", out var busy) && busy.ValueKind == JsonValueKind.True)
         {
             var id = error.GetProperty("operationId").GetString();

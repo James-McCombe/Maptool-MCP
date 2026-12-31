@@ -501,12 +501,17 @@ public static partial class NativeMcpServer
             if (!response.GetProperty("success").GetBoolean())
             {
                 // The native error message may contain internal information. Expose only fixed errors.
-                var errorCode = response.GetProperty("error").GetProperty("code").GetString();
+                var error = response.GetProperty("error");
+                var errorCode = error.GetProperty("code").GetString();
                 if (owner is not null)
                 {
-                    var ownerError = OwnerRequestError(errorCode);
-                    if (operation == "runtime_snapshot" && errorCode == "runtime_busy")
-                        ownerError.StructuredContent = OwnerControllerConnection.PublicError(response.GetProperty("error"));
+                    var ownerError = errorCode == "state_unavailable" && MatchesString(error, "state", "ApplicationStarting")
+                        ? NativeDiscoveryError("state_unavailable", "The application is still starting.")
+                        : errorCode == "state_unavailable" && MatchesString(error, "state", "ApplicationFailed")
+                            ? NativeDiscoveryError("state_unavailable", "Application startup did not complete.")
+                            : OwnerRequestError(errorCode);
+                    if (errorCode == "state_unavailable" || (operation == "runtime_snapshot" && errorCode == "runtime_busy"))
+                        ownerError.StructuredContent = OwnerControllerConnection.PublicError(error);
                     return ownerError;
                 }
                 return Error(errorCode == "state_unavailable" ? "Native campaign state is unavailable." :

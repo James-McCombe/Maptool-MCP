@@ -457,8 +457,9 @@ and uses the same owner-pipe transport as MCP. Hiding, closing or
 leaving an attached console releases only its controller session. The
 independent owner and Java can run while no console is open. A subsequent
 console or MCP connection gets a fresh session ID. This remains the default sequential handoff. The owner can opt into
-two independent controller sessions using `--concurrent`. Both instances
-are reserved before readiness. Each owns its handle and reply route, and
+two independent controller sessions using `--concurrent`. Controllers
+can attach while Java starts and read the owner's latest startup phase.
+The Java readiness task gates native requests. Each controller owns its handle and reply route, and
 the owner binds observe or operate permission at attachment. There is
 one owner-wide command slot with immediate busy responses. Detaching
 revokes only that route and does not free native work that has already
@@ -466,7 +467,7 @@ been dispatched. Owner shutdown closes admission to both routes before
 starting the existing native drain.
 
 A controller can opt into redacted runtime hints with its own bounded
-buffer. RuntimeOwner observes native application campaign events and
+buffer. RuntimeOwner observes native startup phases, campaign events and
 confirmed library operations, then sends hints over the attached pipe.
 MCP and the console relay them independently of private responses.
 After a sequence gap, a controller can read a fresh snapshot through

@@ -16,7 +16,37 @@ dotnet build src/MapTool.RuntimeOwner/MapTool.RuntimeOwner.csproj
 & dotnet src/MapTool.RuntimeOwner/bin/Debug/net10.0/MapTool.RuntimeOwner.dll 'maptool-local-runtime' -- $javaExe '-Djava.awt.headless=true' '-Dmaptool.stageOne=true' "-DMAPTOOL_DATADIR=$dataDirectory" '-cp' $classPath net.rptools.maptool.headless.NativeAdapter --mode application
 ```
 
-The owner prints an `owner_ready` line with the pipe name and Java PID.
+Controllers can attach to the pipe while Java starts. The owner prints
+the existing `owner_ready` line with the pipe name and Java PID after
+Java emits application `ready`. Append `--startup blank-campaign` to
+the Java arguments to launch directly into the native Grasslands session.
+
+After blank startup, enter `getTokens()` in an attached interactive
+`-console <local-pipe-name>` session. The adapter runs the fixed
+zero-argument MTScript expression under MapTool's native typed-chat
+context. The console prints the returned comma-delimited token IDs or
+`(no tokens)` for an empty string.
+
+With an operate session, enter `getTokens(',')`, `[r: getTokens(',')]`,
+or `[h: getTokens('json')]`. Use `expr <expression>` to select expression
+mode explicitly, and `line <native line>` when a complete line starts
+with ordinary text. Java wraps expressions and evaluates both modes with
+MapTool's native line parser. The console prints the resulting text
+locally. A hidden expression emits no ordinary result text. See
+[concurrent profile permissions](#concurrent-profile-permissions) for
+the existing operate grant.
+
+While startup is pending, `get_status` reads owner-local progress with
+`state: ApplicationStarting`. Campaign operations and `runtime_snapshot`
+return `state_unavailable` until the Java readiness event. The same
+observe and operate permissions apply on either side of that event.
+An active notification subscriber can observe `application_startup`
+frames and an `ApplicationFailed` terminal state. The owner retains
+Java's classified failure code and distinguishes cancellation
+(`startup_cancelled`) from premature JVM exit (`unexpected_jvm_exit`).
+Before readiness, an owner stop uses Java stdin EOF rather than a
+shutdown request. The cancellation frame and JVM exit code are recorded
+separately from shutdown acknowledgment in the lifecycle log.
 Keep the owner control handle separate from any controller. Send a
 `shutdown` line on that handle to stop the runtime. Ctrl+C is the owner
 console equivalent. EOF on the owner command handle leaves the owner

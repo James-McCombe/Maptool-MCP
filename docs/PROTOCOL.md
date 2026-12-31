@@ -70,8 +70,10 @@ mutation options. Owner mode uses MCP stdio and a separate named-pipe
 controller connection. Java still uses the original application IPC
 over the owner's private standard streams.
 
-`get_status` reads Java application status and adds `javaPid` and
-`controllerSessionId` from the owner greeting. The available tools are
+`get_status` reads cached owner status during startup and Java application
+status after `ready`. It adds `javaPid` and `controllerSessionId` from the
+owner greeting. During startup, campaign tools return `state_unavailable`
+with `state: ApplicationStarting` and stay outside Java dispatch. The available tools are
 `get_status`, `list_maps`, `list_tokens`, `get_campaign_info`,
 `create_campaign`, `prepare_library`, `register_prepared_library` and
 `list_prepared_libraries`. Campaign creation takes no arguments and only
@@ -103,9 +105,15 @@ server. MCP and the interactive console perform this handshake
 automatically. For provisioning, see the
 [runtime owner grant contract](../src/MapTool.RuntimeOwner/README.md#concurrent-profile-permissions).
 
-An observe session can read application and campaign state. The operate
-grant additionally enables the existing campaign and authorized library
-commands. Writes without operate receive `permission_denied`. Requests
+An observe session can read application and campaign state, including the
+fixed `get_tokens_function` query. The operate grant additionally enables
+campaign and authorized library commands and the console's
+`execute_native_line` request. The latter carries string `mode`
+(`expression` or `line`) and `text` parameters. Java returns the native
+processed string in `result.value` or returns `native_function_failed`
+with the parser message. Java applies the authenticated player's native
+permissions during execution. An operate-only command submitted by an
+observer receives `permission_denied`. Requests
 still contain only `id`, `operation` and `parameters`. Attempts to grant
 permission, revoke a peer or shut down the runtime are outside the
 controller command set.
@@ -117,9 +125,11 @@ until native settlement. A raw request ID may be reused across different
 sessions. Neither the reply nor its correlation is transferred to
 another session. `get_status` exposes only the latest coarse
 `lastDetachedOutcome` and excludes the detached command's private result.
-RuntimeOwner shutdown closes command admission, offers a final stopping
-hint to subscribers and closes both routes before running the existing
-Java drain on its private control pipe.
+RuntimeOwner shutdown closes command admission. After readiness it
+offers a final stopping hint and closes both routes before the existing
+Java drain. During startup it closes Java input using the existing
+supervisor cleanup path and keeps the routes available for the resulting
+cancellation status and final stopping hint.
 
 ### Runtime notifications
 
@@ -142,7 +152,8 @@ the same envelope. The MCP stdio host sends its `data` as the parameters of
 
 | Type | Source and data |
 |---|---|
-| `runtime_state_changed` | Native readiness or error, or owner-observed loss of Java. Only `state` is shared. A new attachment obtains readiness from a snapshot. |
+| `application_startup` | Safe native startup phase and classified failure code when present. Controllers can read the latest phase through `get_status` before Java is ready. |
+| `runtime_state_changed` | Native readiness or error, or owner-observed loss of Java. An exit before readiness can carry `ApplicationFailed` and the startup failure code. Use `get_status` during startup and `runtime_snapshot` after readiness. |
 | `campaign_created`, `campaign_replaced` | Native application IPC after campaign installation on the EDT. Includes `campaignGeneration`. |
 | `library_prepared`, `library_registered` | First confirmed preparation or registration for the current campaign and asset. Use authorized queries for identity and state. |
 | `library_disposed` | The previous campaign's confirmed library was retired before successful replacement. Carries the old campaign ID and `reason: campaign_replaced`. |

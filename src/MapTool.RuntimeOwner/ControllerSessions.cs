@@ -143,7 +143,8 @@ internal sealed class ControllerSessions(NativeAdapterProcess adapter, NativeLif
                     await WriteFrameAsync(new { @event = "runtime_event", data = frame });
                     last = frame.sequence;
                     if (frame.type == "shutdown_started" ||
-                        (frame.type == "runtime_state_changed" && frame.data is RuntimeNotifications.UnavailableState))
+                        (frame.type == "runtime_state_changed" &&
+                            frame.data is RuntimeNotifications.UnavailableState or RuntimeNotifications.StartupStatus))
                         active.FinalHintDelivered.TrySetResult();
                 }
             }
@@ -168,6 +169,7 @@ internal sealed class ControllerSessions(NativeAdapterProcess adapter, NativeLif
                     id = request.GetProperty("id").GetString();
                     var operation = request.GetProperty("operation").GetString();
                     var parameters = request.GetProperty("parameters");
+                    var startup = notifications.Startup;
                     if (string.IsNullOrWhiteSpace(id) || id.Length > 128 || parameters.ValueKind != JsonValueKind.Object ||
                         (concurrent && request.EnumerateObject().Count() != 3))
                         throw new JsonException();
@@ -195,13 +197,23 @@ internal sealed class ControllerSessions(NativeAdapterProcess adapter, NativeLif
                         }
                     }
                     else if (!(concurrent && operation == "runtime_snapshot") && operation is not ("get_status" or "create_campaign" or "get_campaign_info" or "list_maps" or
-                        "list_tokens" or "get_current_map" or "prepare_library" or "register_prepared_library" or
+                        "list_tokens" or "get_tokens_function" or "execute_native_line" or "get_current_map" or "prepare_library" or "register_prepared_library" or
                         "list_library_references" or "list_prepared_libraries"))
                         response = Error(id, "operation_not_allowed");
-                    else if (!session.CanOperate && operation is "create_campaign" or "prepare_library" or "register_prepared_library")
+                    else if (!session.CanOperate && operation is "create_campaign" or "prepare_library" or "register_prepared_library" or "execute_native_line")
                         response = Error(id, "permission_denied");
                     else if (stop.IsCancellationRequested || read.IsCompleted)
                         return;
+                    else if (!adapter.Ready.IsCompletedSuccessfully || startup.state != "ApplicationReady")
+                    {
+                        // Startup queries are owner-local, even before Java begins reading stdin.
+                        // The stdout observer validates the frame just before the readiness task completes.
+                        if (startup.state == "ApplicationReady")
+                            startup = startup with { state = "ApplicationStarting", campaignState = null };
+                        response = operation == "get_status"
+                            ? new { id, success = true, result = ProjectResult(operation, JsonSerializer.SerializeToElement(startup)) }
+                            : new { id, success = false, error = new { code = "state_unavailable", startup.state } };
+                    }
                     else
                     {
                         Task<JsonElement>? command;

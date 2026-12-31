@@ -38,12 +38,13 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
     private volatile Exception? terminalFailure;
     private volatile string? startupFailure;
     public event Action<JsonElement>? EventReceived;
-    internal int ProcessId => process.Id;
+    internal int ProcessId => processId;
     public Task Completion => reader;
     public Task Ready => ready.Task;
     internal string? StartupFailure => startupFailure;
     internal string? CleanupOutcome { get; private set; }
     internal bool CleanupVerified { get; private set; }
+    internal int? ObservedExitCode { get; private set; }
     internal bool? ProcessRunning
     {
         get { try { return !process.HasExited; } catch (InvalidOperationException) { return processExitObserved ? false : null; } }
@@ -428,6 +429,7 @@ public sealed class NativeAdapterProcess : IAsyncDisposable
                     }
                 }
                 exitCode = process.ExitCode;
+                ObservedExitCode = exitCode;
                 processExitObserved = true;
                 LogLifecycle("java_process_exited", new { pid = processId, exitCode });
                 if (shutdown is not null)

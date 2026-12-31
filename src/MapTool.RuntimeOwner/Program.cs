@@ -26,20 +26,16 @@ try
     uint instances = concurrent ? 2u : 1u;
     using var pipe = LocalControllerPipe.Create(args[0], instances, first: true);
     using var otherPipe = concurrent ? LocalControllerPipe.Create(args[0], instances, first: false) : null;
-    var notifications = new RuntimeNotifications();
-    var adapter = new NativeAdapterProcess(start, null, log, concurrent ? notifications.NativeEvent : null);
+    bool blankCampaign = args.Length > mode + 3 && args[mode + 2] == "--startup" && args[mode + 3] == "blank-campaign";
+    var notifications = new RuntimeNotifications(blankCampaign);
+    var adapter = new NativeAdapterProcess(start, null, log, notifications.NativeEvent);
     bool explicitStop = false;
+    bool nativeCancellation = false;
+    Task? disposal = null;
+    Task DisposeAdapterAsync() => disposal ??= adapter.DisposeAsync().AsTask();
     var controllers = new ControllerSessions(adapter, log, concurrent, notifications);
     try
     {
-        await adapter.Ready.WaitAsync(TimeSpan.FromSeconds(30));
-        var status = await adapter.RequestAsync("get_status", null, CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(10));
-        if (!status.GetProperty("success").GetBoolean() ||
-            status.GetProperty("result").GetProperty("state").GetString() != "ApplicationReady" ||
-            status.GetProperty("result").GetProperty("mode").GetString() != "application")
-            throw new InvalidOperationException("Expected Java application mode.");
-
         using var stop = new CancellationTokenSource();
         var ownerStop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         ConsoleCancelEventHandler cancel = (_, eventArgs) =>
@@ -75,24 +71,48 @@ try
                 }
                 catch (IOException) { }
             });
-            Console.WriteLine(JsonSerializer.Serialize(new { @event = "owner_ready", pipe = args[0], javaPid = adapter.ProcessId }));
             var sessions = controllers.RunAsync(pipe, otherPipe, stop.Token);
+            log.Write("runtime_available", new { }, javaProcessId: adapter.ProcessId);
+            var startup = adapter.Ready.WaitAsync(TimeSpan.FromSeconds(30), stop.Token);
             try
             {
-                var finished = await Task.WhenAny(sessions, ownerStop.Task, adapter.Completion);
-                explicitStop = finished == ownerStop.Task;
-                if (finished == adapter.Completion)
+                var finished = await Task.WhenAny(sessions, ownerStop.Task, adapter.Completion, startup);
+                if (finished == startup && startup.IsCompletedSuccessfully &&
+                    notifications.Startup.state == "ApplicationReady" &&
+                    !ownerStop.Task.IsCompleted && !adapter.Completion.IsCompleted)
                 {
-                    controllers.CloseAdmission();
-                    log.Write("runtime_control_stream_closed", new { });
+                    Console.WriteLine(JsonSerializer.Serialize(new { @event = "owner_ready", pipe = args[0], javaPid = adapter.ProcessId }));
+                    finished = await Task.WhenAny(sessions, ownerStop.Task, adapter.Completion);
                 }
-                if (concurrent && (explicitStop || finished == adapter.Completion))
+                explicitStop = ownerStop.Task.IsCompleted;
+                controllers.CloseAdmission();
+                if (explicitStop && !adapter.Ready.IsCompletedSuccessfully)
+                {
+                    // Before ready, the existing adapter disposal closes Java stdin and waits
+                    // for the native cancellation and cleanup frames. Keep controller delivery open.
+                    await DisposeAdapterAsync();
+                    nativeCancellation = notifications.Startup.campaignState == "Cancelled";
+                }
+                if (notifications.Startup.state != "ApplicationReady")
+                {
+                    var timedOut = startup.Exception?.InnerException is TimeoutException;
+                    var code = explicitStop ? "startup_cancelled" : timedOut ? "startup_timeout" :
+                        startup.IsFaulted || adapter.Completion.IsCompleted ? "unexpected_jvm_exit" : "startup_failed";
+                    notifications.FailStartup(code, explicitStop);
+                    var outcome = notifications.Startup;
+                    log.Write("application_startup_failed", new { outcome.campaignState, outcome.failureCode },
+                        javaProcessId: adapter.ProcessId);
+                }
+                if (finished == adapter.Completion)
+                    log.Write("runtime_control_stream_closed", new { });
+                if (concurrent)
                     await notifications.EndAsync(explicitStop);
             }
             finally
             {
                 controllers.CloseAdmission();
                 await stop.CancelAsync();
+                _ = startup.Exception;
                 try { await sessions; }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             }
@@ -101,10 +121,11 @@ try
     }
     finally
     {
-        await adapter.DisposeAsync();
+        await DisposeAdapterAsync();
         await controllers.DetachedObservation;
     }
-    return explicitStop && adapter.CleanupOutcome == "graceful_shutdown" ? 0 : 1;
+    return explicitStop && (adapter.CleanupOutcome == "graceful_shutdown" ||
+        (nativeCancellation && adapter.CleanupVerified && adapter.ObservedExitCode == 0)) ? 0 : 1;
 }
 catch (Exception error)
 {

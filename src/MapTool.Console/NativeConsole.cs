@@ -137,7 +137,9 @@ internal static partial class NativeConsole
         string? monitorLog = null)
     {
         Console.WriteLine(owner is not null
-            ? "Commands: get_status, get_campaign_info, list_maps, list_tokens <mapId>, get_current_map, list_prepared_libraries, list_library_references, show_activity, detach, -hide-console" + (owner.NotificationsEnabled ? ", runtime_snapshot" : "")
+            ? "Commands: get_status, get_campaign_info, list_maps, list_tokens <mapId>, getTokens(), get_current_map, list_prepared_libraries, list_library_references, show_activity, detach, -hide-console" +
+                (owner.Permission == "operate" ? ", expr <MTScript expression>, line <MTScript line>" : "") +
+                (owner.NotificationsEnabled ? ", runtime_snapshot" : "")
             : "Commands: get_status, get_campaign_info, get_runtime_info, list_maps, list_tokens <mapId>, get_token <mapId> <tokenId>, get_initiative <mapId>, get_current_map, set_current_map <mapId>, get_selected_tokens, select_tokens <mapId> [tokenIds...], clear_selection, list_macros <all|context|campaign|gm|token|library>, inspect_macro, list_add_on_libraries, get_add_on_archive <namespace> <assetKey>, cancel_add_on_archive <namespace> <assetKey>, inspect_add_on_script <namespace> <assetKey> <path>, shutdown");
         while (!cancellation.IsCancellationRequested)
         {
@@ -150,6 +152,39 @@ internal static partial class NativeConsole
             if (parts.Length == 0) continue;
             if (owner is not null)
             {
+                var inputText = line.TrimStart();
+                var openParen = inputText.IndexOf('(');
+                bool bareCall = openParen > 0 &&
+                    inputText[..openParen].TrimEnd().All(c => char.IsLetterOrDigit(c) || c is '_' or '.') &&
+                    inputText.TrimEnd().EndsWith(')');
+                bool fixedQuery = inputText.TrimEnd() == "getTokens()";
+                string? mode = parts[0] is "expr" ? "expression" : parts[0] is "line" ? "line" :
+                    inputText[0] is '[' or '{' ? "line" : bareCall ? "expression" : null;
+                if (fixedQuery || mode is not null)
+                {
+                    bool prefixed = parts[0] is "expr" or "line";
+                    if (prefixed && parts.Length == 1)
+                    {
+                        Console.Error.WriteLine("Supply an MTScript expression after expr or a native line after line.");
+                        continue;
+                    }
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                    var result = fixedQuery
+                        ? await request("get_tokens_function", null, timeout.Token)
+                        : await request("execute_native_line",
+                            new { mode, text = prefixed ? inputText[(parts[0].Length + 1)..] : line }, timeout.Token);
+                    if (result.GetProperty("success").GetBoolean())
+                    {
+                        var value = result.GetProperty("result").GetProperty("value").GetString();
+                        Console.WriteLine(fixedQuery && value == "" ? "(no tokens)" : value);
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine(OwnerControllerConnection.PublicError(result.GetProperty("error")).GetRawText());
+                    }
+                    continue;
+                }
                 if (parts.Length == 1 && parts[0] is "detach" or "-hide-console") break;
                 if (parts.Length == 1 && parts[0] == "show_activity")
                 {
