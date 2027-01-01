@@ -218,14 +218,15 @@ internal sealed class OwnerControllerConnection : IDisposable
 
     internal static bool IsAuditedOperation(string? operation) => operation is
         "get_status" or "get_campaign_info" or "list_maps" or "list_tokens" or "get_tokens_function" or "execute_native_line" or "get_current_map" or
-        "create_campaign" or "list_library_references" or "prepare_library" or "register_prepared_library" or
+        "create_campaign" or "file_new" or "file_open_preflight" or "file_open" or "file_connect_to_server" or "list_library_references" or "prepare_library" or "register_prepared_library" or
         "list_prepared_libraries" or "runtime_snapshot" or "subscribe_runtime";
 
     internal static string SafeErrorCode(string? code) => code is
         "runtime_busy" or "permission_denied" or "state_unavailable" or "operation_not_allowed" or "runtime_unavailable" or
         "library_not_authorized" or "library_not_prepared" or "registration_uncertain" or "preparation_failed" or
-        "registration_failed" or "invalid_request" or "campaign_preparation_failed" or "preparation_in_progress" or
-        "registration_in_progress" or "native_function_failed" ? code : "native_request_rejected";
+        "registration_failed" or "invalid_request" or "archive_unavailable" or "archive_malformed" or "archive_not_reviewed" or "archive_read_failed" or "archive_activation_failed" or "archive_datastore_failed" or "campaign_preparation_failed" or "preparation_in_progress" or
+        "registration_in_progress" or "native_function_failed" or "native_execution_uncertain" or "native_state_failed" or
+        "campaign_replacement_uncertain" or "connection_failed" or "remote_library_failed" ? code : "native_request_rejected";
 
     internal static JsonElement PublicError(JsonElement error)
     {
@@ -234,7 +235,7 @@ internal sealed class OwnerControllerConnection : IDisposable
             message.ValueKind == JsonValueKind.String)
             return JsonSerializer.SerializeToElement(new { code, message = message.GetString() });
         if (code == "state_unavailable" && error.TryGetProperty("state", out var state) &&
-            state.ValueKind == JsonValueKind.String && state.GetString() is "ApplicationStarting" or "ApplicationFailed")
+            state.ValueKind == JsonValueKind.String && state.GetString() is "ApplicationStarting" or "ApplicationFailed" or "ApplicationUnavailable")
             return JsonSerializer.SerializeToElement(new { code, state = state.GetString() });
         if (code == "runtime_busy" && error.TryGetProperty("busy", out var busy) && busy.ValueKind == JsonValueKind.True)
         {

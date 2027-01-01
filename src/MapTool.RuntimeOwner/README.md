@@ -21,7 +21,10 @@ the existing `owner_ready` line with the pipe name and Java PID after
 Java emits application `ready`. Append `--startup blank-campaign` to
 the Java arguments to launch directly into the native Grasslands session.
 Headless also supports `--startup campaign-archive --campaign <absolute-path>`
-with its guarded launcher for the two reviewed callback-free archives.
+for ordinary native archive startup. The historical hash-restricted
+fixture uses the explicit `reviewed-campaign-archive` profile in offline
+isolation. In both profiles, controllers can attach before readiness,
+and archive failure reports an error without admitting campaign commands.
 RuntimeOwner projects the selected profile and Java's activation progress
 through the same notification and admission boundary. Failed startup
 also reports `owner_startup_failed` with the classified code on owner stdout.
@@ -40,6 +43,71 @@ MapTool's native line parser. The console prints the resulting text
 locally. A hidden expression emits no ordinary result text. See
 [concurrent profile permissions](#concurrent-profile-permissions) for
 the existing operate grant.
+
+In a ready personal GM session, an operate console also accepts `file_new`.
+It displays the current campaign identity and always asks `Continue? [y/N]`,
+including for a clean default campaign. Enter `y` or `yes` to replace it;
+Enter or any other answer cancels without a mutation request. Java checks the
+expected campaign identity and native GM/personal-session state, prepares a
+native basic campaign, and uses the established live replacement path. The
+reply follows client, personal-server, map image and player-loaded settlement.
+Services-only and other unqualified modes are rejected. A connection loss
+after replacement starts reports `campaign_replacement_uncertain`; inspect
+native state before attempting another operation. `create_campaign` retains
+its detached-campaign semantics.
+
+The same operate console accepts `file_open "<absolute-path-to-campaign.cmpgn>"`.
+Application console commands use snake_case. The prior space-separated File
+forms are rejected with usage guidance; native MTScript names are unchanged.
+Quoted Windows paths may contain spaces. On a clean campaign the selected
+archive is opened directly; when MapTool's native dirty predicate is true,
+the console asks `Continue? [y/N]` before any replacement request. Enter or
+No cancels. Java rechecks campaign identity and dirty state, then uses native
+MapTool archive decoding, embedded library registration and personal-session
+replacement without a Headless archive hash gate. The reply confirms native
+campaign-file association and recent-file ordering after loaded-player
+settlement. A disposable Pathfinder archive with an embedded add-on passed
+focused same-GUID reopening, and attached MCP `list_maps` observed the opened
+campaign. Services-only and connected File Open remain unqualified. An uncertain native
+replacement requires state inspection before another mutation. This command
+does not grant archive save, overwrite or backup-file writes.
+
+The operate console also recognizes `file_connect_to_server` with no arguments.
+It prompts for username, a masked host-owned password, connection method and,
+for Direct, address and port (default 51234). LAN discovery is shown as pending
+and does not connect. A dirty personal campaign gets a default-No confirmation
+before any connection request. RuntimeOwner forwards one private operation to
+the existing Java child and keeps its execution slot until native GM campaign,
+map and image settlement. MCP controllers can observe the same connected
+session status and read-only campaign operations without credentials or a
+second connection. Remote GM settlement now awaits advertised native add-on
+acquisition, registration and initialization. An archive or callback failure
+reports `remote_library_failed` and keeps campaign operations unavailable.
+In an authenticated remote GM session, the existing console native line
+operation supports windowless slash-command preprocessing and the native
+JavaScript registered-macro bridge with the caller's token and resolver.
+The attached MCP catalog and permissions are unchanged. General asynchronous
+callbacks, Player authentication and File Disconnect remain unqualified.
+HM-06.9 verified that MCP map reads agree with the ordinary launcher after
+Pathfinder campaign startup and after interactive Direct remote GM settlement
+with a native add-on. Native console property and movement writes were
+verified on the disposable server. They used the console's existing operate
+permission. An attached observe controller receives no credential material
+and gains no mutation permission from the GM session.
+Native connection loss
+marks application state unavailable; a failed transition after personal
+teardown does not claim restoration. The installed dev.4 package is unchanged.
+
+After startup, a fatal Java event-processing failure or transport loss moves
+the application to `ApplicationUnavailable`. Console and attached MCP
+`get_status` expose the same fixed `failureCode`. `connected` and
+`executionReady` are false in this application state, even if the socket
+remains open for cleanup. The owner publishes `runtime_state_changed` with
+state `unavailable` and rejects further campaign operations with
+`state_unavailable`. Status and ordinary shutdown remain available.
+An already dispatched native line whose outcome cannot be confirmed when
+the session fails returns `native_execution_uncertain`. Ordinary parser
+errors remain recoverable.
 
 While startup is pending, `get_status` reads owner-local progress with
 `state: ApplicationStarting`. Campaign operations and `runtime_snapshot`
@@ -77,7 +145,7 @@ time and wait for its response.
 
 Replies use the controller's ID and the Java success/result or failure/error
 envelope. Java request IDs stay internal to the owner. Available operations
-are `get_status`, `create_campaign`, `get_campaign_info`, `list_maps`,
+are `get_status`, `create_campaign`, `file_new`, `get_campaign_info`, `list_maps`,
 `list_tokens`, `get_current_map`, `list_library_references`, `prepare_library`,
 `list_prepared_libraries` and `register_prepared_library`. Java still
 checks campaign identity and launcher-supplied library authorization.
@@ -134,6 +202,14 @@ attachment and `-status <local-pipe-name>` for a one-shot query. Use
 `-hide-console` inside an attached console to detach. The installed
 connected-mode defaults remain available.
 
+An attached terminal defaults to concise presentation. `verbose on`,
+`verbose off`, and `verbose` change or report only this console's display;
+`-console <pipe> --verbose` enables detailed diagnostics from attachment.
+Redirected console output keeps its established JSON format unless
+`--normal-output` is specified. Native expression values, including JSON
+returned by MTScript, are printed unchanged. Lifecycle records still go to
+the session's JSONL files, and other controllers receive their usual events.
+
 ## Opt-in runtime notifications
 
 With a concurrent owner, add `--runtime-events` to either controller.
@@ -144,7 +220,8 @@ dotnet run --project src/MapTool.Console -- -console maptool-local-runtime --run
 ```
 
 Both observe and operate sessions can subscribe. The console prints
-`runtime_event` JSON lines. MCP clients that support custom stdio
+`runtime_event` JSON lines in verbose mode; concise mode displays readiness
+and failure notices while suppressing routine operation events. MCP clients that support custom stdio
 notifications can listen for `notifications/maptool/runtime`. Command
 replies stay with the originating session. Use the `runtime_snapshot`
 command or tool at initial attachment and after a gap. If it returns

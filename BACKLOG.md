@@ -416,6 +416,16 @@ The persistent bidirectional session and distinction between movement previews a
 
 ## Deferred development candidates
 
+### MCP-EXP-01 — AI operational helper guide
+
+Start with searchable repository documentation. Use stable identifiers, versioned evidence, cross-references and explicit limits for operating boundaries, native function discovery and semantics, validated examples, MTScript recipes, gameplay scenarios, diagnostic alternatives, framework knowledge and GM, Player and companion roles. Teach agents to discover authoritative runtime information. Link to the [Headless canonical index](../Headless%20MapTool/docs/native-function-index/README.md) and [Headless exploratory backlog](../Headless%20MapTool/BACKLOG.md#deferred-native-geometry-and-exploratory-evidence) for native semantics and geometry. Use the [expedition porter evidence](docs/scenarios/AI-COMPANION-PORTER.md) as the first scenario candidate. Defer dedicated retrieval infrastructure until repository documentation proves insufficient.
+
+### MCP-EXP-02 — Authenticated Player sessions and AI companions
+
+Keep MCP v1 scoped to the GM helper. Reuse the existing native role and credential work for later authenticated Player and companion scenarios. Candidates include porters and hirelings with different levels, stats and daily wages, personality and survival decisions, loans and reuse of captured equipment, physical treasure containers and inventory transfers, abandoning gear under threat, uncontrolled mounts and pack animals reacting to danger, tethered animals attempting escape, persistent experiences and relationships, event-driven decisions, and AI Player characters for playtesting. The AI supplies intent. MapTool and the applicable game framework authorize actions and resolve mechanics under native ownership, visibility, macro trust and server permissions. AI-controlled participants receive only their authenticated role.
+
+Keep native connectivity, connected-session acceptance, versioned development runtime packaging and credential improvements ahead of these candidates. Reuse [secure controller attachment and credential lifecycle](#secure-multi-agent-access-and-credential-isolation), including shared RuntimeOwner session observation. Track native password generation, password files, Easy Connect and public-key authentication under the existing Connect work. Keep remaining File menu operations, HM-07 function help and wildcard discovery, and predictive console autocomplete on the [Headless roadmap](../Headless%20MapTool/BACKLOG.md#near-term-native-application-follow-ups). Reuse [native macro discovery and execution](#milestone-7--native-macro-capabilities) for macro and library qualification and [existing upstream prerequisites](#native-runtime-prerequisites) for integrated Desktop and Headless compatibility. Regional travel depends on HL-EXP-03 and HL-EXP-04. MCP consumes native geometry and framework travel rules.
+
 The following work remains deferred, with no authorization implied.
 
 ### Deferred candidate — Standalone MapTool MCP desktop launcher

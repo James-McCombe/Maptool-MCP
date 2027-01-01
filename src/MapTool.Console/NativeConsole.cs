@@ -134,11 +134,11 @@ internal static partial class NativeConsole
 
     private static async Task RunCommandsAsync(Func<string, object?, CancellationToken, Task<JsonElement>> request,
         CancellationToken cancellation, Task? completion = null, OwnerControllerConnection? owner = null,
-        string? monitorLog = null)
+        string? monitorLog = null, ConsolePresentation? presentation = null)
     {
         Console.WriteLine(owner is not null
-            ? "Commands: get_status, get_campaign_info, list_maps, list_tokens <mapId>, getTokens(), get_current_map, list_prepared_libraries, list_library_references, show_activity, detach, -hide-console" +
-                (owner.Permission == "operate" ? ", expr <MTScript expression>, line <MTScript line>" : "") +
+            ? "Commands: get_status, get_campaign_info, list_maps, list_tokens <mapId>, getTokens(), get_current_map, list_prepared_libraries, list_library_references, verbose [on|off], show_activity, detach, -hide-console" +
+                (owner.Permission == "operate" ? ", expr <MTScript expression>, line <MTScript line>, file_new, file_open \"path-to-campaign.cmpgn\", file_connect_to_server" : "") +
                 (owner.NotificationsEnabled ? ", runtime_snapshot" : "")
             : "Commands: get_status, get_campaign_info, get_runtime_info, list_maps, list_tokens <mapId>, get_token <mapId> <tokenId>, get_initiative <mapId>, get_current_map, set_current_map <mapId>, get_selected_tokens, select_tokens <mapId> [tokenIds...], clear_selection, list_macros <all|context|campaign|gm|token|library>, inspect_macro, list_add_on_libraries, get_add_on_archive <namespace> <assetKey>, cancel_add_on_archive <namespace> <assetKey>, inspect_add_on_script <namespace> <assetKey> <path>, shutdown");
         while (!cancellation.IsCancellationRequested)
@@ -152,6 +152,18 @@ internal static partial class NativeConsole
             if (parts.Length == 0) continue;
             if (owner is not null)
             {
+                if (parts[0] == "verbose")
+                {
+                    if (parts.Length == 2 && parts[1] is "on" or "off")
+                        presentation!.Verbose = parts[1] == "on";
+                    else if (parts.Length != 1)
+                    {
+                        Console.Error.WriteLine("Usage: verbose [on|off]");
+                        continue;
+                    }
+                    Console.WriteLine(presentation!.Verbose ? "Verbose output enabled." : "Verbose output disabled.");
+                    continue;
+                }
                 var inputText = line.TrimStart();
                 var openParen = inputText.IndexOf('(');
                 bool bareCall = openParen > 0 &&
@@ -189,6 +201,22 @@ internal static partial class NativeConsole
                 if (parts.Length == 1 && parts[0] == "show_activity")
                 {
                     ShowOwnerActivity(monitorLog, owner.JavaPid);
+                    continue;
+                }
+                if (parts[0] is "file" or "file_new" or "file_open" or "file_connect_to_server")
+                {
+                    if (parts[0] == "file")
+                        Console.Error.WriteLine("Usage: file_new | file_open \"path-to-campaign.cmpgn\" | file_connect_to_server");
+                    else if (owner.Permission != "operate")
+                        Console.Error.WriteLine("permission_denied");
+                    else if (parts.Length == 1 && parts[0] == "file_new")
+                        await RunFileNewAsync(request, cancellation, presentation);
+                    else if (parts.Length >= 2 && parts[0] == "file_open")
+                        await RunFileOpenAsync(request, line, cancellation, presentation);
+                    else if (parts.Length == 1 && parts[0] == "file_connect_to_server")
+                        await RunFileConnectAsync(request, cancellation, presentation);
+                    else
+                        Console.Error.WriteLine("Usage: file_new | file_open \"path-to-campaign.cmpgn\" | file_connect_to_server");
                     continue;
                 }
                 if (parts[0] is not ("get_status" or "get_campaign_info" or "list_maps" or "list_tokens" or
@@ -249,7 +277,7 @@ internal static partial class NativeConsole
             };
             var response = await request(parts[0], parameters, requestTimeout.Token);
             if (owner is null) Console.WriteLine(response.GetRawText());
-            else WriteOwnerResponse(response);
+            else WriteOwnerResponse(response, presentation, parts[0]);
         }
     }
 }

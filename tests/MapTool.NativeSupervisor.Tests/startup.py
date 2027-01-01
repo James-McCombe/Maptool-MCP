@@ -1500,6 +1500,33 @@ public class StartupControlProbe {
                         java.awt.EventQueue.invokeAndWait(() -> {
                             if (action.startsWith("snapshot-")) {
                                 properties.snapshot(root.resolve(action + ".json"));
+                            } else if (action.startsWith("file-new-snapshot-")) {
+                                var nativeClient = MapTool.getClient();
+                                var nativeServer = MapTool.getServer();
+                                var selected = NativeContext.currentZone();
+                                var player = MapTool.getPlayer();
+                                var roster = MapTool.getPlayerList().getFirst();
+                                var clientCampaign = nativeClient.getCampaign();
+                                var serverCampaign = nativeServer.getCampaign();
+                                var state = Map.of(
+                                        "client", Map.of("id", clientCampaign.getId().toString(),
+                                                "maps", clientCampaign.getZones().stream().map(z -> z.getId().toString()).toList(),
+                                                "tokens", clientCampaign.getZones().stream().mapToInt(z -> z.getAllTokens().size()).sum()),
+                                        "server", Map.of("id", serverCampaign.getId().toString(),
+                                                "maps", serverCampaign.getZones().stream().map(z -> z.getId().toString()).toList(),
+                                                "tokens", serverCampaign.getZones().stream().mapToInt(z -> z.getAllTokens().size()).sum()),
+                                        "currentMap", selected.getId().toString(),
+                                        "player", Map.of("name", player.getName(), "gm", player.isGM(),
+                                                "loaded", player.getLoaded(), "zone", player.getZoneId().toString()),
+                                        "roster", Map.of("name", roster.getName(), "gm", roster.isGM(),
+                                                "loaded", roster.getLoaded(), "zone", roster.getZoneId().toString()),
+                                        "personal", nativeServer.isPersonalServer(),
+                                        "windows", java.awt.Window.getWindows().length);
+                                try {
+                                    Files.writeString(root.resolve(action + ".json"), new Gson().toJson(state));
+                                } catch (java.io.IOException failure) {
+                                    throw new java.io.UncheckedIOException(failure);
+                                }
                             } else if (action.startsWith("shared-update-")) {
                                 properties.sharedUpdateSnapshot(root.resolve(action + ".json"));
                             } else if (action.startsWith("token-size-")) {
@@ -1641,6 +1668,15 @@ public class StartupControlProbe {
                     && IsolatedNetworkGuard.offlineProtectedWrites() == 0)
                 signal(root, "native-cleanup");
         }));
+        var fileNewDisconnect = new java.util.concurrent.atomic.AtomicBoolean();
+        new MapToolEventBus().getMainEventBus().register(new Object() {
+            @Subscribe public void activated(net.rptools.maptool.client.events.ZoneActivated event) {
+                if (Files.exists(root.resolve("file-new-disconnect")) &&
+                        fileNewDisconnect.compareAndSet(false, true)) {
+                    java.awt.EventQueue.invokeLater(() -> MapTool.getClient().close());
+                }
+            }
+        });
         OfflineLifecycleMonitor.main(args);
     }
 
@@ -2495,10 +2531,11 @@ def main():
     suites.add_argument("--token-lifecycle", action="store_true", help="Run only native token creation, copying and removal")
     suites.add_argument("--token-movement", action="store_true", help="Run only native moveToken position updates")
     suites.add_argument("--application-info", action="store_true", help="Run native application and overlay queries")
+    suites.add_argument("--file-new", action="store_true", help="Run the personal GM console File New acceptance case")
     args = parser.parse_args()
     native_console = (args.get_tokens or args.drawing_batch or args.drawing_presentation or args.map_metadata
                       or args.zone_registration or args.movement_history or args.token_lifecycle or args.token_movement
-                      or args.application_info)
+                      or args.application_info or args.file_new)
     module = args.headless / "src/MapTool.Headless.Java"
     native = runpy.run_path(str(module / "Test-NativeOfflineLifecycle.py"))
     controllers = runpy.run_path(str(Path(__file__).with_name("reconnect.py")))
@@ -2523,7 +2560,8 @@ def main():
                         str(monitor), str(bridge)], cwd=support, env=native["isolated_env"](support, args.java),
                        timeout=30, check=True)
 
-        for case in (("success",) if native_console else ("success", "failure", "abrupt", "cancel", "services")):
+        for case in (("success", "services", "preparation", "disconnect", "eof") if args.file_new else
+                     (("success",) if native_console else ("success", "failure", "abrupt", "cancel", "services"))):
             stage = root / case
             for name in ("home", "tmp", "logs", "data"):
                 (stage / name).mkdir(parents=True)
@@ -2586,12 +2624,23 @@ def main():
                 stack.callback(release_owner)
                 if case == "services":
                     assert receive(owner.stdout)["event"] == "owner_ready"
+                    if args.file_new:
+                        grant = secrets.token_hex(32)
+                        write(owner, f"grant-operate {grant}")
+                        assert receive(owner.stdout)["event"] == "operate_grant_ready"
                     with controllers["connect"](pipe) as client:
                         assert receive(client)["event"] == "controller_auth_required"
-                        client.write(b'{"operation":"attach"}\n')
-                        assert receive(client)["event"] == "controller_attached"
+                        client.write((json.dumps({"operation": "attach"} | (
+                            {"operateGrant": grant} if args.file_new else {})) + "\n").encode())
+                        attached = receive(client)
+                        assert attached["event"] == "controller_attached"
                         status = controllers["ok"](client, "status", "get_status")
                         assert status["state"] == "ApplicationReady" and "personalSessionState" not in status
+                        if args.file_new:
+                            assert attached["data"]["permission"] == "operate"
+                            denied = controllers["request"](client, "services-new", "file_new",
+                                                              expectedCampaignId=uuid.uuid4().hex.upper())
+                            assert denied["error"]["code"] == "state_unavailable", denied
                     write(owner, "shutdown")
                     assert owner.wait(timeout=12) == 0
                 else:
@@ -2615,6 +2664,10 @@ def main():
                                                             mode="expression", text="setProperty('ConsoleProbe','denied')")
                             assert denied == {"id": "observe-line", "success": False,
                                               "error": {"code": "permission_denied"}}, denied
+                            if args.file_new:
+                                denied = controllers["request"](observer, "observe-new", "file_new",
+                                                                  expectedCampaignId=uuid.uuid4().hex.upper())
+                                assert denied["error"]["code"] == "permission_denied", denied
                         console_grant = secrets.token_hex(32)
                         write(owner, f"grant-operate {console_grant}")
                         assert receive(owner.stdout)["event"] == "operate_grant_ready"
@@ -2640,7 +2693,7 @@ def main():
                                     lambda event: event["type"] == "application_startup"
                                     and event["data"]["campaignState"] == "Stopping")
                     release.touch()
-                    if case == "success":
+                    if case in ("success", "preparation", "disconnect", "eof"):
                         ready = receive(owner.stdout)
                         assert ready["event"] == "owner_ready" and ready["javaPid"] == status["javaPid"]
                         event_until(mcp.stdout, peer.events, lambda event: event["type"] == "runtime_state_changed"
@@ -2672,6 +2725,100 @@ def main():
                             assert console_value("expr getTokens()") == ""
                             assert console_value("getTokens('json')") == "[]"
                             assert console_value("[h: getTokens('json')]") == ""
+                            if args.file_new and case == "preparation":
+                                original = peer.ok("file-new-preparation-original", "get_campaign_info")
+                                texture = stage / "data/resource/Default/Textures/Grass.png"
+                                assert texture.is_file()
+                                texture.write_bytes(b"invalid disposable fixture texture")
+                                write(console, "file_new")
+                                assert "Continue? [y/N]" in read_console_value()
+                                write(console, "yes")
+                                denied = controllers["receive_reply"](console.stdout, [])
+                                assert denied["error"]["code"] == "campaign_preparation_failed", denied
+                                assert peer.ok("file-new-preparation-after", "get_campaign_info") == original
+                                console_status()
+                            if args.file_new and case == "disconnect":
+                                original = peer.ok("file-new-disconnect-original", "get_campaign_info")
+                                (stage / "file-new-disconnect").touch()
+                                write(console, "file_new")
+                                assert "Continue? [y/N]" in read_console_value()
+                                write(console, "yes")
+                                uncertain = controllers["receive_reply"](console.stdout, [])
+                                assert uncertain["error"]["code"] == "campaign_replacement_uncertain", uncertain
+                                current = peer.ok("file-new-disconnect-after", "get_campaign_info")
+                                assert current["id"] != original["id"], current
+                                (args.evidence / "file-new-disconnect.json").write_text(json.dumps({
+                                    "original": original["id"], "partialCampaign": current["id"],
+                                    "reported": uncertain["error"]["code"]}, indent=2), encoding="utf-8")
+                            if args.file_new and case == "eof":
+                                original = peer.ok("file-new-eof-original", "get_campaign_info")
+                                write(console, "file_new")
+                                assert "Continue? [y/N]" in read_console_value()
+                                console.stdin.close()
+                                console.stdin = None
+                                assert "cancelled" in read_console_value()
+                                assert console.wait(timeout=10) == 0
+                                assert peer.ok("file-new-eof-after", "get_campaign_info") == original
+                            if args.file_new and case == "success":
+                                original = peer.ok("file-new-original", "get_campaign_info")
+                                old_map = peer.ok("file-new-old-map", "list_maps")["maps"][0]
+                                (stage / "native-lines.json").write_text("[]", encoding="utf-8")
+                                (stage / "populate-get-tokens").touch()
+                                console_status()
+                                before_maps = peer.ok("file-new-tokens", "list_maps")["maps"]
+                                assert len(before_maps) == 2 and before_maps[0]["tokenCount"] == 4
+                                write(console, "file_new yes")
+                                console_status()
+                                assert "Usage: file_new" in (args.evidence / "success.stderr.log").read_text(encoding="utf-8")
+                                write(console, "file_new")
+                                prompt = read_console_value()
+                                assert "Continue? [y/N]" in prompt and original["id"] in prompt, prompt
+                                write(console, "n")
+                                assert "cancelled" in read_console_value()
+                                after_cancel = peer.ok("file-new-cancelled", "get_campaign_info")
+                                assert after_cancel["id"] == original["id"] and after_cancel["mapCount"] == 2
+                                assert peer.ok("file-new-old-map-still", "list_maps")["maps"][0]["id"] == old_map["id"]
+                                campaigns = []
+                                settled_states = []
+                                for attempt in range(2):
+                                    write(console, "file_new")
+                                    assert "Continue? [y/N]" in read_console_value()
+                                    write(console, "yes")
+                                    reply = controllers["receive_reply"](console.stdout, [])
+                                    assert reply["success"], reply
+                                    campaign = peer.ok(f"file-new-{attempt}", "get_campaign_info")
+                                    grass, = peer.ok(f"file-new-maps-{attempt}", "list_maps")["maps"]
+                                    write(console, "get_current_map")
+                                    active = controllers["receive_reply"](console.stdout, [])["result"]
+                                    assert campaign["id"] == reply["result"]["id"] and campaign["id"] != original["id"]
+                                    assert campaign["name"] == "Default" and grass["name"] == "Grasslands"
+                                    assert grass["tokenCount"] == 0 and active["mapId"] == grass["id"]
+                                    assert grass["id"] != old_map["id"]
+                                    assert console_value("getTokens('json')") == "[]"
+                                    action = f"file-new-snapshot-{attempt}"
+                                    (stage / "token-fixture-action").write_text(action, encoding="utf-8")
+                                    console_status()
+                                    native_state = json.loads((stage / (action + ".json")).read_text(encoding="utf-8"))
+                                    assert native_state["client"] == native_state["server"] == {
+                                        "id": campaign["id"], "maps": [grass["id"]], "tokens": 0}
+                                    assert native_state["currentMap"] == grass["id"]
+                                    assert native_state["personal"] and native_state["windows"] == 0
+                                    for identity in ("player", "roster"):
+                                        assert native_state[identity] == {
+                                            "name": "Anonymous User", "gm": True, "loaded": True, "zone": grass["id"]}
+                                    campaigns.append(campaign["id"])
+                                    settled_states.append(native_state)
+                                assert campaigns[0] != campaigns[1]
+                                write(console, "file_new")
+                                assert "Continue? [y/N]" in read_console_value()
+                                write(console, "")
+                                assert "cancelled" in read_console_value()
+                                assert peer.ok("file-new-clean-cancel", "get_campaign_info")["id"] == campaigns[1]
+                                (args.evidence / "file-new.json").write_text(json.dumps({
+                                    "cancelPreservedCampaign": original["id"], "replacementCampaigns": campaigns,
+                                    "oldTokenCount": 4, "newTokenCount": 0, "personalSession": "Established",
+                                    "settledStates": settled_states},
+                                    indent=2), encoding="utf-8")
                             if args.movement_history:
                                 result = movement_history_batch(console_value, console_status, console, stage)
                                 (args.evidence / "movement-history.json").write_text(
@@ -3602,8 +3749,23 @@ def main():
                                      sharedPropertySchema=schema_results, sharedTokenLayout=layout_results), indent=2), encoding="utf-8")
                         assert sum(event["type"] == "runtime_state_changed" and event["data"]["state"] == "ready"
                                    for event in peer.events) == 1
-                        write(console, "detach")
-                        assert console.wait(timeout=10) == 0
+                        if case != "eof":
+                            write(console, "detach")
+                            assert console.wait(timeout=10) == 0
+                        if args.file_new and case == "success":
+                            fresh_grant = secrets.token_hex(32)
+                            write(owner, f"grant-operate {fresh_grant}")
+                            assert receive(owner.stdout)["event"] == "operate_grant_ready"
+                            with controllers["connect"](pipe) as direct:
+                                assert receive(direct)["event"] == "controller_auth_required"
+                                direct.write((json.dumps({"operation": "attach", "operateGrant": fresh_grant}) + "\n").encode())
+                                assert receive(direct)["data"]["permission"] == "operate"
+                                for label, parameters, code in (
+                                        ("stale", {"expectedCampaignId": original["id"]}, "state_unavailable"),
+                                        ("missing-id", {}, "invalid_request")):
+                                    denied = controllers["request"](direct, label, "file_new", **parameters)
+                                    assert denied["error"]["code"] == code, denied
+                                assert controllers["ok"](direct, "after-rejections", "get_campaign_info")["id"] == campaigns[1]
                         mcp.stdin.close()
                         mcp.stdin = None
                         # Drain outstanding notifications so stdout backpressure cannot delay MCP's EOF handling.
@@ -3617,7 +3779,7 @@ def main():
                                              lambda event: event["data"].get("state") == "ApplicationFailed")
                         assert failed["data"]["failureCode"] == expected, failed
                     assert owner.wait(timeout=12) == (1 if case in ("failure", "abrupt") else 0)
-                    assert (stage / "java-ready").exists() == (case == "success")
+                    assert (stage / "java-ready").exists() == (case in ("success", "preparation", "disconnect", "eof"))
                     assert not (stage / "early-java-input").exists()
                     assert not owner.stdout.read(), "Unexpected owner_ready"
 
@@ -3630,7 +3792,7 @@ def main():
                 assert cleanup["outcome"] == "unexpected_child_exit", cleanup
             else:
                 assert (stage / "native-cleanup").exists(), case
-                if case in ("success", "services"):
+                if case in ("success", "services", "preparation", "disconnect", "eof"):
                     assert cleanup["outcome"] == "graceful_shutdown", cleanup
             if args.movement_history:
                 parser_failures = [json.loads(line)["message"] for line in lines
@@ -3660,7 +3822,8 @@ def main():
                 if args.drawing_batch:
                     assert "Initializing 'net/rptools/maptool/client/functions/DrawingSetterFunctions'" in trace
                     assert "Initializing 'net/rptools/maptool/client/functions/DrawingMiscFunctions'" in trace
-                assert "Initializing 'net/rptools/maptool/client/functions/DrawingGetterFunctions'" in trace
+                if not args.file_new:
+                    assert "Initializing 'net/rptools/maptool/client/functions/DrawingGetterFunctions'" in trace
                 assert "Initializing 'net/rptools/maptool/client/ui/zone/renderer/ZoneRenderer'" not in trace
                 assert "Initializing 'net/rptools/maptool/client/ui/MapToolFrame'" not in trace
                 shutil.copyfile(stage / "class-init.log", args.evidence / "class-init.log")

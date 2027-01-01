@@ -33,6 +33,9 @@ repositories before proposing changes, including existing lifecycle
 contracts, authorization and acceptance evidence. Classify controller
 and monitoring infrastructure separately from native startup parity.
 Preserve MCP's independent vanilla MapTool and connected-mode goals.
+For application-owned native connections, MCP observes and uses the same
+authenticated Java session through RuntimeOwner; it does not receive the
+console credential or establish a second MapTool connection.
 
 ## Reuse assessment
 

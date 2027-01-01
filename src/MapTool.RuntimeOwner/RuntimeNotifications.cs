@@ -122,12 +122,35 @@ internal sealed class RuntimeNotifications(string? startupProfile)
                     Publish(name == "campaign_initialized" ? "campaign_created" : "campaign_replaced", campaignOperation,
                         new { campaignGeneration });
                     break;
+                case "connection_started":
+                    Publish("connection_state_changed", campaignOperation, new { state = "Connecting" });
+                    break;
+                case "connection_established":
+                    Publish("connection_state_changed", campaignOperation, new { state = "Established", role = "GM" });
+                    break;
+                case "connection_failed":
+                    Publish("connection_state_changed", campaignOperation, new { state = "Failed" });
+                    var connectionFailure = frame.TryGetProperty("data", out var failure) ? StringField(failure, "code") : null;
+                    MarkUnavailable(connectionFailure is "native_state_failed" or "remote_library_failed"
+                        ? connectionFailure : "connection_failed");
+                    break;
+                case "connection_lost":
+                    Publish("connection_state_changed", null, new { state = "Lost" });
+                    MarkUnavailable("connection_lost");
+                    break;
                 case "runtime_error":
-                    if (startup.state == "ApplicationReady") Publish("runtime_state_changed", null, new { state = "error" });
-                    else FailStartupLocked("startup_failed", "Failed");
+                    if (startup.state == "ApplicationReady") MarkUnavailable("native_state_failed");
+                    else if (startup.state == "ApplicationStarting") FailStartupLocked("startup_failed", "Failed");
                     break;
             }
         }
+    }
+
+    private void MarkUnavailable(string code)
+    {
+        if (startup.state != "ApplicationReady") return;
+        startup = startup with { state = "ApplicationUnavailable", campaignState = null, failureCode = code };
+        Publish("runtime_state_changed", null, new { state = "unavailable", failureCode = code });
     }
 
     internal void FailStartup(string code, bool cancelled = false)
@@ -146,7 +169,7 @@ internal sealed class RuntimeNotifications(string? startupProfile)
     {
         lock (gate)
         {
-            if (operation == "create_campaign") campaignOperation = id;
+            if (operation is "create_campaign" or "file_new" or "file_open" or "file_connect_to_server") campaignOperation = id;
             Publish("operation_started", id, new { origin, generation, operation, busy = true });
         }
     }
@@ -155,7 +178,7 @@ internal sealed class RuntimeNotifications(string? startupProfile)
     {
         lock (gate)
         {
-            if (operation == "create_campaign") campaignOperation = null;
+            if (operation is "create_campaign" or "file_new" or "file_open" or "file_connect_to_server") campaignOperation = null;
             var succeeded = reply is { } response && response.TryGetProperty("success", out var success) &&
                 success.ValueKind == JsonValueKind.True;
             if (succeeded && reply!.Value.TryGetProperty("result", out var result) &&
@@ -174,7 +197,10 @@ internal sealed class RuntimeNotifications(string? startupProfile)
             }
             Publish(succeeded ? "operation_completed" : "operation_failed", id,
                 new { origin, generation, operation, busy = false,
-                    outcome = succeeded ? "succeeded" : reply is null ? "unconfirmed" : "rejected" });
+                outcome = succeeded ? "succeeded" :
+                    reply is null || (reply.Value.TryGetProperty("error", out var error) &&
+                        StringField(error, "code") is "native_execution_uncertain" or "campaign_replacement_uncertain")
+                    ? "unconfirmed" : "rejected" });
         }
     }
 

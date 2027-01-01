@@ -196,11 +196,11 @@ internal sealed class ControllerSessions(NativeAdapterProcess adapter, NativeLif
                                 sequence = subscription.Baseline, requiresSnapshot = subscription.NeedsSnapshot } };
                         }
                     }
-                    else if (!(concurrent && operation == "runtime_snapshot") && operation is not ("get_status" or "create_campaign" or "get_campaign_info" or "list_maps" or
+                    else if (!(concurrent && operation == "runtime_snapshot") && operation is not ("get_status" or "create_campaign" or "file_new" or "file_open_preflight" or "file_open" or "file_connect_to_server" or "get_campaign_info" or "list_maps" or
                         "list_tokens" or "get_tokens_function" or "execute_native_line" or "get_current_map" or "prepare_library" or "register_prepared_library" or
                         "list_library_references" or "list_prepared_libraries"))
                         response = Error(id, "operation_not_allowed");
-                    else if (!session.CanOperate && operation is "create_campaign" or "prepare_library" or "register_prepared_library" or "execute_native_line")
+                    else if (!session.CanOperate && operation is "create_campaign" or "file_new" or "file_open_preflight" or "file_open" or "file_connect_to_server" or "prepare_library" or "register_prepared_library" or "execute_native_line")
                         response = Error(id, "permission_denied");
                     else if (stop.IsCancellationRequested || read.IsCompleted)
                         return;

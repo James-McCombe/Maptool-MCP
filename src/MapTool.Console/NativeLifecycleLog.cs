@@ -3,7 +3,8 @@ using System.Text.Json;
 
 namespace MapTool.ConsoleApp;
 
-internal sealed class NativeLifecycleLog(string path, string hostSessionId, int hostProcessId)
+internal sealed class NativeLifecycleLog(string path, string hostSessionId, int hostProcessId,
+    Func<bool>? forwardStderr = null)
 {
     private readonly object writeGate = new();
     private readonly object stderrGate = new();
@@ -13,12 +14,12 @@ internal sealed class NativeLifecycleLog(string path, string hostSessionId, int 
     internal string Path => path;
     internal string HostSessionId => hostSessionId;
 
-    internal static NativeLifecycleLog Create()
+    internal static NativeLifecycleLog Create(Func<bool>? forwardStderr = null)
     {
         var id = Guid.NewGuid().ToString("N");
         var root = Environment.GetEnvironmentVariable("MAPTOOL_REPO") ?? Directory.GetCurrentDirectory();
         return new NativeLifecycleLog(System.IO.Path.Combine(root, "artifacts", "native-headless", "lifecycle",
-            $"mcp-{Environment.ProcessId}-{id}.jsonl"), id, Environment.ProcessId);
+            $"mcp-{Environment.ProcessId}-{id}.jsonl"), id, Environment.ProcessId, forwardStderr);
     }
 
     internal void Write(string eventName, object details, string? adapterInstanceId = null, int? javaProcessId = null)
@@ -68,6 +69,7 @@ internal sealed class NativeLifecycleLog(string path, string hostSessionId, int 
 
     private void ForwardStderr(string record)
     {
+        if (forwardStderr is not null && !forwardStderr()) return;
         // Codex may stop reading stderr during closure. Retain local evidence
         // independently and stop attempting a stalled pipe for this host.
         if (Volatile.Read(ref stderrStalled) != 0) return;

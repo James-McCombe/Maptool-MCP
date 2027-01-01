@@ -134,10 +134,33 @@ See the [owner-mode tool contract](docs/PROTOCOL.md#runtime-owner-mcp-stdio-atta
 
 Wait for the Windows [runtime owner](src/MapTool.RuntimeOwner/README.md)
 and detach any active MCP controller. Run the existing console with
-`-console <local-pipe-name>`. It prints the controller session, Java PID,
-application status and current campaign. Use `-status <local-pipe-name>`
+`-console <local-pipe-name>`. In an interactive terminal it presents concise
+application status and campaign information. Enter `verbose on`, `verbose off`,
+or `verbose` to control or inspect diagnostic output for this attachment.
+Pass `--verbose` with `-console` for detailed output from startup. Redirected
+output retains the existing JSON format; `--normal-output` explicitly requests
+concise output for a captured session. Use `-status <local-pipe-name>`
 for a one-shot query and detach. These commands use the same owner pipe
 as MCP and require the same Windows account and elevation.
+
+For a ready personal GM campaign, an operate console accepts `file_new`.
+It always asks for confirmation with No as the default, then uses native
+basic campaign creation and settled personal-server replacement. Cancel
+with Enter or `n`. The command is unavailable in services-only mode;
+see the [File New contract](src/MapTool.RuntimeOwner/README.md)
+for the supported scope and partial-failure result.
+
+The same console accepts `file_open "<absolute-path-to-campaign.cmpgn>"`
+with native archive validation. It confirms replacement when
+the current campaign is dirty. See the [File Open contract](src/MapTool.RuntimeOwner/README.md)
+for the supported scope and limitations.
+
+`file_connect_to_server` starts a prompted direct GM connection from a
+personal session. It takes no arguments: the console collects username,
+masked password, address and port. LAN discovery remains pending. The
+RuntimeOwner retains the single native Java connection; attached MCP
+consumers receive status and campaign readback without credentials. See the
+[connection contract](src/MapTool.RuntimeOwner/README.md) for current limits.
 
 To pop up a dedicated console, launch the same `-console` command in a
 new Windows terminal window. Use `-hide-console` inside that console to
