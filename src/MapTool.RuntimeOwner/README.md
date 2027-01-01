@@ -20,6 +20,11 @@ Controllers can attach to the pipe while Java starts. The owner prints
 the existing `owner_ready` line with the pipe name and Java PID after
 Java emits application `ready`. Append `--startup blank-campaign` to
 the Java arguments to launch directly into the native Grasslands session.
+Headless also supports `--startup campaign-archive --campaign <absolute-path>`
+with its guarded launcher for the two reviewed callback-free archives.
+RuntimeOwner projects the selected profile and Java's activation progress
+through the same notification and admission boundary. Failed startup
+also reports `owner_startup_failed` with the classified code on owner stdout.
 
 After blank startup, enter `getTokens()` in an attached interactive
 `-console <local-pipe-name>` session. The adapter runs the fixed

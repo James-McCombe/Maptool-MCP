@@ -2,14 +2,14 @@
 using System.Text.Json;
 using System.Threading.Channels;
 
-internal sealed class RuntimeNotifications(bool blankCampaign)
+internal sealed class RuntimeNotifications(string? startupProfile)
 {
     internal const int Capacity = 32;
     private readonly object gate = new();
     private readonly HashSet<Subscription> subscribers = [];
     private long sequence, campaignGeneration;
     private string? campaignId, preparedAsset, registeredAsset, campaignOperation;
-    private StartupStatus startup = new("ApplicationStarting", blankCampaign ? "blank-campaign" : null);
+    private StartupStatus startup = new("ApplicationStarting", startupProfile);
     internal string RuntimeId { get; } = Guid.NewGuid().ToString("N");
 
     internal sealed record StartupStatus(string state, string? startupProfile, string? campaignState = null,
@@ -75,9 +75,9 @@ internal sealed class RuntimeNotifications(bool blankCampaign)
             {
                 case "application_startup":
                     if (startup.state != "ApplicationStarting" || !frame.TryGetProperty("data", out var progress) ||
-                        StringField(progress, "startupProfile") != "blank-campaign") break;
+                        startup.startupProfile is null || StringField(progress, "startupProfile") != startup.startupProfile) break;
                     var phase = StringField(progress, "campaignState");
-                    if (phase is "Pending" or "Creating" or "Stopping")
+                    if (phase is "Pending" or "Creating" or "Activating" or "Stopping")
                     {
                         startup = startup with { campaignState = phase };
                         Publish("application_startup", null, startup);
@@ -88,14 +88,16 @@ internal sealed class RuntimeNotifications(bool blankCampaign)
                         var code = StringField(progress, "failureCode");
                         FailStartupLocked(code is "campaign_preparation_failed" or "campaign_installation_failed" or
                             "map_load_failed" or "personal_session_start_failed" or "personal_roster_failed" or
-                            "personal_player_zone_failed" or "startup_interrupted" ? code : "startup_failed", phase);
+                            "personal_player_zone_failed" or "startup_interrupted" or "archive_unavailable" or
+                            "archive_malformed" or "archive_not_reviewed" or "archive_read_failed" or
+                            "archive_activation_failed" or "archive_datastore_failed" ? code : "startup_failed", phase);
                     }
                     break;
                 case "ready":
                     if (startup.state != "ApplicationStarting") break;
                     if (frame.TryGetProperty("data", out var ready) &&
                         StringField(ready, "mode") == "application" && StringField(ready, "state") == "ApplicationReady" &&
-                        (startup.startupProfile is null || (StringField(ready, "startupProfile") == "blank-campaign" &&
+                        (startup.startupProfile is null || (StringField(ready, "startupProfile") == startup.startupProfile &&
                             StringField(ready, "campaignState") == "Installed" && StringField(ready, "mapLoadState") == "Loaded" &&
                             StringField(ready, "personalSessionState") == "Established")))
                     {

@@ -1409,8 +1409,11 @@ process exit status and bounds shutdown duration.
 Status distinguishes connected transport, reconciliation, infrastructure
 `passiveRuntimeReady`, `gameDataStatus` and the ordinary adapter's fixed
 `executionReady: false`. A connected GM session can still have unavailable
-game data or pending reconciliation. Readiness for controlled callbacks
-belongs to the internal synthetic coordinator.
+game data or pending reconciliation. The execution field describes
+authorization for controlled execution in the internal synthetic
+coordinator. For RuntimeOwner application sessions, Java's
+`ApplicationReady` state governs command admission alongside controller
+permissions and command availability.
 
 Version-1 asynchronous events from the dispatcher are:
 
@@ -2206,9 +2209,11 @@ hypothetical 40-map-unit allowance. The complete, untruncated result contained
 | select_tokens | mapId, tokenIds array |
 | clear_selection | none |
 
-All five operations return a result with mapId and tokenIds; an empty mapId
-means there is no current map. list_maps supplies the available map IDs.
-select_tokens requires the specified map to be current and validates every
+All five operations return `mapId` and `tokenIds`. An empty `mapId`
+means there is no current map. The token IDs are the current native
+selection, including for `get_current_map` in application mode. Use
+`list_maps` for available map IDs and `list_tokens <mapId>` in the console
+for map inventory. `select_tokens` requires the specified map to be current and validates every
 requested token before calling SelectionModel.replaceSelection. Duplicate
 IDs collapse naturally in the native set; an empty array clears it. The
 adapter returns invalid_request for invalid or unavailable IDs, and

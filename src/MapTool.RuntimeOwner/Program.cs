@@ -26,8 +26,8 @@ try
     uint instances = concurrent ? 2u : 1u;
     using var pipe = LocalControllerPipe.Create(args[0], instances, first: true);
     using var otherPipe = concurrent ? LocalControllerPipe.Create(args[0], instances, first: false) : null;
-    bool blankCampaign = args.Length > mode + 3 && args[mode + 2] == "--startup" && args[mode + 3] == "blank-campaign";
-    var notifications = new RuntimeNotifications(blankCampaign);
+    string? startupProfile = args.Length > mode + 3 && args[mode + 2] == "--startup" ? args[mode + 3] : null;
+    var notifications = new RuntimeNotifications(startupProfile);
     var adapter = new NativeAdapterProcess(start, null, log, notifications.NativeEvent);
     bool explicitStop = false;
     bool nativeCancellation = false;
@@ -100,6 +100,8 @@ try
                         startup.IsFaulted || adapter.Completion.IsCompleted ? "unexpected_jvm_exit" : "startup_failed";
                     notifications.FailStartup(code, explicitStop);
                     var outcome = notifications.Startup;
+                    if (!explicitStop)
+                        Console.WriteLine(JsonSerializer.Serialize(new { @event = "owner_startup_failed", outcome.failureCode }));
                     log.Write("application_startup_failed", new { outcome.campaignState, outcome.failureCode },
                         javaProcessId: adapter.ProcessId);
                 }
